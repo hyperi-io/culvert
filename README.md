@@ -2,6 +2,10 @@
 
 OpenVPN and WireGuard in one container, with OpenVPN reachable over HTTPS and OIDC sign-in.
 
+![Culvert starting as one container, answering ready and alive, minting a client config, then revoking it](https://hyperi.io/wp-content/uploads/capture/culvert.24849f7e.gif)
+
+More at <https://hyperi.io/open-source/culvert/>.
+
 ## What it does
 
 - The VPN server that installs as a container: `docker run` it on one host, or install the Helm chart. In a DFE deployment it is the edge-fleet VPN, the door an appliance dials before it posts to dfe-receiver.
