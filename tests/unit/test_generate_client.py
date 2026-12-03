@@ -640,7 +640,16 @@ class TestResultLine:
         )
 
     def test_both_protocols_count_every_wireguard_config(self, run, capsys):
-        out = run("--config-only", "--name", CLIENT)
+        # Supplied public keys skip `wg genkey`, which needs wireguard-tools.
+        out = run(
+            "--config-only",
+            "--name",
+            CLIENT,
+            "--pubkey",
+            PUBKEY_1,
+            "--pubkey",
+            PUBKEY_2,
+        )
         assert capsys.readouterr().out == (
             f"Regenerated {CLIENT}: 6 OpenVPN configs and 4 WireGuard configs "
             f"in {out}, bundled as {CLIENT}.zip\n"
