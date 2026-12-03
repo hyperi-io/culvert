@@ -481,9 +481,9 @@ class TestShippedProfiles:
         assert not exited, errors
 
     def test_default_data_ciphers_is_the_compliant_default(self, clean_env):
-        """With no profile, the cipher order stays CNSA-compliant (AES first)."""
+        """With no profile, the data channel offers AES-256-GCM alone."""
         cfg = Config.from_settings()
-        assert cfg.data_ciphers == "AES-256-GCM:CHACHA20-POLY1305"
+        assert cfg.data_ciphers == "AES-256-GCM"
 
     def test_corporate(self, clean_env, monkeypatch):
         cfg = self._load(

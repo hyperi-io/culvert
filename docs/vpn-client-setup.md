@@ -467,7 +467,7 @@ Split against full tunnel:
 ## Security Notes and Support
 
 - Keep `.ovpn` and `.conf` files secure - they contain your VPN credentials or keys
-- OpenVPN uses TLS 1.3 with AES-256-GCM encryption (the CNSA 2.0 classical suite)
+- OpenVPN uses TLS 1.3 with AES-256-GCM encryption and hybrid ML-KEM key exchange
 - tls-crypt-v2 provides metadata protection and DoS mitigation
 - HTTPS tunnel adds an additional layer of TLS 1.3 encryption
 - WireGuard uses ChaCha20-Poly1305 encryption with Curve25519 key exchange

@@ -226,12 +226,10 @@ class Config:
     # as server_cn". Takes a hostname, an IPv4 literal or a bracketed IPv6.
     external_endpoint: str = ""
 
-    # OpenVPN data-channel cipher order (NCP negotiation). AES-256-GCM first is
-    # the CNSA 2.0 / FIPS-compliant default. A profile may reorder to prefer
-    # ChaCha20-Poly1305 (see the mobile profile) -- faster on AES-NI-less
-    # clients, but it leaves the CNSA suite, so it is a deliberate per-profile
-    # opt-in, never the default.
-    data_ciphers: str = "AES-256-GCM:CHACHA20-POLY1305"
+    # OpenVPN data-channel ciphers (NCP negotiation). AES-256-GCM alone is the
+    # CNSA default. ChaCha20-Poly1305 leaves the CNSA suite, so only a profile
+    # adds it (the mobile profile does, for clients without AES-NI).
+    data_ciphers: str = "AES-256-GCM"
 
     # PKI Mode
     pki_mode: str = "local"
@@ -578,7 +576,7 @@ class Config:
             ca_cn=s.get("ca_cn", ""),
             key_type=s.get("key_type", "ec"),
             key_size=s.get("key_size", "secp384r1"),
-            data_ciphers=s.get("data_ciphers", "AES-256-GCM:CHACHA20-POLY1305"),
+            data_ciphers=s.get("data_ciphers", "AES-256-GCM"),
             # PKI
             pki_mode=s.get("pki_mode", "local"),
             # Protocol

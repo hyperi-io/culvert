@@ -2,7 +2,7 @@
 
 network_profile: default   # label only
 
-data_ciphers: "AES-256-GCM:CHACHA20-POLY1305"
+data_ciphers: "AES-256-GCM"
 
 # OpenVPN
 sndbuf: 0   # 0 leaves socket buffer sizing to the OS

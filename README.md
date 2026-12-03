@@ -13,7 +13,7 @@ More at <https://hyperi.io/open-source/culvert/>.
 - Either protocol wrapped in TLS on a web port: stunnel for OpenVPN on TCP 443 and wstunnel for WireGuard on TCP 4443 by default. A network that lets out HTTPS on 443 alone passes the OpenVPN tunnel, and the WireGuard one once its port is moved or opened.
 - OIDC sign-in on OpenVPN with Microsoft Entra ID, Google Workspace, Okta, Keycloak, Auth0 or any other OIDC provider, through [openvpn-auth-oauth2](https://github.com/jkroepke/openvpn-auth-oauth2). WireGuard uses keys.
 - PKI from file mounts, OpenBao or Vault, or AWS Secrets Manager, with a self-generated Easy-RSA CA when you bring none.
-- TLS 1.3 only, AES-256-GCM, SHA-384 and P-384 on the OpenVPN path, the CNSA 2.0 classical suite ([docs/cryptography.md](docs/cryptography.md)).
+- TLS 1.3 only, AES-256-GCM, SHA-384 and P-384 on the OpenVPN path, with hybrid ML-KEM-1024 key exchange offered first ([docs/cryptography.md](docs/cryptography.md)).
 - Prometheus `/metrics` and OTLP export, `/livez` and `/readyz`, a drain on SIGTERM and cgroup-aware resource detection. Images for `linux/amd64` and `linux/arm64`.
 
 Culvert is a classic hub VPN server you run yourself, one image with no management plane and no per-user fees. Coming from something else?
@@ -92,7 +92,7 @@ Two metrics earn an alert. `vpn_crl_seconds_until_expiry` goes negative once the
 
 - [docs/architecture.md](docs/architecture.md): what runs inside culvert and what it talks to, what it depends on, and why it's one container.
 - [docs/addressing.md](docs/addressing.md): why the tunnels default to `10.8.0.0/22`, and when to use the CGNAT range.
-- [docs/cryptography.md](docs/cryptography.md): the CNSA 2.0 classical suite, and what is not there yet.
+- [docs/cryptography.md](docs/cryptography.md): the crypto suite, and what is not there yet for CNSA 2.0.
 - [docs/performance.md](docs/performance.md): throughput, DCO and the cipher choice.
 - [docs/supply-chain.md](docs/supply-chain.md): how the image is built and pinned.
 - [CHANGELOG.md](CHANGELOG.md): releases follow SemVer, published to GHCR as multi-arch images.
