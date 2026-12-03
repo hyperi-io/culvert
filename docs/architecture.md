@@ -134,7 +134,7 @@ flowchart TB
 
 ## Design considerations
 
-**Security.** `CULVERT_GUARD` drops forwarded client traffic to link-local on every configuration, which on a cloud instance is the metadata service and its credentials. It guards `FORWARD` alone, so the server's own access to that service still works for external PKI on AWS. Routing control, client isolation and the egress allow-list are opt-in in `CULVERT_FWD`. The OpenVPN path ships the CNSA 2.0 classical suite ([cryptography](cryptography.md)).
+**Security.** `CULVERT_GUARD` drops forwarded client traffic to link-local on every configuration, which on a cloud instance is the metadata service and its credentials. It guards `FORWARD` alone, so the server's own access to that service still works for external PKI on AWS. Routing control, client isolation and the egress allow-list are opt-in in `CULVERT_FWD`. The OpenVPN path ships CNSA 1.0 classical crypto with hybrid ML-KEM key exchange ([cryptography](cryptography.md)).
 
 **Reliability.** A control the config asks for that fails to install stops the container. Serving clients while reporting a control that isn't there is the outcome being avoided. A CRL past its `nextUpdate` makes OpenVPN refuse every client, so the refresher reports remaining life on every cycle.
 

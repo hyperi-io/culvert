@@ -34,17 +34,17 @@ profiles (buffers, keepalive) is smoothing. MTU is the difference between
 Copy a profile, change values, point `CULVERT_PROFILE` at your file. There are
 no hidden presets in code.
 
-## Ciphers: AES-256-GCM first, ChaCha20-Poly1305 second
+## Ciphers: AES-256-GCM by default, ChaCha20-Poly1305 by profile
 
-The data channel ships `data-ciphers AES-256-GCM:CHACHA20-POLY1305`.
+The data channel ships `data-ciphers AES-256-GCM`.
 
 AES-256-GCM leads for compliance. CNSA 2.0 and FIPS name AES-256 and neither names ChaCha20, and the deployments culvert is built for often have to pass that audit. So the CNSA-classical path (TLS 1.3, P-384, SHA-384, tls-crypt-v2, AES-256-GCM) is what ships by default.
 
-ChaCha20-Poly1305 is offered second because it is the safer cipher on a CPU without AES-NI: constant-time by construction, so no cache-timing side channel, and the same speed on a Xeon and a Cortex-A53. TLS 1.3, SSH and WireGuard default to it for those reasons.
+ChaCha20-Poly1305 is the safer cipher on a CPU without AES-NI: constant-time by construction, so no cache-timing side channel, and the same speed on a Xeon and a Cortex-A53. TLS 1.3, SSH and WireGuard default to it for those reasons.
 
 The order is a per-profile setting (`data_ciphers`, or `CULVERT_DATA_CIPHERS`):
 
-- `default` profile: `AES-256-GCM:CHACHA20-POLY1305`. The CNSA and FIPS lead, ChaCha20 still offered. This is what ships.
+- `default` profile: `AES-256-GCM` alone. This is what ships.
 - `mobile` profile: `CHACHA20-POLY1305:AES-256-GCM`. ChaCha20 first for the clients without AES-NI that profile targets. Picking it leaves the CNSA suite in exchange for mobile-client performance, and AES-256-GCM stays offered, so nothing weaker is negotiated.
 - ChaCha20 everywhere, without OpenVPN: WireGuard. Its suite is fixed at ChaCha20-Poly1305, Curve25519 and BLAKE2s, fast on every CPU, and it re-handshakes across network switches, so it is the better path for roaming clients. WireGuard is outside CNSA by design.
 - CNSA or FIPS required: the `default` profile with `CULVERT_DATA_CIPHERS=AES-256-GCM`, which rejects the ChaCha20 fallback outright.
