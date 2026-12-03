@@ -41,9 +41,7 @@ class TestShippedServerTemplates:
             for line in text.splitlines()
             if line.startswith("tls-groups ")
         ]
-        assert groups == [
-            ["SecP384r1MLKEM1024", "X25519MLKEM768", "secp384r1"]
-        ]
+        assert groups == [["SecP384r1MLKEM1024", "X25519MLKEM768", "secp384r1"]]
 
     @pytest.mark.parametrize("name", SERVER_TEMPLATES)
     def test_no_windows_only_option_is_pushed(self, name):

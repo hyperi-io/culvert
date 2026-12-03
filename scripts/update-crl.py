@@ -96,7 +96,7 @@ def update_crl(cfg) -> None:
         )
         sys.exit(1)
     refresh, how = refresher
-    logger.info(f"Updating CRL, {how}...")
+    logger.debug(f"Updating CRL, {how}...")
 
     before = revoked_serials(cfg.pki_dir)
     # The library logs why a refresh failed.
@@ -119,9 +119,8 @@ def update_crl(cfg) -> None:
     crl_path = PKI_DIR / "crl.pem"
     expiry = get_crl_expiry()
 
-    logger.info("CRL updated successfully")
-    logger.info(f"  CRL file: {crl_path}")
-    logger.info(f"  Expiry: {expiry}")
+    logger.info("CRL updated successfully", path=str(crl_path), expiry=str(expiry))
+    print(f"CRL updated: {crl_path}, expires {expiry}")
 
 
 # ===============================================================================

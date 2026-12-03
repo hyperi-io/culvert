@@ -282,3 +282,17 @@ class TestReloadOnNewRevocations:
 
         assert (pki / "crl.pem").read_bytes() == (source / "crl.pem").read_bytes()
         assert _wait_for(marker), "the server was not reloaded for the new revocation"
+
+
+class TestResultLine:
+    """A successful regeneration prints one line naming the CRL and its expiry."""
+
+    def test_names_the_crl_it_wrote(self, update_crl, easyrsa, capsys):
+        pki = TestRegeneration._pki_with_ca(update_crl.PKI_DIR)
+        capsys.readouterr()
+
+        update_crl.main()
+
+        out = capsys.readouterr().out
+        assert out.startswith(f"CRL updated: {pki / 'crl.pem'}, expires ")
+        assert out.count("\n") == 1
