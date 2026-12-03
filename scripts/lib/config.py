@@ -433,7 +433,7 @@ class Config:
         # No hard-coded performance presets here: tuning is data, carried by the
         # profile YAML (profiles/*.yaml or a user-supplied file). network_profile
         # is only a label. Values arrive already set via the settings cascade.
-        logger.info(f"Network profile: {self.network_profile}")
+        logger.debug(f"Network profile: {self.network_profile}")
 
         # Calculate max_clients if not explicitly set
         if self.max_clients is None:
@@ -457,7 +457,7 @@ class Config:
         calculated = min(cpu_limit, ram_limit, 1000)
         calculated = max(calculated, 10)  # Minimum 10
 
-        logger.info(
+        logger.debug(
             f"max-clients calculated: {calculated} ({cpu_cores} cores, {ram_gb}GB RAM)"
         )
         return calculated
@@ -714,7 +714,7 @@ class Config:
 
         Raises SystemExit on validation failure.
         """
-        logger.info("Validating environment configuration...")
+        logger.debug("Validating environment configuration...")
 
         errors: list[str] = []
         warnings: list[str] = []
@@ -1099,7 +1099,7 @@ class Config:
             logger.error(f"Configuration validation failed: {len(errors)} error(s)")
             sys.exit(1)
 
-        logger.info("Configuration validation passed")
+        logger.debug("Configuration validation passed")
 
 
 _TRUE_WORDS = frozenset({"true", "1", "yes", "on"})

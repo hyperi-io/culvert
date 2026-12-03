@@ -158,7 +158,7 @@ def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
     pub_path = wg_dir / "server_public.key"
 
     if priv_path.exists() and pub_path.exists():
-        logger.info("WireGuard server keys exist, reusing")
+        logger.debug("WireGuard server keys exist, reusing")
         return (
             priv_path.read_text().strip(),
             pub_path.read_text().strip(),
@@ -220,7 +220,7 @@ def load_or_generate_client_keys(
         # Rewrite the .pub from the private key so a missing or stale public
         # half self-heals rather than desyncing from the peer.
         pub_path.write_text(public + "\n")
-        logger.info("WireGuard client key exists, reusing", client=client_name)
+        logger.debug("WireGuard client key exists, reusing", client=client_name)
         return private, public
 
     peers_dir.mkdir(parents=True, exist_ok=True)
@@ -610,10 +610,10 @@ def sync_running_interface(conf_path: Path) -> bool:
     try:
         shown = subprocess.run(["wg", "show", "wg0"], capture_output=True)
     except FileNotFoundError:
-        logger.info("wg is not installed - no WireGuard interface to sync")
+        logger.debug("wg is not installed - no WireGuard interface to sync")
         return False
     if shown.returncode != 0:
-        logger.info("WireGuard interface wg0 is not up - nothing to sync")
+        logger.debug("WireGuard interface wg0 is not up - nothing to sync")
         return False
 
     stripped = subprocess.run(

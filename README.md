@@ -46,9 +46,13 @@ Then mint a client and hand it the file it writes into the `culvert-clients` vol
 
 ```bash
 docker exec -it <container> generate-client --name zaphod
+# Issued zaphod: 6 OpenVPN configs and 4 WireGuard configs in /etc/vpn/clients, bundled as zaphod.zip
 docker exec -it <container> generate-client --status   # CURRENT, STALE or UNKNOWN per client, non-zero exit on either of the last two
 docker exec -it <container> revoke-client zaphod        # access ends here, not when the file goes
+# Revoked zaphod: OpenVPN certificate, WireGuard peers
 ```
+
+A revoked client leaves `--status` rather than showing a status word. `revoke-client` moves its certificate out of the PKI's `issued/` directory and deletes its WireGuard peer files, so no row remains for it. A successful run prints that one line, and the step-by-step detail is at debug level: set `LOG_LEVEL=DEBUG` to see it.
 
 The `culvert-pki` volume holds the CA that signs every OpenVPN client and the WireGuard server key. Back it up and keep it private: losing it invalidates every issued config, and leaking the CA key lets someone else issue OpenVPN certificates. A client name cannot end in `-proxy`, because `generate-client --proxy` writes `<name>-proxy-stunnel.conf`.
 

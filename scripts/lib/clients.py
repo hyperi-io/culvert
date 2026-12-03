@@ -200,5 +200,5 @@ def bundle_zip(output_dir: Path, client_name: str, members: list[Path]) -> Path 
         with zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as archive:
             for member in members:
                 archive.write(member, member.name)
-    logger.info("Bundled client configs", zip=str(zip_path), files=len(members))
+    logger.debug("Bundled client configs", zip=str(zip_path), files=len(members))
     return zip_path

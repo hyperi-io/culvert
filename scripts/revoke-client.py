@@ -137,7 +137,6 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
 
     logger.warning(f"Revoking client: {client_name}")
     logger.warning("This action cannot be undone!")
-    print("")
 
     # Set up environment for easy-rsa
     env = os.environ.copy()
@@ -150,7 +149,7 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
     )
 
     # Revoke certificate
-    logger.info("Revoking certificate...")
+    logger.debug("Revoking certificate...")
     result = subprocess.run(
         ["./easyrsa", "revoke", client_name],
         cwd=EASYRSA_DIR,
@@ -164,7 +163,7 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
         logger.error(f"Failed to revoke certificate: {result.stderr}")
         sys.exit(1)
 
-    logger.info("Updating CRL...")
+    logger.debug("Updating CRL...")
     # The failure, with Easy-RSA's stderr, is logged by the library.
     if not regenerate_local_crl(SimpleNamespace(pki_dir=PKI_DIR, crl_days=crl_days)):
         sys.exit(1)
@@ -174,7 +173,7 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
     kill_client_sessions(client_name, RUN_DIR, PASSWORD_FILE)
 
     # Remove client files
-    logger.info("Removing client files...")
+    logger.debug("Removing client files...")
     files_to_remove = [
         PKI_DIR / "private" / f"{client_name}.key",
         client_tc_key_path(PKI_DIR, client_name),
@@ -191,7 +190,7 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
         if f.exists():
             f.unlink()
             removed += 1
-            logger.info(f"  Removed: {f}")
+            logger.debug(f"  Removed: {f}")
     _rebundle_zip(client_name)
 
     logger.info(f"OpenVPN client {client_name} has been revoked", files_removed=removed)
@@ -213,7 +212,7 @@ def _revoke_wireguard_peer(peer: str, peers_dir: Path) -> None:
 
     pub_key_path = peers_dir / f"{peer}.pub"
     public_key = pub_key_path.read_text().strip()
-    logger.info(f"Revoking WireGuard peer: {peer}")
+    logger.debug(f"Revoking WireGuard peer: {peer}")
 
     # Remove the peer from the running interface. The kernel holds the peer
     # list, so until this lands the revoked client keeps its tunnel.
@@ -224,7 +223,7 @@ def _revoke_wireguard_peer(peer: str, peers_dir: Path) -> None:
     # removal was logged as an inactive interface and the function still
     # reported the client revoked, while its tunnel kept working.
     if not _wg_interface_up():
-        logger.info("wg0 is not up - no live peer to remove")
+        logger.debug("wg0 is not up - no live peer to remove")
     else:
         removal = subprocess.run(
             ["wg", "set", "wg0", "peer", public_key, "remove"],
@@ -241,21 +240,21 @@ def _revoke_wireguard_peer(peer: str, peers_dir: Path) -> None:
                 " The client's tunnel is still live, so nothing has been"
                 " revoked - refusing to report otherwise."
             )
-        logger.info("Removed live peer from wg0 interface")
+        logger.debug("Removed live peer from wg0 interface")
 
     # Delete peer public key file and the retained private key, so a later
     # generate-client mints a fresh identity rather than reusing this one.
     pub_key_path.unlink()
-    logger.info(f"  Removed: {pub_key_path}")
+    logger.debug(f"  Removed: {pub_key_path}")
     priv_key_path = peers_dir / f"{peer}.key"
     if priv_key_path.exists():
         priv_key_path.unlink()
-        logger.info(f"  Removed: {priv_key_path}")
+        logger.debug(f"  Removed: {priv_key_path}")
 
     # Deallocate IP
     freed_ip = wireguard.deallocate_peer_ip(PKI_DIR, peer)
     if freed_ip:
-        logger.info(f"  Deallocated IP: {freed_ip}")
+        logger.debug(f"  Deallocated IP: {freed_ip}")
     else:
         logger.warning("No IP allocation found for peer", peer=peer)
 
@@ -282,7 +281,7 @@ def revoke_wireguard_client(client_name: str) -> bool:
             return False
 
         if len(peers) > 1:
-            logger.info(
+            logger.debug(
                 "Revoking every device slot for client",
                 client=client_name,
                 slots=len(peers),
@@ -295,7 +294,7 @@ def revoke_wireguard_client(client_name: str) -> bool:
         for wg_conf in wireguard_files(OUTPUT_DIR, client_name):
             wg_conf.unlink()
             removed += 1
-            logger.info(f"  Removed: {wg_conf}")
+            logger.debug(f"  Removed: {wg_conf}")
         client_dir = OUTPUT_DIR / client_name
         if client_dir.is_dir() and not any(client_dir.iterdir()):
             client_dir.rmdir()
@@ -448,15 +447,25 @@ Examples:
                     f" {args.client_name}"
                 )
                 sys.exit(1)
+            revoked = []
+            if ovpn_revoked:
+                revoked.append("OpenVPN certificate")
+            if wg_revoked:
+                revoked.append("WireGuard peers")
         elif args.protocol == "openvpn":
             revoke_client(args.client_name, vpn_cfg.crl_days)
-        elif not revoke_wireguard_client(args.client_name):
-            sys.exit(1)
+            revoked = ["OpenVPN certificate"]
+        else:
+            if not revoke_wireguard_client(args.client_name):
+                sys.exit(1)
+            revoked = ["WireGuard peers"]
     except RevocationError as exc:
         # A non-zero exit with the reason named, not a traceback: the operator
         # needs to know the client still has access and why.
         logger.error(f"Revocation FAILED for {args.client_name}: {exc}")
         sys.exit(1)
+
+    print(f"Revoked {args.client_name}: {', '.join(revoked)}")
 
 
 if __name__ == "__main__":

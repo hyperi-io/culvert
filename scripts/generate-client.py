@@ -148,7 +148,7 @@ def generate_certificate(
     key_size: str = "secp384r1",
 ) -> None:
     """Generate client certificate using easy-rsa."""
-    logger.info("Generating client certificate...", client=client_name, days=cert_days)
+    logger.debug("Generating client certificate...", client=client_name, days=cert_days)
 
     env = os.environ.copy()
     env.update(
@@ -189,7 +189,7 @@ def generate_certificate(
 
 def generate_tc_client_key(client_name: str, pki_dir: Path) -> None:
     """Mint the client's tls-crypt-v2 key, wrapped by the server's tc.key."""
-    logger.info("Generating tls-crypt-v2 client key...")
+    logger.debug("Generating tls-crypt-v2 client key...")
     key_path = client_tc_key_path(pki_dir, client_name)
     key_path.parent.mkdir(mode=0o700, exist_ok=True)
     subprocess.run(
@@ -318,7 +318,7 @@ checkHost = {cfg.server_cn}
 # the CONNECT to {cfg.client_endpoint}:{cfg.https_port}. This file only ever talks to
 # stunnel on loopback."""
 
-    logger.info(
+    logger.debug(
         f"Creating config: {output_path.name}", protocol=proto_desc, mode=tunnel_mode
     )
 
@@ -452,7 +452,7 @@ verb 3
         suffix = "-proxy-stunnel.conf" if proxy_server else "-stunnel.conf"
         stunnel_path = output_path.parent / f"{client_name}{suffix}"
         write_secret(stunnel_path, stunnel_config)
-        logger.info(f"  stunnel config: {stunnel_path}")
+        logger.debug(f"  stunnel config: {stunnel_path}")
 
 
 # ===============================================================================
@@ -489,7 +489,7 @@ def generate_wireguard_configs(
 
         slots = len(pubkeys) if pubkeys else cfg.shared_client_slots
         if slots > 1:
-            logger.info(
+            logger.debug(
                 "Issuing concurrent WireGuard device slots",
                 client=client_name,
                 slots=slots,
@@ -550,7 +550,7 @@ def generate_wireguard_configs(
                     client_private = None
                     client_public = pubkeys[slot - 1]
                     (peers_dir / f"{peer}.pub").write_text(client_public + "\n")
-                    logger.info(
+                    logger.debug(
                         "Using provided client public key (client-side key generation)",
                         peer=peer,
                     )
@@ -608,7 +608,7 @@ def generate_wireguard_configs(
                 out_path = cfg.output_dir / filename
                 out_path.parent.mkdir(mode=0o700, exist_ok=True)
                 write_secret(out_path, content)
-                logger.info(f"Created WireGuard config: {out_path}")
+                logger.debug(f"Created WireGuard config: {out_path}")
 
             # Regenerate the server config with the new peer, at the path the server
             # itself uses, and push the peer list into the running interface. Written
@@ -868,20 +868,22 @@ Examples:
     # deployment with a long CULVERT_CERT_EXPIRE_DAYS issues clients to match.
     cert_days = args.days if args.days is not None else cfg.cert_expire_days
 
-    logger.info(f"Generating client: {client_name}")
-    logger.info(f"  Protocol: {args.protocol}")
+    logger.debug(f"Generating client: {client_name}")
+    logger.debug(f"  Protocol: {args.protocol}")
     if generate_openvpn:
-        logger.info(f"  Certificate validity: {cert_days} days")
-        logger.info(f"  UDP port: {cfg.udp_port}")
-        logger.info(f"  TCP port: {cfg.tcp_port}")
+        logger.debug(f"  Certificate validity: {cert_days} days")
+        logger.debug(f"  UDP port: {cfg.udp_port}")
+        logger.debug(f"  TCP port: {cfg.tcp_port}")
     if generate_wg:
-        logger.info(f"  WireGuard port: {cfg.wg_port}")
-        logger.info(f"  WireGuard network: {cfg.wg_network}")
+        logger.debug(f"  WireGuard port: {cfg.wg_port}")
+        logger.debug(f"  WireGuard network: {cfg.wg_network}")
     if args.proxy:
-        logger.info(f"  HTTP Proxy: {args.proxy}")
+        logger.debug(f"  HTTP Proxy: {args.proxy}")
 
     # Create output directory
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
+
+    ovpn_written = 0
 
     # ---- OpenVPN ----
     if generate_openvpn:
@@ -898,7 +900,7 @@ Examples:
                     f" {client_name} has no certificate and key to build configs from"
                 )
                 sys.exit(1)
-            logger.info("Config-only mode: using existing certificate")
+            logger.debug("Config-only mode: using existing certificate")
             # An externally issued pair arrives without one.
             if not client_tc_key_path(cfg.pki_dir, client_name).exists():
                 generate_tc_client_key(client_name, cfg.pki_dir)
@@ -958,6 +960,7 @@ Examples:
                 cfg,
                 additional_routes=routes,
             )
+            ovpn_written += 1
 
         # Generate proxy configs if specified
         if args.proxy:
@@ -973,6 +976,7 @@ Examples:
                     proxy_server=args.proxy,
                     proxy_auth=args.proxy_auth,
                 )
+                ovpn_written += 1
 
         _record_generated_protocol(cfg, client_name, "openvpn")
 
@@ -1003,51 +1007,44 @@ Examples:
         import shutil
 
         shutil.copy2(setup_doc_src, setup_doc_dst)
-        logger.info(f"  Documentation: {setup_doc_dst}")
+        logger.debug(f"  Documentation: {setup_doc_dst}")
 
     # Bundle this client's files into <name>.zip for easy hand-off. Per client,
     # not one archive of every client, so one client's private keys are never
     # packaged alongside another's. Regenerated each run so it tracks the
     # current configs.
-    bundle_zip(cfg.output_dir, client_name, client_files(cfg.output_dir, client_name))
+    bundle = bundle_zip(
+        cfg.output_dir, client_name, client_files(cfg.output_dir, client_name)
+    )
 
-    # Summary
-    logger.info("")
-    if args.config_only:
-        logger.info("Configuration files regenerated successfully!")
-    else:
-        logger.info("Client configuration generated successfully!")
+    # Detail is debug output: the stdout line below reports the result.
 
     if generate_openvpn:
         if not args.config_only:
-            logger.info("")
-            logger.info("OpenVPN certificate files:")
-            logger.info(f"  Certificate:  {cfg.pki_dir}/issued/{client_name}.crt")
-            logger.info(f"  Private key:  {cfg.pki_dir}/private/{client_name}.key")
-            logger.info(
+            logger.debug("OpenVPN certificate files:")
+            logger.debug(f"  Certificate:  {cfg.pki_dir}/issued/{client_name}.crt")
+            logger.debug(f"  Private key:  {cfg.pki_dir}/private/{client_name}.key")
+            logger.debug(
                 f"  TLS key:      {client_tc_key_path(cfg.pki_dir, client_name)}"
             )
 
-        logger.info("")
-        logger.info("OpenVPN configuration files (6 total):")
-        logger.info("")
-        logger.info(f"  UDP {cfg.udp_port} (fastest, use first):")
-        logger.info(f"    {cfg.output_dir}/{client_name}-udp-split.ovpn")
-        logger.info(f"    {cfg.output_dir}/{client_name}-udp-full.ovpn")
-        logger.info("")
-        logger.info(f"  TCP {cfg.tcp_port} (fallback when UDP blocked):")
-        logger.info(f"    {cfg.output_dir}/{client_name}-tcp-split.ovpn")
-        logger.info(f"    {cfg.output_dir}/{client_name}-tcp-full.ovpn")
-        logger.info("")
-        logger.info(f"  TCP {cfg.https_port} over TLS (networks that only pass HTTPS):")
-        logger.info(f"    {cfg.output_dir}/{client_name}-https-split.ovpn")
-        logger.info(f"    {cfg.output_dir}/{client_name}-https-full.ovpn")
+        logger.debug("OpenVPN configuration files (6 total):")
+        logger.debug(f"  UDP {cfg.udp_port} (fastest, use first):")
+        logger.debug(f"    {cfg.output_dir}/{client_name}-udp-split.ovpn")
+        logger.debug(f"    {cfg.output_dir}/{client_name}-udp-full.ovpn")
+        logger.debug(f"  TCP {cfg.tcp_port} (fallback when UDP blocked):")
+        logger.debug(f"    {cfg.output_dir}/{client_name}-tcp-split.ovpn")
+        logger.debug(f"    {cfg.output_dir}/{client_name}-tcp-full.ovpn")
+        logger.debug(
+            f"  TCP {cfg.https_port} over TLS (networks that only pass HTTPS):"
+        )
+        logger.debug(f"    {cfg.output_dir}/{client_name}-https-split.ovpn")
+        logger.debug(f"    {cfg.output_dir}/{client_name}-https-full.ovpn")
 
         if args.proxy:
-            logger.info("")
-            logger.info(f"  Proxy configs (via {args.proxy}):")
-            logger.info(f"    {cfg.output_dir}/{client_name}-proxy-split.ovpn")
-            logger.info(f"    {cfg.output_dir}/{client_name}-proxy-full.ovpn")
+            logger.debug(f"  Proxy configs (via {args.proxy}):")
+            logger.debug(f"    {cfg.output_dir}/{client_name}-proxy-split.ovpn")
+            logger.debug(f"    {cfg.output_dir}/{client_name}-proxy-full.ovpn")
 
     if generate_wg:
         from lib import wireguard
@@ -1055,37 +1052,53 @@ Examples:
         slots = len(args.pubkey) if args.pubkey else cfg.shared_client_slots
         wg_dir = cfg.pki_dir / "wireguard"
 
-        logger.info("")
-        logger.info(f"WireGuard configuration files ({slots} device slot(s)):")
+        logger.debug(f"WireGuard configuration files ({slots} device slot(s)):")
         for slot in range(1, slots + 1):
             for name in wireguard.client_config_names(
                 client_name, slot, cfg.wg_https_tunnel_enabled
             ):
-                logger.info(f"    {cfg.output_dir}/{name}")
-        logger.info("")
-        logger.info("WireGuard peer keys:")
+                logger.debug(f"    {cfg.output_dir}/{name}")
+        logger.debug("WireGuard peer keys:")
         for peer in wireguard.peer_ids(client_name, slots):
-            logger.info(f"    {wg_dir}/peers/{peer}.pub")
+            logger.debug(f"    {wg_dir}/peers/{peer}.pub")
         if slots > 1:
-            logger.info("")
-            logger.info(
+            logger.debug(
                 "Each slot is a separate device: give one config per device, and"
                 " never the same slot to two, or they cannot connect at once."
             )
 
-    logger.info("")
-    logger.info("Usage:")
+    logger.debug("Usage:")
     if generate_openvpn:
-        logger.info("  1. Try UDP first (fastest, lowest latency)")
-        logger.info(f"  2. If UDP blocked, try TCP on port {cfg.tcp_port}")
-        logger.info(f"  3. If still blocked, try over TLS (TCP {cfg.https_port})")
-        logger.info("  4. Split = VPN routes only, Full = all traffic through VPN")
+        logger.debug("  1. Try UDP first (fastest, lowest latency)")
+        logger.debug(f"  2. If UDP blocked, try TCP on port {cfg.tcp_port}")
+        logger.debug(f"  3. If still blocked, try over TLS (TCP {cfg.https_port})")
+        logger.debug("  4. Split = VPN routes only, Full = all traffic through VPN")
     if generate_wg:
-        logger.info("  WireGuard: Import .conf into WireGuard client app")
+        logger.debug("  WireGuard: Import .conf into WireGuard client app")
         if cfg.wg_https_tunnel_enabled:
-            logger.info(
+            logger.debug(
                 "  Over HTTPS: run wstunnel first, then activate a wg-https config"
             )
+
+    parts = []
+    if generate_openvpn:
+        parts.append(f"{ovpn_written} OpenVPN configs")
+    if generate_wg:
+        from lib import wireguard
+
+        slots = len(args.pubkey) if args.pubkey else cfg.shared_client_slots
+        wg_written = sum(
+            len(
+                wireguard.client_config_names(
+                    client_name, slot, cfg.wg_https_tunnel_enabled
+                )
+            )
+            for slot in range(1, slots + 1)
+        )
+        parts.append(f"{wg_written} WireGuard configs")
+    verb = "Regenerated" if args.config_only else "Issued"
+    bundled = f", bundled as {bundle.name}" if bundle else ""
+    print(f"{verb} {client_name}: {' and '.join(parts)} in {cfg.output_dir}{bundled}")
 
 
 if __name__ == "__main__":

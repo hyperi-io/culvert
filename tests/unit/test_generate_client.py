@@ -625,3 +625,59 @@ class TestWireGuardLiveSyncFailure:
 
         assert exc.value.code == 1
         assert _wireguard_state(pki, run.out, run.wg_conf) == before
+
+
+class TestResultLine:
+    """A successful run prints one stdout line and logs no routine progress at INFO."""
+
+    def test_config_only_names_the_count_the_directory_and_the_bundle(
+        self, run, capsys
+    ):
+        out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
+        assert capsys.readouterr().out == (
+            f"Regenerated {CLIENT}: 6 OpenVPN configs in {out}, "
+            f"bundled as {CLIENT}.zip\n"
+        )
+
+    def test_both_protocols_count_every_wireguard_config(self, run, capsys):
+        # Supplied public keys skip `wg genkey`, which needs wireguard-tools.
+        out = run(
+            "--config-only",
+            "--name",
+            CLIENT,
+            "--pubkey",
+            PUBKEY_1,
+            "--pubkey",
+            PUBKEY_2,
+        )
+        assert capsys.readouterr().out == (
+            f"Regenerated {CLIENT}: 6 OpenVPN configs and 4 WireGuard configs "
+            f"in {out}, bundled as {CLIENT}.zip\n"
+        )
+
+    def test_proxy_configs_are_counted(self, run, capsys):
+        out = run(
+            "--protocol",
+            "openvpn",
+            "--config-only",
+            "--name",
+            CLIENT,
+            "--proxy",
+            "proxy.corp.example:8080",
+        )
+        assert capsys.readouterr().out.startswith(
+            f"Regenerated {CLIENT}: 8 OpenVPN configs in {out},"
+        )
+
+    def test_a_plain_openvpn_run_logs_nothing_at_info(self, run):
+        from scalo.logger import logger
+
+        records = []
+        sink_id = logger.add(
+            lambda message: records.append(message.record), level="INFO"
+        )
+        try:
+            run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
+        finally:
+            logger.remove(sink_id)
+        assert [record["message"] for record in records] == []

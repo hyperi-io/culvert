@@ -394,6 +394,11 @@ class TestOpenVpnRevocation:
         alice("--protocol", "openvpn", "alice")
         assert stat.S_IMODE((alice.pki / "crl.pem").stat().st_mode) == 0o644
 
+    def test_prints_one_line_naming_the_certificate(self, alice, capsys):
+        capsys.readouterr()
+        alice("--protocol", "openvpn", "alice")
+        assert capsys.readouterr().out == "Revoked alice: OpenVPN certificate\n"
+
     def test_a_longer_clients_configs_stay(self, alice):
         """The name "alice" prefixes "alice-laptop", whose configs embed its key."""
         for name in ("alice-udp-split.ovpn", "alice-laptop-udp-split.ovpn"):
@@ -429,3 +434,20 @@ class TestOpenVpnRevocation:
             alice("--protocol", "openvpn", "alice")
         assert exc_info.value.code == 1
         assert not (alice.pki / "crl.pem").exists()
+
+
+class TestResultLine:
+    """A revocation prints one line naming what it removed."""
+
+    def test_a_wireguard_only_client_is_named_as_wireguard(self, cli, capsys):
+        peers = cli.pki / "wireguard" / "peers"
+        (peers / "alice.pub").write_text("AliceKey1=\n", encoding="utf-8")
+        (peers / "alice.key").write_text("private\n", encoding="utf-8")
+        (cli.pki / "wireguard" / "server_private.key").write_text("ServerPriv=\n")
+        allocations = cli.pki / "wireguard" / "allocations.json"
+        allocations.write_text(json.dumps({"alice": "10.8.3.2"}))
+        capsys.readouterr()
+
+        cli("alice")
+
+        assert capsys.readouterr().out == "Revoked alice: WireGuard peers\n"
