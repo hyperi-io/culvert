@@ -68,8 +68,6 @@ RUN apt-get update \
         openssl \
         kmod \
         logrotate \
-        python3 \
-        python3-pip \
         wireguard-tools \
         stunnel4 \
         iputils-ping \
@@ -99,13 +97,21 @@ RUN ARCH=$(dpkg --print-architecture) \
     && rm /tmp/openvpn-auth-oauth2.deb \
     && openvpn-auth-oauth2 --version
 
+# Ubuntu 26.04 packages Python 3.14 only, so uv installs the CPython 3.15 the
+# scripts' `#!/usr/bin/env python3` finds first on PATH.
+COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+RUN uv python install 3.15 \
+    && ln -s "$(uv python find 3.15)" /usr/local/bin/python3 \
+    && python3 --version
+
 # requirements-docker.txt is a hash-pinned export of uv.lock. Regenerate on any
 # uv.lock change with:
 #   uv export --frozen --no-dev --no-emit-project --extra otel \
 #     --format requirements-txt -o requirements-docker.txt
-# No venv by design, so pip's root warning is off.
+# No venv by design: the image has one Python.
 COPY requirements-docker.txt /tmp/requirements-docker.txt
-RUN pip3 install --no-cache-dir --break-system-packages --root-user-action=ignore \
+RUN uv pip install --no-cache --system --break-system-packages --python /usr/local/bin/python3 \
         --require-hashes -r /tmp/requirements-docker.txt \
     && rm /tmp/requirements-docker.txt
 

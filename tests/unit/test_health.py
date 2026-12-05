@@ -50,9 +50,10 @@ class TestObservabilityEndpoints:
         assert body["status"] == "alive"
 
     def test_readiness_503_when_not_ready(self, obs_server):
+        """scalo answers `starting` until set_started() or set_ready() runs."""
         status, body = _get(obs_server, "/readyz")
         assert status == 503
-        assert body["status"] == "not_ready"
+        assert body["status"] == "starting"
 
     def test_readiness_200_when_ready(self, obs_server):
         health.set_ready()

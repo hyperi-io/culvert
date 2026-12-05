@@ -24,7 +24,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from scalo.config import get_config
 from scalo.logger import logger
@@ -91,6 +91,13 @@ def validate_hostname(value: str, name: str) -> None:
     # fullmatch: a trailing newline satisfies `$` under match().
     if not re.fullmatch(pattern, value):
         raise ValidationError(f"{name}={value!r} is not a valid hostname")
+
+
+def _as_text(value: Any) -> str:
+    """Return a text setting as text, since scalo types an env value `[2001:db8::1]` as a list."""
+    if isinstance(value, list):
+        return "[" + ", ".join(str(item) for item in value) + "]"
+    return value
 
 
 def validate_endpoint(value: str, name: str) -> None:
@@ -572,7 +579,7 @@ class Config:
             # Server identity
             org_name=s.get("org_name", ""),
             server_cn=s.get("server_cn", ""),
-            external_endpoint=s.get("external_endpoint", ""),
+            external_endpoint=_as_text(s.get("external_endpoint", "")),
             ca_cn=s.get("ca_cn", ""),
             key_type=s.get("key_type", "ec"),
             key_size=s.get("key_size", "secp384r1"),

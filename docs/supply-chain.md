@@ -9,6 +9,8 @@ Where every third-party piece of the image comes from, what the build checks, an
 | `wstunnel` | [github.com/erebe/wstunnel](https://github.com/erebe/wstunnel) release tarball | `WSTUNNEL_VERSION`, `sha256`-verified per arch |
 | `openvpn` (server) | [build.openvpn.net](https://build.openvpn.net) (official APT repo) | stable channel, at least `OPENVPN_MIN_VERSION` |
 | `easy-rsa`, `stunnel4`, `iptables`, `wireguard-tools` | Ubuntu archive | not pinned: whatever the archive serves for the base image's release at build time |
+| `uv` | `ghcr.io/astral-sh/uv` image | tag and `sha256` digest in the `Dockerfile`'s `COPY --from` |
+| CPython 3.15 | [python-build-standalone](https://github.com/astral-sh/python-build-standalone), installed by `uv python install` | the latest 3.15 patch the pinned `uv` lists, checked against the `sha256` that `uv` carries for it |
 | Python packages, `scalo` included | PyPI | the exact versions and hashes in `requirements-docker.txt`, an export of `uv.lock` |
 
 External dependencies track the latest stable release that is at least 7 days old: the `minimumReleaseAge` cooldown in the org Renovate preset, a buffer against fresh-release regressions and the supply-chain attack window. HyperI's packages (`scalo`) are exempt from the cooldown and track latest. `openvpn-auth-oauth2` moves through `dependency-check.yml`, which proposes the next version and both checksums as a PR.

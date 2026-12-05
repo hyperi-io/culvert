@@ -10,13 +10,13 @@
 name = "culvert"
 version = "0.0.0"
 description = "OpenVPN and WireGuard in one container, with OpenVPN reachable over HTTPS and OIDC sign-in."
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 license = "Apache-2.0"
 
 # Granular secrets extras: the blanket [secrets] extra pulls GCP, Azure and
 # ansible-vault, which no culvert backend uses.
 dependencies = [
-    "scalo[metrics,secrets-vault,secrets-aws]>=2.31.17,<3",
+    "scalo[metrics,secrets-vault,secrets-aws]>=2.32.18,<3",
     # Imported directly by lib/oauth2.py, so declared rather than left to dynaconf.
     "pyyaml>=6,<7",
 ]
@@ -39,7 +39,7 @@ dev = [
     # tests/conftest.py builds a real X.509 CRL for the tests that run `openssl crl`.
     "cryptography>=50,<51",
     # The deploy-artefact generators. Dev and CI only: the runtime never imports it.
-    "scalo[deployment]>=2.31.17,<3",
+    "scalo[deployment]>=2.32.18,<3",
 ]
 
 # A container image, not a Python package: no packages, so setuptools does not
@@ -53,7 +53,7 @@ extra-paths = ["scripts"]
 
 [tool.ruff]
 line-length = 88
-target-version = "py314"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP"]
