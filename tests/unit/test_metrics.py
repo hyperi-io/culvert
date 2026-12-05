@@ -63,7 +63,7 @@ VPN_FAMILIES = {
 # identity gauge a liveness check keys on. An OTLP push carries only the
 # instruments that hold a value, so of the group these two reach a collector.
 APP_FAMILIES = {
-    "info": {"app", "commit", "version"},
+    "info": {"commit", "version"},
     "start_time_seconds": set(),
 }
 
@@ -519,7 +519,7 @@ class TestInfoGauge:
             samples.extend(s for s in family.samples if s.name == "info")
         assert [(s.labels, s.value) for s in samples] == [
             (
-                {"app": "culvert", "commit": BUILD_COMMIT, "version": BUILD_VERSION},
+                {"commit": BUILD_COMMIT, "version": BUILD_VERSION},
                 1.0,
             )
         ]
@@ -722,7 +722,6 @@ class TestOtelModeContract:
         assert vpn["points"]["info"] == [
             {
                 "attributes": {
-                    "app": "culvert",
                     "commit": BUILD_COMMIT,
                     "version": BUILD_VERSION,
                 },
