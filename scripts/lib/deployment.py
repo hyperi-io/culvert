@@ -82,13 +82,9 @@ def _metrics_port(addr: str) -> int:
     return int(port)
 
 
-# scalo gates its deployment types behind the [deployment] extra, rebinding each
-# name to a stub when pydantic is absent. ty therefore reads each one as
-# `Stub | Class` and rejects it as a return annotation. pydantic IS installed here
-# (the dev extra), so the ty: ignore below is that shim, not a real type error.
 def deployment_contract(
     cfg: Config | None = None,
-) -> DeploymentContract:  # ty: ignore[invalid-type-form]
+) -> DeploymentContract:
     """Build culvert's deployment contract from its config defaults.
 
     Args:
