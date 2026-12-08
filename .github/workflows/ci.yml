@@ -40,10 +40,7 @@ permissions:
 jobs:
   ci:
     uses: hyperi-io/hyperi-ci/.github/workflows/python-ci.yml@main
-    # free mode keeps CI on GitHub-hosted runners, which are free for public
-    # repos, rather than drawing on the org's self-hosted pool.
     with:
-      runner-mode: free
       # Build the image on pull requests too, so a PR cannot pass with an image
       # that does not start. A non-publish build is amd64 only.
       branch-build: "true"
