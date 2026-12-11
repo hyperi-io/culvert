@@ -1,168 +1,56 @@
 # Contributing
 
-We welcome contributions to this project. By contributing, you agree to the
-terms outlined below.
+This guide covers this repository, which is licensed Apache-2.0 or MIT as its LICENSE file says.
 
-## Commit Message Format
+## Issues
 
-HyperI projects use [Conventional Commits](https://www.conventionalcommits.org/)
-and [semantic-release](https://semantic-release.gitbook.io/) for automated
-versioning and changelog generation. All commits must follow this format:
+- Pick the form that fits: bug report, feature request or task. A maintainer triages it, so leave labels alone.
+- Search open and closed issues first. Add to an existing one rather than opening a duplicate.
+- Security problems never go in a public issue. Follow the [security policy](https://github.com/hyperi-io/.github/blob/main/.github/SECURITY.md).
 
-```text
-<type>(<scope>): <subject>
+## Pull requests
 
-[optional body]
+1. Open or find the issue first. One issue, one pull request. No drive-by changes alongside it.
+2. Fork and branch from `main`. Members of the organisation branch in the repository itself.
+3. Name the issue it fixes, as in `Fixes #NNN`.
+4. Title it as a Conventional Commit, such as `fix: handle an empty config file`. A squash merge uses the title as the commit subject.
+5. The type sets the release. `fix:` ships a patch and `feat:` a minor, and most changes are `fix:`. Leave versions, tags and the changelog alone, because CI writes them.
+6. Don't add a dependency unless the issue asked for one.
+7. Run the repository's own checks before you push. Repositories with a `.hyperi-ci.yaml` use `hyperi-ci check`. Read the workflow files too, as some repos add their own steps.
 
-[optional footer(s)]
-```
+In repositories that use hyperi-ci, pull requests from forks skip CI and every check reads as passed. A maintainer runs the full checks before merging.
 
-Each type sets the version bump:
+## Tests
 
-| Type | Description | Version Bump |
-|------|-------------|--------------|
-| `feat` | A new feature | Minor (0.X.0) |
-| `fix` | A bug fix | Patch (0.0.X) |
-| `docs` | Documentation only | None |
-| `style` | Code style (formatting, semicolons, etc.) | None |
-| `refactor` | Code change that neither fixes a bug nor adds a feature | None |
-| `perf` | Performance improvement | Patch (0.0.X) |
-| `test` | Adding or correcting tests | None |
-| `build` | Changes to build system or dependencies | None |
-| `ci` | Changes to CI configuration | None |
-| `chore` | Other changes that don't modify src or test files | None |
-| `revert` | Reverts a previous commit | Varies |
+Change the fewest tests that prove the fix, in this order.
 
-For breaking changes that require a major version bump, add `!` after the type
-or include `BREAKING CHANGE:` in the footer:
+1. Run the existing tests and find the one that should have caught it.
+2. Amend that test, or add a case to its table.
+3. Write a new test only when nothing existing covers the behaviour.
 
-```text
-feat!: remove deprecated API endpoints
+Test the failure cases, not only the happy path: bad input, empty input, the boundary. Test data is made up or scrubbed. No real hostnames, addresses, tokens, customer names or log lines.
 
-BREAKING CHANGE: The /v1/users endpoint has been removed. Use /v2/users instead.
-```
+## Using AI tools
 
-Examples:
+You can use AI tools here. Most of us do. But a person opens the issue or pull request, and that person answers for every line of it. So leave AI attribution out: no co-author trailer and no tool named in the change. An agent never files, comments or pushes on its own.
 
-```text
-feat(auth): add OAuth2 support for Google login
+Agents get the cause wrong far more often than they get the code wrong. They see a symptom, find something nearby that looks guilty, and fix that. So whether you are a person or an agent, the rules below are the same.
 
-fix(api): handle null response from upstream service
+**Reproduce a bug first.** Run it on the latest release or `main`, and write down the version or commit you ran. If you can't reproduce it, say so.
 
-docs: update installation instructions for Windows
+**Write the root cause out step by step.** From the input to the wrong output, one step a line, each pointing at a file and line or a command you ran. "Probably a race in X" is a guess, not a cause.
 
-refactor(core)!: restructure module exports
+**Keep facts and guesses apart.** Facts are things you ran or read, with the output. Guesses are labelled as guesses, with how confident you are and what result would prove them wrong.
 
-BREAKING CHANGE: Named exports are now used instead of default exports.
-```
+**Review your own change before anyone else sees it.** Assume it is wrong. Re-read the diff and every caller of every function you changed, then run the checks again. With an agent, start a fresh session for this, so it isn't marking its own homework.
 
-The scope is optional but recommended. Use it to indicate the area of the codebase
-affected (e.g., `api`, `auth`, `core`, `cli`, `docs`).
+**Don't push straight away.** Open the pull request only once the cause is written out, the checks pass and the review is done. A draft pull request is fine for asking a question.
 
-This project follows [Semantic Versioning 2.0.0](https://semver.org/):
+Pull requests that skip these get closed without review. Not personal. Reviewer time is the scarce part.
 
-- MAJOR (X.0.0): Breaking changes that require users to modify their code
-- MINOR (0.X.0): New features that are backwards-compatible
-- PATCH (0.0.X): Bug fixes and minor improvements
+## Licence
 
-Versions are automatically determined by semantic-release based on commit
-messages. Do not manually update version numbers.
-
-## Developer Certificate of Origin
-
-This project uses the Developer Certificate of Origin (DCO): every
-contributor certifies they have the right to submit their contribution.
-
-By making a contribution to this project, you certify that:
-
-1. The contribution was created in whole or in part by you and you have the
-   right to submit it under the license indicated in the file, or
-
-2. The contribution is based upon previous work that, to the best of your
-   knowledge, is covered under an appropriate open source license and you
-   have the right under that license to submit that work with modifications,
-   or
-
-3. The contribution was provided directly to me by some other person who
-   certified (1), (2) or (3) and you have not modified it.
-
-4. You understand and agree that this project and the contribution are public
-   and that a record of the contribution (including all personal information
-   you submit with it, including your sign-off) is maintained indefinitely
-   and may be redistributed consistent with this project or the license(s)
-   involved.
-
-You must sign off each commit to indicate your acceptance of the DCO. Combine
-the signoff with your conventional commit message:
-
-```bash
-git commit --signoff -m "feat(auth): add two-factor authentication"
-```
-
-This produces:
-
-```text
-feat(auth): add two-factor authentication
-
-Signed-off-by: Your Name <your.email@example.com>
-```
-
-Make sure your Git configuration has your correct name and email:
-
-```bash
-git config --global user.name "Your Name"
-git config --global user.email "your.email@example.com"
-```
-
-All contributions to this project are licensed under the Apache License,
-Version 2.0, the same license that covers the project (inbound = outbound).
-
-## How to Contribute
-
-1. Fork the repository and create your branch from `main`
-2. Make your changes following the commit message format above
-3. Sign off your commits with the DCO
-4. Test your changes to check they work as expected
-5. Submit a pull request with a clear description of what you've done
-
-Before you open the pull request:
-
-- [ ] Commits follow the conventional commit format
-- [ ] All commits are signed off (DCO)
-- [ ] Tests pass (if applicable)
-- [ ] Documentation is updated (if applicable)
-
-Run the checks locally before you push. HyperI projects gate every push through CI (lint, format, tests, secret scan,
-dependency audit, build). Run the SAME checks locally first so CI does not bounce
-your change:
-
-```bash
-hyperi-ci check
-```
-
-`hyperi-ci` is the HyperI CI CLI (public on PyPI). If you do not have it, install
-it once with `uv tool install hyperi-ci` (or `pipx install hyperi-ci`), or run it
-ad hoc with `uvx hyperi-ci check`. It runs the project's full local validation --
-the same suite CI runs -- and reports what to fix. Run it before every push and before opening a
-pull request. It is the single best way to give your change the best chance of
-surviving CI.
-
-## CI/CD Workflow
-
-Every push and pull request runs the full CI pipeline - lint, format, tests,
-secret scan, dependency audit, and a container build - through the shared
-hyperi-ci reusable workflow.
-
-Publishing is deliberate, not a side effect of merging. A plain merge to
-`main` is a validate-only run: it does not tag or publish. A release happens
-when the head commit on `main` has a `Release: true` trailer, or when
-the workflow is dispatched by hand (Actions -> CI -> Run workflow, with
-`from-head=true`). On a publish run, semantic-release reads the commits since
-the last release, works out the next version from their types, updates the
-CHANGELOG, tags a GitHub release, and pushes the multi-arch image to GHCR.
-
-So land your change with a normal `fix:`/`feat:` merge, then trigger the
-publish separately when you want it shipped.
+Your contribution is licensed under this repository's LICENSE, the same terms everyone receives it under. Section D.6 of GitHub's Terms of Service says so for any licence, and section 5 of the Apache License 2.0 says it again for an Apache repository. There is no sign-off and no contributor agreement to sign.
 
 ## culvert Conventions
 
