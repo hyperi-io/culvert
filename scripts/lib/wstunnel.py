@@ -24,8 +24,9 @@ def _build_wstunnel_command(cfg) -> list[str]:
 
     Serves WSS on the HTTPS-tunnel port and restricts forwarding to the local
     WireGuard listener, so the tunnel can only reach wg, not arbitrary hosts.
+    With path prefixes set, an upgrade request carrying none of them is refused.
     """
-    return [
+    cmd = [
         "wstunnel",
         "server",
         f"wss://0.0.0.0:{cfg.wg_https_tunnel_port}",
@@ -36,6 +37,9 @@ def _build_wstunnel_command(cfg) -> list[str]:
         "--tls-private-key",
         cfg.stunnel_key,
     ]
+    for prefix in cfg.wg_https_tunnel_path_prefixes:
+        cmd += ["--restrict-http-upgrade-path-prefix", prefix]
+    return cmd
 
 
 def start_wstunnel(cfg, proc_manager) -> subprocess.Popen | None:
@@ -48,4 +52,9 @@ def start_wstunnel(cfg, proc_manager) -> subprocess.Popen | None:
         return None
 
     logger.info(f"Starting WireGuard-over-HTTPS on port {cfg.wg_https_tunnel_port}")
-    return proc_manager.start("wstunnel", _build_wstunnel_command(cfg), daemon=True)
+    return proc_manager.start(
+        "wstunnel",
+        _build_wstunnel_command(cfg),
+        daemon=True,
+        secrets=frozenset(cfg.wg_https_tunnel_path_prefixes),
+    )

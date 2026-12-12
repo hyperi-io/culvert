@@ -54,6 +54,7 @@ def _cfg(pki_dir: Path, **overrides) -> SimpleNamespace:
         "wg_network": "10.8.3.0/24",
         "wg_https_tunnel_enabled": False,
         "wg_https_tunnel_port": 4443,
+        "wg_https_tunnel_path_prefixes": [],
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -156,6 +157,34 @@ class TestIssuedClientState:
 
         assert row.status == "STALE"
         assert reason in row.reasons
+
+    @pytest.mark.parametrize(
+        ("issued", "now", "status"),
+        [
+            ([], ["k3y"], "STALE"),
+            (["k3y"], ["n3w"], "STALE"),
+            (["k3y"], ["k3y", "old"], "CURRENT"),
+            ([], [], "CURRENT"),
+        ],
+        ids=["prefix-added", "prefix-rotated", "extra-accepted", "never-set"],
+    )
+    def test_the_client_path_prefix_is_compared_by_digest(
+        self, pki: Path, issued: list[str], now: list[str], status: str
+    ) -> None:
+        _both_protocols(pki)
+        tunnel = {"wg_https_tunnel_enabled": True}
+        record_client_state(
+            pki,
+            "alice",
+            _current(pki, **tunnel, wg_https_tunnel_path_prefixes=issued),
+        )
+
+        [row] = inspect_client_states(
+            pki, _current(pki, **tunnel, wg_https_tunnel_path_prefixes=now)
+        )
+
+        assert row.status == status
+        assert "k3y" not in (pki / "client-config-state.json").read_text()
 
     def test_a_replaced_ca_makes_openvpn_stale(self, pki: Path) -> None:
         _known_client(pki, "alice")
