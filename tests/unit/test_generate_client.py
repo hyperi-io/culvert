@@ -681,3 +681,41 @@ class TestResultLine:
         finally:
             logger.remove(sink_id)
         assert [record["message"] for record in records] == []
+
+
+@pytest.mark.parametrize(
+    ("key", "ok"),
+    [
+        (PUBKEY_1, True),
+        (PUBKEY_1 + "\n", False),
+        (PUBKEY_1 + "\r", False),
+        (PUBKEY_1[:-1] + "\x00", False),
+        ("\n" + PUBKEY_1, False),
+        (PUBKEY_1[1:], False),
+        ("", False),
+        ("A" * 10_000 + "=", False),
+    ],
+)
+def test_wireguard_pubkey_validation(key, ok):
+    """A key is written into wg0.conf, so it must be one line of exactly 44 characters."""
+    assert _module().validate_wg_pubkey(key) is ok
+
+
+@pytest.mark.parametrize(
+    ("proxy", "ok"),
+    [
+        ("proxy.example.test:3128", True),
+        ("10.0.0.1:80", True),
+        ("h:80\n", False),
+        ("h:80\r", False),
+        ("h\x00:80", False),
+        ("h:", False),
+        (":80", False),
+        ("h:123456", False),
+        ("a" * 254 + ":80", False),
+        ("h:80 extra", False),
+    ],
+)
+def test_proxy_validation(proxy, ok):
+    """A proxy reaches the client config as one host:port line."""
+    assert _module().validate_proxy(proxy) is ok

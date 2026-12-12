@@ -44,9 +44,8 @@ def validate_client_name(name: str) -> bool:
     name into PKI file paths (PKI_DIR / "issued" / f"{name}.crt"), so a name
     carrying "../" or a path separator must be refused before it reaches one.
     """
-    if not name:
-        return False
-    return bool(re.match(r"^[a-zA-Z0-9_-]+$", name))
+    # 64 is X.509's upper bound on a CN, which the name becomes.
+    return re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) is not None
 
 
 def client_tc_key_path(pki_dir: Path, client_name: str) -> Path:

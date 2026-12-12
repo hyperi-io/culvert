@@ -101,7 +101,7 @@ openvpn-auth-oauth2 checks it at sign-in. A login whose ID token has no
 to the certificate's CN and match itself. A token refresh keeps the session the
 sign-in bound, so it skips the comparison.
 
-- Client names take letters, digits, `-` and `_` only. Where IdP usernames
+- Client names take letters, digits, `-` and `_` only, at most 64 characters. Where IdP usernames
   carry `@` or `.`, such as `jsmith@example.com`, map them in your own rule,
   replacing the last comparison with
   `openvpn.commonName == user.username.split('@')[0].replace('.', '-')`.

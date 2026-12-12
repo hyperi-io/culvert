@@ -26,6 +26,7 @@ PASSWORD_FILE = Path("/etc/vpn/management.pwd")
 TIMEOUT_SECONDS = 5.0
 
 _PASSWORD_PROMPT = b"ENTER PASSWORD:"
+_MAX_LINE_BYTES = 64 * 1024  # a status line is well under 1 KiB
 
 
 class ManagementError(RuntimeError):
@@ -50,6 +51,10 @@ def _lines(sock: socket.socket) -> Iterator[str]:
         if not chunk:
             return
         buf += chunk
+        if len(buf) > _MAX_LINE_BYTES:
+            raise ManagementError(
+                f"management reply line passed {_MAX_LINE_BYTES} bytes"
+            )
 
 
 def _kill_on(socket_path: Path, client_name: str, password: str, timeout: float) -> str:

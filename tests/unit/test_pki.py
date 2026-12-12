@@ -14,6 +14,29 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from lib.pki import validate_client_name
+
+
+@pytest.mark.parametrize(
+    ("name", "ok"),
+    [
+        ("alice-2", True),
+        ("a" * 64, True),
+        ("", False),
+        ("a" * 65, False),
+        ("../ca", False),
+        ("sub/name", False),
+        ("alice\n", False),
+        ("alice\r", False),
+        ("alice\x00", False),
+        ("al ice", False),
+        ("a" * 10_000, False),
+    ],
+)
+def test_client_name_validation(name, ok):
+    """A name reaches PKI file paths, the certificate CN and the download URL unescaped."""
+    assert validate_client_name(name) is ok
+
 
 # ---------------------------------------------------------------------------
 # PKI material validation

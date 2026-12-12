@@ -179,16 +179,10 @@ class TestInterfaceDetection:
 
 
 class TestClientNameValidation:
-    """A client name reaches PKI_DIR / "issued" / f"{name}.crt" unescaped."""
+    """A client name reaches PKI_DIR / "issued" / f"{name}.crt" unescaped.
 
-    def test_rejects_path_traversal(self, revoke):
-        assert revoke.validate_client_name("../ca") is False
-
-    def test_rejects_path_separator(self, revoke):
-        assert revoke.validate_client_name("sub/name") is False
-
-    def test_accepts_safe_name(self, revoke):
-        assert revoke.validate_client_name("alice-2") is True
+    The validator's own table is in test_pki.py.
+    """
 
     def test_main_refuses_before_touching_pki(self, revoke, monkeypatch):
         """main() must reject an unsafe name before any revoke_* call runs."""
