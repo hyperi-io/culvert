@@ -127,7 +127,10 @@ def _read_clients(path: Path) -> dict[str, object]:
     """
     if not path.exists():
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError as exc:
+        raise ValueError(f"Malformed client state registry: {path}") from exc
     if not isinstance(data, dict) or data.get("version") != _VERSION:
         raise ValueError(f"Unsupported or malformed client state registry: {path}")
     clients = data.get("clients")

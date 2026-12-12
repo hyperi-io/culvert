@@ -127,12 +127,12 @@ def validate_wg_pubkey(key: str) -> bool:
     The key is written into peer files and interpolated into wg0.conf,
     so reject anything that is not a plain single-line key.
     """
-    return bool(re.match(r"^[A-Za-z0-9+/]{43}=$", key))
+    return re.fullmatch(r"[A-Za-z0-9+/]{43}=", key) is not None
 
 
 def validate_proxy(proxy: str) -> bool:
     """Validate proxy format (host:port)."""
-    return bool(re.match(r"^[a-zA-Z0-9._-]+:[0-9]+$", proxy))
+    return re.fullmatch(r"[a-zA-Z0-9._-]{1,253}:[0-9]{1,5}", proxy) is not None
 
 
 # ===============================================================================

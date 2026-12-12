@@ -10,7 +10,7 @@ import io
 import socket
 
 import pytest
-from lib.management import kill_client_sessions
+from lib.management import ManagementError, _lines, kill_client_sessions
 from scalo.logger import logger
 
 
@@ -82,3 +82,26 @@ class TestKillClientSessions:
         with pytest.raises(ValueError):
             kill_client_sessions(name, management_dir, management_dir / "no")
         assert server.commands == []
+
+
+@pytest.mark.parametrize(
+    ("sent", "lines"),
+    [
+        (b"SUCCESS: done\n", ["SUCCESS: done"]),
+        (b"x" * 60_000 + b"\n", ["x" * 60_000]),
+        (b"x" * 100_000, None),
+        (b"\x00\xff" * 40_000, None),
+    ],
+    ids=["a-line", "a-long-line", "no-newline", "binary"],
+)
+def test_reply_lines_are_capped(sent, lines):
+    """A peer that never sends a newline can't grow the read buffer without bound."""
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        theirs.sendall(sent)
+        theirs.shutdown(socket.SHUT_WR)
+        if lines is None:
+            with pytest.raises(ManagementError, match="passed"):
+                list(_lines(ours))
+        else:
+            assert list(_lines(ours)) == lines
