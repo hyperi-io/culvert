@@ -658,6 +658,45 @@ class TestStunnelValidation:
         cfg = Config.from_settings()
         cfg.validate()  # should not raise
 
+    @pytest.mark.parametrize(
+        ("value", "prefixes", "valid"),
+        [
+            ("", [], True),
+            ("k3y_Ab.9~-", ["k3y_Ab.9~-"], True),
+            (" new , old ", ["new", "old"], True),
+            ("a/b", ["a/b"], False),
+            ("new,,old", ["new", "", "old"], False),
+            ("sp ace", ["sp ace"], False),
+            ("café", ["café"], False),
+        ],
+        ids=[
+            "unset",
+            "unreserved",
+            "rollover",
+            "slash",
+            "empty-entry",
+            "space",
+            "non-ascii",
+        ],
+    )
+    def test_wg_https_tunnel_path_prefix(
+        self, clean_env, monkeypatch, value, prefixes, valid
+    ):
+        """Each prefix must be one unencoded path segment."""
+        monkeypatch.setenv("CULVERT_PROTOCOL", "wireguard")
+        monkeypatch.setenv("CULVERT_WG_HTTPS_TUNNEL_ENABLED", "true")
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_STUNNEL_CERT", "/path/to/fullchain.pem")
+        monkeypatch.setenv("CULVERT_STUNNEL_KEY", "/path/to/server.key")
+        monkeypatch.setenv("CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX", value)
+        cfg = Config.from_settings()
+        assert cfg.wg_https_tunnel_path_prefixes == prefixes
+        if valid:
+            cfg.validate()
+        else:
+            with pytest.raises(SystemExit):
+                cfg.validate()
+
     def test_wg_https_tunnel_openvpn_only_no_stunnel_ok(self, clean_env, monkeypatch):
         """HTTPS-tunnel flag is inert when WireGuard is not running."""
         monkeypatch.setenv("CULVERT_PROTOCOL", "openvpn")

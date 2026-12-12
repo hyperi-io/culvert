@@ -6,9 +6,11 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import pytest
 from lib.wstunnel import _build_wstunnel_command, start_wstunnel
+from scalo.logger import logger
 
 
 @dataclass
@@ -18,6 +20,7 @@ class FakeWstunnelCfg:
     wg_port: int = 51820
     stunnel_cert: str = "/etc/vpn/pki/stunnel.pem"
     stunnel_key: str = "/etc/vpn/pki/stunnel.key"
+    wg_https_tunnel_path_prefixes: list[str] = field(default_factory=list)
 
 
 class TestStartWstunnel:
@@ -28,6 +31,23 @@ class TestStartWstunnel:
         cfg = FakeWstunnelCfg(wg_https_tunnel_enabled=False)
         assert start_wstunnel(cfg, manager) is None
         assert manager.processes == {}
+
+    def test_path_prefixes_never_reach_the_log(self, manager):
+        """The start line logs the command with every prefix masked."""
+        cfg = FakeWstunnelCfg(
+            wg_https_tunnel_path_prefixes=["s3cret-new", "s3cret-old"]
+        )
+        logged: list[str] = []
+        sink_id = logger.add(
+            lambda m: logged.append(m.record["extra"].get("command", "")), level="INFO"
+        )
+        try:
+            start_wstunnel(cfg, manager)
+        finally:
+            logger.remove(sink_id)
+        command = next(line for line in logged if line.startswith("wstunnel"))
+        assert "s3cret" not in command
+        assert command.count("***") == 2
 
 
 class TestBuildWstunnelCommand:
@@ -51,3 +71,17 @@ class TestBuildWstunnelCommand:
         cmd = _build_wstunnel_command(cfg)
         assert cmd[cmd.index("--tls-certificate") + 1] == "/c/cert.pem"
         assert cmd[cmd.index("--tls-private-key") + 1] == "/c/key.pem"
+
+    @pytest.mark.parametrize(
+        "prefixes",
+        [[], ["only"], ["new-one", "old-one"]],
+        ids=["unset", "one", "rollover"],
+    )
+    def test_every_prefix_restricts_the_upgrade_path(self, prefixes):
+        """Each configured prefix is accepted. With none, any path is."""
+        cmd = _build_wstunnel_command(
+            FakeWstunnelCfg(wg_https_tunnel_path_prefixes=prefixes)
+        )
+        flag = "--restrict-http-upgrade-path-prefix"
+        accepted = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == flag]
+        assert accepted == prefixes

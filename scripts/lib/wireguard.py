@@ -480,13 +480,15 @@ def generate_https_tunnel_client_config(
     allowed_ips: str = "0.0.0.0/0, ::/0",
     wstunnel_port: int = 443,
     tls_server_name: str = "",
+    path_prefix: str = "",
 ) -> str:
     """Generate a WireGuard client config that runs over HTTPS via wstunnel.
 
     ``tls_server_name`` is the name on the server's certificate. When the
     dialled endpoint is not that name -- an IP literal, or an external address
     that differs from the certificate CN -- it is passed as the SNI override so
-    verification still has a name to match.
+    verification still has a name to match. ``path_prefix`` is the server's
+    secret upgrade-path prefix, empty when the server accepts any.
     """
     private_key_value = client_private_key or "YOUR_PRIVATE_KEY_HERE"
 
@@ -496,6 +498,8 @@ def generate_https_tunnel_client_config(
     tls_flags = " --tls-verify-certificate"
     if tls_server_name and tls_server_name != server_endpoint:
         tls_flags += f" --tls-sni-override {tls_server_name}"
+    if path_prefix:
+        tls_flags += f" --http-upgrade-path-prefix {path_prefix}"
 
     header = [
         "# WireGuard over HTTPS (wstunnel required)",

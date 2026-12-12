@@ -208,7 +208,9 @@ class TestBuildDnsLine:
 class TestWstunnelTlsVerification:
     """wstunnel accepts any certificate unless the command asks it not to."""
 
-    def _config(self, endpoint: str, tls_server_name: str = "") -> str:
+    def _config(
+        self, endpoint: str, tls_server_name: str = "", path_prefix: str = ""
+    ) -> str:
         return generate_https_tunnel_client_config(
             client_private_key=FAKE_CLIENT_PRIV,
             client_ip="10.8.0.2",
@@ -217,7 +219,16 @@ class TestWstunnelTlsVerification:
             server_port=51820,
             dns_servers=["1.1.1.1"],
             tls_server_name=tls_server_name,
+            path_prefix=path_prefix,
         )
+
+    def test_the_path_prefix_rides_in_the_documented_command(self) -> None:
+        config = self._config("vpn.example.com", path_prefix="k3y")
+
+        assert "--http-upgrade-path-prefix k3y wss://" in config
+
+    def test_no_path_prefix_flag_when_the_server_accepts_any(self) -> None:
+        assert "--http-upgrade-path-prefix" not in self._config("vpn.example.com")
 
     def test_verification_is_always_requested(self) -> None:
         assert "--tls-verify-certificate" in self._config("vpn.example.com")

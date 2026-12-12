@@ -29,6 +29,9 @@ from typing import Any, NoReturn
 from scalo.config import get_config
 from scalo.logger import logger
 
+# RFC 3986 unreserved characters: a prefix is one path segment, sent unencoded.
+_PATH_PREFIX_RE = re.compile(r"[A-Za-z0-9._~-]+")
+
 
 def _get_settings():
     """Create a fresh Dynaconf settings instance.
@@ -372,6 +375,9 @@ class Config:
     wg_persistent_keepalive: int = 25
     wg_https_tunnel_enabled: bool = False
     wg_https_tunnel_port: int = 4443
+    # Secret upgrade-path prefixes wstunnel accepts, comma-separated. Empty
+    # accepts any. Issued clients carry the first, so a rollover lists new,old.
+    wg_https_tunnel_path_prefix: str = ""
     wg_post_up: str = ""
     wg_post_down: str = ""
 
@@ -668,6 +674,7 @@ class Config:
             wg_persistent_keepalive=_settings_int(s, "wg_persistent_keepalive", 25),
             wg_https_tunnel_enabled=_settings_bool(s, "wg_https_tunnel_enabled", False),
             wg_https_tunnel_port=_settings_int(s, "wg_https_tunnel_port", 4443),
+            wg_https_tunnel_path_prefix=s.get("wg_https_tunnel_path_prefix", ""),
             wg_post_up=s.get("wg_post_up", ""),
             wg_post_down=s.get("wg_post_down", ""),
             # Observability
@@ -715,6 +722,13 @@ class Config:
         server_cn.
         """
         return self.external_endpoint or self.server_cn
+
+    @property
+    def wg_https_tunnel_path_prefixes(self) -> list[str]:
+        """The accepted wstunnel path prefixes, the one clients get first."""
+        if not self.wg_https_tunnel_path_prefix.strip():
+            return []
+        return [p.strip() for p in self.wg_https_tunnel_path_prefix.split(",")]
 
     def validate(self) -> None:
         """Validate all configuration values.
@@ -911,6 +925,14 @@ class Config:
                 errors.append(
                     "CULVERT_STUNNEL_KEY is required when WireGuard over HTTPS enabled"
                 )
+
+        # wstunnel matches each prefix as one segment of the upgrade path.
+        prefixes = self.wg_https_tunnel_path_prefixes
+        if any(not _PATH_PREFIX_RE.fullmatch(p) for p in prefixes):
+            errors.append(
+                "CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX entries must be non-empty and"
+                " use only letters, digits, '.', '_', '~' and '-'"
+            )
 
         # External PKI validation
         if self.pki_mode == "external":

@@ -155,7 +155,7 @@ The HTTPS-tunnel configs (`wg-https-*.conf`) need wstunnel on your machine.
 
    (Replace `vpn.example.com` with your VPN server hostname. The first lines of
    each `wg-https-*.conf` hold the exact command for that config, including
-   `--tls-sni-override` when the server is dialled by address.)
+   any `--tls-sni-override` and `--http-upgrade-path-prefix`.)
 
    A full tunnel would route wstunnel's connection into the tunnel it
    holds. Before you activate `wg-https-full.conf`, route the server's address
@@ -428,6 +428,7 @@ WireGuard:
 - DNS not working: check DNS settings in the `.conf` file
 - Connected but no internet: try the split tunnel config instead of full tunnel
 - wstunnel connection refused: WireGuard over HTTPS must be enabled on the server (`CULVERT_WG_HTTPS_TUNNEL_ENABLED=true`)
+- wstunnel upgrade rejected: the server's path prefix changed, so reissue the config
 
 ## WireGuard in a container: handshake succeeds but nothing flows
 

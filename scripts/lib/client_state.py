@@ -79,6 +79,10 @@ def current_protocol_state(cfg) -> dict[str, dict[str, object]]:
     https_tunnel = None
     if cfg.wg_https_tunnel_enabled:
         https_tunnel = {"port": cfg.wg_https_tunnel_port, "server_cn": cfg.server_cn}
+        # A secret, so its digest. Absent when unset, so older records still match.
+        prefix = next(iter(cfg.wg_https_tunnel_path_prefixes), "")
+        if prefix:
+            https_tunnel["path_prefix"] = hashlib.sha256(prefix.encode()).hexdigest()
 
     return {
         "openvpn": {

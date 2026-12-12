@@ -99,6 +99,7 @@ class Config:
         self.wg_persistent_keepalive = vpn.wg_persistent_keepalive
         self.wg_https_tunnel_enabled = vpn.wg_https_tunnel_enabled
         self.wg_https_tunnel_port = vpn.wg_https_tunnel_port
+        self.wg_https_tunnel_path_prefixes = vpn.wg_https_tunnel_path_prefixes
 
         # Concurrent connections per client identity. Config already forces the
         # slot count to 1 when sharing is opted out.
@@ -559,6 +560,9 @@ def generate_wireguard_configs(
                         cfg.pki_dir, peer, rotate=rotate
                     )
 
+                # Clients carry the first prefix. The rest stay accepted for a rollover.
+                https_path_prefix = next(iter(cfg.wg_https_tunnel_path_prefixes), "")
+
                 # Everything the four variants share. Held in one place so a tunnel mode
                 # cannot silently drift from the others -- they differ only in the
                 # routes they claim, and the HTTPS pair in the port wstunnel listens on.
@@ -599,6 +603,7 @@ def generate_wireguard_configs(
                                     allowed_ips=allowed_ips,
                                     wstunnel_port=cfg.wg_https_tunnel_port,
                                     tls_server_name=cfg.server_cn,
+                                    path_prefix=https_path_prefix,
                                 ),
                             )
                         )

@@ -337,15 +337,21 @@ class ProcessManager:
                 proc.send_signal(signal.SIGHUP)
 
     def start(
-        self, name: str, cmd: list[str], daemon: bool = False
+        self,
+        name: str,
+        cmd: list[str],
+        daemon: bool = False,
+        secrets: frozenset[str] = frozenset(),
     ) -> subprocess.Popen | None:
         """Start a process and track it.
 
         Daemon output goes to an append-mode log file, never a PIPE: an
         unread PIPE fills its 64K buffer and then blocks the child on
         write (a busy oauth2/wstunnel daemon would stall mid-connection).
+        Arguments listed in ``secrets`` are logged as ``***``.
         """
-        logger.info(f"Starting {name}...", command=" ".join(cmd))
+        logged = ["***" if arg in secrets else arg for arg in cmd]
+        logger.info(f"Starting {name}...", command=" ".join(logged))
         stdout = stderr = None
         if daemon:
             log_dir = self.config.log_dir if self.config else Path("/var/log/vpn")

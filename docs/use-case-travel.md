@@ -47,6 +47,18 @@ Publish the ports you use:
 -p 4443:4443/tcp   # WireGuard via wstunnel
 ```
 
+wstunnel accepts any WebSocket upgrade by default, and WireGuard drops whatever
+does not carry a known peer key. To refuse an upgrade before it reaches
+WireGuard, set a secret path prefix, for example `openssl rand -hex 16`:
+
+```bash
+CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX=<secret>
+```
+
+Clients issued after that carry it in their wstunnel command. To rotate, list
+`<new>,<old>`, reissue every client, then drop `<old>`. `generate-client` lists
+the clients still issued with the old one as STALE.
+
 ## 3. Generate a client
 
 ```bash
