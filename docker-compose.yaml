@@ -202,7 +202,7 @@ services:
   # Opt-in image updates: docker compose --profile watchtower up -d.
   watchtower:
     # docker.sock is root on the host: keep this profile opt-in and the tag pinned.
-    image: nickfedor/watchtower:1.24.0@sha256:e96976bcbeaf0a9adeddc9016a539c27a2245ef6bb7d3ca97ed106783350d387
+    image: nickfedor/watchtower:1.25.0@sha256:319ead263bd498962c50c15fa7ba829cbbda002ca59a059847e72b3668c7f907
     container_name: watchtower
     restart: unless-stopped
     profiles:
