@@ -20,7 +20,8 @@ from pathlib import Path
 
 from scalo.logger import logger
 
-from lib.process import run, write_secret
+from lib.pki import migrate_client_tc_keys
+from lib.process import run, write_file_atomic
 
 # Each listener's template names its own log file (openvpn.log, openvpn-tcp.log,
 # openvpn-https.log), so the log-mode rewrite matches the directive rather than
@@ -357,9 +358,13 @@ def start_server(cfg, proc_manager) -> None:
         signal.pause()
 
 
+CLIENTS_DIR = Path("/etc/vpn/clients")
+
+
 def auto_generate_clients(cfg) -> None:
     """Generate client configs if clients directory is mounted."""
-    clients_dir = Path("/etc/vpn/clients")
+    clients_dir = CLIENTS_DIR
+    migrate_client_tc_keys(cfg.pki_dir)
     client_name = cfg.server_cn.replace(".", "-")
 
     if not clients_dir.exists():
@@ -409,31 +414,39 @@ def auto_generate_clients(cfg) -> None:
                 logger.warning("Failed to generate client configs")
                 return
 
+        # A zip is rebuilt on every run, so it follows a change and never causes one.
+        regenerated = sorted(p for p in temp_path.rglob("*") if p.is_file())
+        compared = [p for p in regenerated if p.suffix != ".zip"]
         any_changed = False
-        files_checked = 0
 
-        for temp_file in temp_path.glob("*.ovpn"):
-            files_checked += 1
-            existing_file = clients_dir / temp_file.name
+        for temp_file in compared:
+            rel = temp_file.relative_to(temp_path)
+            existing_file = clients_dir / rel
 
             if existing_file.exists():
-                temp_content = _strip_timestamps(temp_file.read_text())
-                existing_content = _strip_timestamps(existing_file.read_text())
+                temp_content = _strip_timestamps(
+                    temp_file.read_text(encoding="utf-8", errors="replace")
+                )
+                existing_content = _strip_timestamps(
+                    existing_file.read_text(encoding="utf-8", errors="replace")
+                )
 
                 if temp_content != existing_content:
                     any_changed = True
-                    logger.info(f"  {temp_file.name}: content changed, updating")
+                    logger.info(f"  {rel}: content changed, updating")
             else:
                 any_changed = True
-                logger.info(f"  {temp_file.name}: new file")
+                logger.info(f"  {rel}: new file")
 
         if any_changed:
-            for temp_file in temp_path.glob("*.ovpn"):
-                # .ovpn embeds the client private key - 0600 from creation.
-                write_secret(clients_dir / temp_file.name, temp_file.read_text())
-            logger.info(f"Client configs updated ({files_checked} files)")
+            for temp_file in regenerated:
+                # Configs embed the client private key - 0600 from creation.
+                target = clients_dir / temp_file.relative_to(temp_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                write_file_atomic(target, temp_file.read_bytes(), 0o600)
+            logger.info(f"Client configs updated ({len(regenerated)} files)")
         else:
-            logger.info(f"Client configs unchanged ({files_checked} files checked)")
+            logger.info(f"Client configs unchanged ({len(compared)} files checked)")
 
 
 def _strip_timestamps(content: str) -> str:
