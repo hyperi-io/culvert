@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from lib.pki import validate_client_name
+from lib.pki import migrate_client_tc_keys, validate_client_name
 
 
 @pytest.mark.parametrize(
@@ -940,3 +940,49 @@ class TestLocalPkiNeverDestroysKeyMaterial:
         monkeypatch.setattr(pki_mod, "init_pki_local", completed.append)
         pki_mod.init_pki(local_cfg)
         assert completed == [local_cfg]
+
+
+TC_CLIENT_KEY = "-----BEGIN OpenVPN tls-crypt-v2 client key-----\nAAAA\n-----END OpenVPN tls-crypt-v2 client key-----\n"
+PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "old_after", "new_after"),
+    [
+        (TC_CLIENT_KEY, None, None, TC_CLIENT_KEY),
+        (TC_CLIENT_KEY, "minted\n", TC_CLIENT_KEY, "minted\n"),
+        (None, TC_CLIENT_KEY, None, TC_CLIENT_KEY),
+        (PRIVATE_KEY, None, PRIVATE_KEY, None),
+    ],
+    ids=[
+        "old-only-moves",
+        "both-untouched",
+        "new-only-untouched",
+        "other-clients-key-stays",
+    ],
+)
+def test_migrate_client_tc_keys(tmp_path, old, new, old_after, new_after):
+    """A key from before the move is carried over once, never re-minted or overwritten."""
+    old_path = tmp_path / "private" / "alice-tc.key"
+    new_path = tmp_path / "tls-crypt-v2" / "alice.key"
+    for path, content in ((old_path, old), (new_path, new)):
+        if content is not None:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            path.chmod(0o600)
+
+    migrate_client_tc_keys(tmp_path)
+    migrate_client_tc_keys(tmp_path)
+
+    for path, expected in ((old_path, old_after), (new_path, new_after)):
+        if expected is None:
+            assert not path.exists()
+        else:
+            assert path.read_text(encoding="utf-8") == expected
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_migrate_client_tc_keys_without_a_private_dir(tmp_path):
+    """A fresh PKI has nothing to carry over."""
+    migrate_client_tc_keys(tmp_path)
+    assert not (tmp_path / "tls-crypt-v2").exists()

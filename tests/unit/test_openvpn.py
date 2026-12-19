@@ -6,6 +6,8 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
+import stat
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from lib.config import Config
 from lib.openvpn import (
     _apply_common_options,
     _strip_timestamps,
+    auto_generate_clients,
     configure_server_https,
     configure_server_tcp,
     configure_server_udp,
@@ -496,3 +499,101 @@ class TestStartServerReadiness:
         assert health.is_started() is True
         assert health.is_ready() is False
         assert manager.unhealthy() == ["stunnel"]
+
+
+@dataclass
+class _Refresh:
+    """A startup refresh to run, the clients dir it writes and what it generates."""
+
+    cfg: Config
+    clients: Path
+    generated: dict[str, bytes]
+
+    def __call__(self) -> None:
+        auto_generate_clients(self.cfg)
+
+
+class TestAutoGenerateClients:
+    """A startup refresh must leave every served file holding the same configs."""
+
+    @pytest.fixture
+    def refresh(self, tmp_path, monkeypatch):
+        """auto_generate_clients with generate-client swapped for a stand-in.
+
+        The stand-in writes the files in `generated` into the --output dir.
+        """
+        clients = tmp_path / "clients"
+        clients.mkdir()
+        cfg = Config()
+        cfg.pki_dir = tmp_path / "pki"
+        cfg.protocol = "both"
+        generated: dict[str, bytes] = {}
+
+        def fake_run(cmd, **_kwargs):
+            out = Path(cmd[cmd.index("--output") + 1])
+            for name, data in generated.items():
+                target = out / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(openvpn_mod, "CLIENTS_DIR", clients)
+        monkeypatch.setattr(openvpn_mod, "run", fake_run)
+
+        return _Refresh(cfg, clients, generated)
+
+    def test_a_changed_client_gets_every_regenerated_file(self, refresh):
+        """The zip and the stunnel and WireGuard configs follow the .ovpn."""
+        (refresh.clients / "a-udp-split.ovpn").write_text("old\n", encoding="utf-8")
+        (refresh.clients / "a.zip").write_bytes(b"old zip")
+        refresh.generated.update(
+            {
+                "a-udp-split.ovpn": b"new\n",
+                "a-stunnel.conf": b"stunnel\n",
+                "a.zip": b"new zip",
+                "a/wg-split.conf": b"wg\n",
+            }
+        )
+
+        refresh()
+
+        for name, data in refresh.generated.items():
+            path = refresh.clients / name
+            assert path.read_bytes() == data
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    def test_an_unchanged_client_is_left_alone(self, refresh):
+        """A regenerated zip differs on every run, so it alone is no change."""
+        (refresh.clients / "a-udp-split.ovpn").write_text(
+            "# Generated: 2026-01-01\nsame\n", encoding="utf-8"
+        )
+        (refresh.clients / "a.zip").write_bytes(b"old zip")
+        refresh.generated.update(
+            {
+                "a-udp-split.ovpn": b"# Generated: 2026-02-02\nsame\n",
+                "a.zip": b"new zip",
+            }
+        )
+
+        refresh()
+
+        assert (refresh.clients / "a.zip").read_bytes() == b"old zip"
+        assert b"2026-01-01" in (refresh.clients / "a-udp-split.ovpn").read_bytes()
+
+    def test_a_changed_conf_alone_refreshes_the_zip(self, refresh):
+        """A stunnel or WireGuard change counts although the .ovpn files did not move."""
+        (refresh.clients / "a-udp-split.ovpn").write_text("same\n", encoding="utf-8")
+        (refresh.clients / "a-stunnel.conf").write_text("old\n", encoding="utf-8")
+        (refresh.clients / "a.zip").write_bytes(b"old zip")
+        refresh.generated.update(
+            {
+                "a-udp-split.ovpn": b"same\n",
+                "a-stunnel.conf": b"new\n",
+                "a.zip": b"new zip",
+            }
+        )
+
+        refresh()
+
+        assert (refresh.clients / "a-stunnel.conf").read_bytes() == b"new\n"
+        assert (refresh.clients / "a.zip").read_bytes() == b"new zip"

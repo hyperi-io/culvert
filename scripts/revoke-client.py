@@ -53,6 +53,8 @@ from lib.management import (  # noqa: E402
 from lib.pki import (  # noqa: E402
     EASYRSA_DIR,
     client_tc_key_path,
+    is_tc_client_key,
+    legacy_client_tc_key_path,
     regenerate_local_crl,
     validate_client_name,
 )
@@ -184,6 +186,11 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
     files_to_remove.extend(
         owned_files(OUTPUT_DIR, client_name, openvpn_files(OUTPUT_DIR, client_name))
     )
+
+    # A key not yet moved still sits in private/, beside other clients' private keys.
+    legacy_tc_key = legacy_client_tc_key_path(PKI_DIR, client_name)
+    if is_tc_client_key(legacy_tc_key):
+        files_to_remove.append(legacy_tc_key)
 
     removed = 0
     for f in files_to_remove:

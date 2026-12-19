@@ -57,6 +57,50 @@ def client_tc_key_path(pki_dir: Path, client_name: str) -> Path:
     return Path(pki_dir) / "tls-crypt-v2" / f"{client_name}.key"
 
 
+TC_CLIENT_KEY_BEGIN = b"-----BEGIN OpenVPN tls-crypt-v2 client key-----"
+
+
+def legacy_client_tc_key_path(pki_dir: Path, client_name: str) -> Path:
+    """Return where earlier releases kept a client's tls-crypt-v2 key."""
+    return Path(pki_dir) / "private" / f"{client_name}-tc.key"
+
+
+def is_tc_client_key(path: Path) -> bool:
+    """Return whether path holds a tls-crypt-v2 client key.
+
+    Under private/ a "<name>-tc.key" may instead be the private key of a client
+    named "<name>-tc", so the PEM header decides.
+    """
+    try:
+        with path.open("rb") as handle:
+            return TC_CLIENT_KEY_BEGIN in handle.read(256)
+    except OSError:
+        return False
+
+
+def migrate_client_tc_keys(pki_dir: Path) -> None:
+    """Move each client's key from private/<name>-tc.key to tls-crypt-v2/<name>.key.
+
+    Without the move the key is minted again, which changes the client's
+    .ovpn. A key already at the new path, and any file that is not a
+    tls-crypt-v2 client key, stays where it is. The move keeps the bytes and
+    the mode, so running it again does nothing.
+    """
+    private = Path(pki_dir) / "private"
+    if not private.is_dir():
+        return
+    for old in sorted(private.glob("*-tc.key")):
+        name = old.name.removesuffix("-tc.key")
+        if not validate_client_name(name) or not is_tc_client_key(old):
+            continue
+        new = client_tc_key_path(pki_dir, name)
+        if new.exists():
+            continue
+        new.parent.mkdir(mode=0o700, exist_ok=True)
+        os.replace(old, new)
+        logger.info("Moved client tls-crypt-v2 key", client=name, path=str(new))
+
+
 # ---------------------------------------------------------------------------
 # PKI material validation
 # ---------------------------------------------------------------------------

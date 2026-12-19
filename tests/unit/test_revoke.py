@@ -421,6 +421,41 @@ class TestOpenVpnRevocation:
         assert server.commands == ["kill alice", "quit"]
         assert crl_present == [True]
 
+    @pytest.mark.parametrize(
+        ("old_holds", "new_holds", "old_stays"),
+        [
+            ("client key", None, False),
+            (None, "client key", False),
+            ("client key", "client key", False),
+            ("private key", None, True),
+        ],
+        ids=[
+            "old-path-only",
+            "new-path-only",
+            "both-paths",
+            "other-clients-private-key",
+        ],
+    )
+    def test_the_tls_crypt_key_goes_from_either_path(
+        self, alice, old_holds, new_holds, old_stays
+    ):
+        """A key not yet moved lives in private/, where a client "alice-tc" keeps its own."""
+        bodies = {
+            "client key": "-----BEGIN OpenVPN tls-crypt-v2 client key-----\nAA\n",
+            "private key": "-----BEGIN PRIVATE KEY-----\nAA\n",
+        }
+        old = alice.pki / "private" / "alice-tc.key"
+        new = alice.pki / "tls-crypt-v2" / "alice.key"
+        for path, holds in ((old, old_holds), (new, new_holds)):
+            if holds:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(bodies[holds], encoding="utf-8")
+
+        alice("--protocol", "openvpn", "alice")
+
+        assert not new.exists()
+        assert old.exists() is old_stays
+
     def test_a_failed_regeneration_exits_1(self, alice, monkeypatch):
         """A revocation the CRL does not yet carry is not enforced."""
         monkeypatch.setenv("FAKE_EASYRSA_FAIL", "gen-crl")
