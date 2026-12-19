@@ -501,6 +501,18 @@ class TestStartServerReadiness:
         assert manager.unhealthy() == ["stunnel"]
 
 
+@dataclass
+class _Refresh:
+    """A startup refresh to run, the clients dir it writes and what it generates."""
+
+    cfg: Config
+    clients: Path
+    generated: dict[str, bytes]
+
+    def __call__(self) -> None:
+        auto_generate_clients(self.cfg)
+
+
 class TestAutoGenerateClients:
     """A startup refresh must leave every served file holding the same configs."""
 
@@ -528,12 +540,7 @@ class TestAutoGenerateClients:
         monkeypatch.setattr(openvpn_mod, "CLIENTS_DIR", clients)
         monkeypatch.setattr(openvpn_mod, "run", fake_run)
 
-        def go():
-            auto_generate_clients(cfg)
-
-        go.clients = clients
-        go.generated = generated
-        return go
+        return _Refresh(cfg, clients, generated)
 
     def test_a_changed_client_gets_every_regenerated_file(self, refresh):
         """The zip and the stunnel and WireGuard configs follow the .ovpn."""
