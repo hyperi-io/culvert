@@ -3,6 +3,22 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.1.33](https://github.com/hyperi-io/culvert/compare/v2.1.32...v2.1.33) (2026-12-20)
+
+### Bug Fixes
+
+* **ci:** grant id-token write for release signing ([1d5fe46](https://github.com/hyperi-io/culvert/commit/1d5fe46cc78e01f87ba106cff25fff1a427a4c91))
+* **ci:** take runners from the org map ([71d70c6](https://github.com/hyperi-io/culvert/commit/71d70c67c7e153b82797128292bcb1db73a2ae57))
+* **cli:** one result line, routine logs at debug ([e6d7035](https://github.com/hyperi-io/culvert/commit/e6d703549ba3fb74c55a33ace34fd8732822c4d9))
+* **crypto:** drop X25519 and default ChaCha20, label CNSA 1.0 ([af94763](https://github.com/hyperi-io/culvert/commit/af94763a3fdab2e3ad359065977b2379b04fdc2a))
+* **deps:** move culvert to Python 3.15 ([3c545b2](https://github.com/hyperi-io/culvert/commit/3c545b211d828fd0a61e3d66dfa1e4881907e7f1))
+* **docs:** fix the layout of three culvert diagrams ([458f977](https://github.com/hyperi-io/culvert/commit/458f97741e474e94368a2f863542e960d731529b))
+* **docs:** refresh frontmatter on three diagrams ([b0cb71b](https://github.com/hyperi-io/culvert/commit/b0cb71b12a1128ddf95032434a0f0756c4a68ed1))
+* keep client keys and bundles stable across a restart ([dc032b5](https://github.com/hyperi-io/culvert/commit/dc032b5c386056c9b58790186211ef26bc473628))
+* **security:** gate WireGuard over HTTPS on a path prefix ([a52e42f](https://github.com/hyperi-io/culvert/commit/a52e42f69305c520ea58a63929af9649a1e9ae9b))
+* **security:** match full inputs and cap reads ([#151](https://github.com/hyperi-io/culvert/issues/151)) ([58254b6](https://github.com/hyperi-io/culvert/commit/58254b60fe37f5dcc2a3a8b5321c3fa7c97b825e))
+* **types:** drop the deployment contract's unused ty ignore ([32ccf4b](https://github.com/hyperi-io/culvert/commit/32ccf4bd4457d120332482b63dc19cc7e78fee9a))
+
 ## [2.1.32](https://github.com/hyperi-io/culvert/compare/v2.1.31...v2.1.32) (2026-11-27)
 
 ### Bug Fixes
