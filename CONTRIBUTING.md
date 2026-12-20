@@ -182,29 +182,26 @@ config:
     .ui .label-icon{color:#D9480F}
     .ext .label-icon{color:#64748B}
 ---
-flowchart TB
+flowchart LR
     accTitle: L4 Detail -- Startup sequence
-    accDescr: Four stages run in order. Prepare loads config and sets up directories, log rotation and the network. Firewall installs routing control and then the forward guards. Protocols set up OpenVPN and WireGuard. Serve starts observability and any CRL refresh or client download, then runs the OpenVPN listeners, or waits for signals when WireGuard runs alone.
-    subgraph entry["entrypoint.py"]
+    accDescr: entrypoint.py runs four stages in order. Prepare loads config and sets up directories, log rotation and the network. Firewall installs routing control and then the forward guards. Protocols set up OpenVPN and WireGuard. Serve starts observability and any CRL refresh or client download, then runs the OpenVPN listeners, or waits for signals when WireGuard runs alone.
+    subgraph s1["1 Prepare"]
         direction TB
-        subgraph s1["1 Prepare"]
-            direction LR
-            config("<b>Config and directories</b>") --> logrotation("<b>Log rotation</b>") --> network("<b>Network</b>")
-        end
-        subgraph s2["2 Firewall"]
-            direction LR
-            routing("<b>Routing control</b>") --> guards("<b>Forward guards</b>")
-        end
-        subgraph s3["3 Protocols"]
-            direction LR
-            ovpnsetup("<b>OpenVPN setup</b>") --> wgsetup("<b>WireGuard setup</b>")
-        end
-        subgraph s4["4 Serve"]
-            direction LR
-            observe("<b>Observability</b>") --> crl("<b>CRL refresh, client download</b>") --> block(["<b>Run OpenVPN</b><br/><span>or wait</span>"])
-        end
-        s1 --> s2 --> s3 --> s4
+        config("<b>Config and directories</b>") --> logrotation("<b>Log rotation</b>") --> network("<b>Network</b>")
     end
+    subgraph s2["2 Firewall"]
+        direction TB
+        routing("<b>Routing control</b>") --> guards("<b>Forward guards</b>")
+    end
+    subgraph s3["3 Protocols"]
+        direction TB
+        ovpnsetup("<b>OpenVPN setup</b>") --> wgsetup("<b>WireGuard setup</b>")
+    end
+    subgraph s4["4 Serve"]
+        direction TB
+        observe("<b>Observability</b>") --> crl("<b>CRL refresh,<br/>client download</b>") --> block(["<b>Run OpenVPN</b><br/><span>or wait</span>"])
+    end
+    s1 --> s2 --> s3 --> s4
     class config,logrotation,network,routing,guards,ovpnsetup,wgsetup,observe,crl,block part
   classDef ext fill:#F4F6F8,stroke:#94A3B8,stroke-width:1.5px,stroke-dasharray:5 4,color:#0F172A
   classDef ingest fill:#FFFFFF,stroke:#0E8A7D,stroke-width:3px,color:#0F172A
@@ -217,14 +214,13 @@ flowchart TB
   classDef error fill:#FFFFFF,stroke:#C2410C,stroke-width:3px,color:#0F172A
   classDef control fill:#FFFFFF,stroke:#334155,stroke-width:3px,color:#0F172A
   classDef part fill:#FFFFFF,stroke:#94A3B8,stroke-width:1.5px,color:#0F172A
-  style entry fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
   style s1 fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
   style s2 fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
   style s3 fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
   style s4 fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
 ```
 
-*Figure 1. L4 Detail -- Startup sequence. Read each stage left to right, then down.* Up: [L3 Components -- culvert](docs/architecture.md).
+*Figure 1. L4 Detail -- Startup sequence. Read the stages left to right, and each stage top to bottom.* Up: [L3 Components -- culvert](docs/architecture.md).
 
 The OpenVPN branch initialises PKI, renders the UDP, HTTPS and TCP server configs from `config/*.template`, sets up stunnel, generates any auto-clients and starts the OIDC helper. The WireGuard branch brings up `wg0` through `wg-quick`, starts wstunnel and starts a connection monitor. `both` runs both branches in full.
 
