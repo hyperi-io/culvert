@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.1.34](https://github.com/hyperi-io/culvert/compare/v2.1.33...v2.1.34) (2026-12-22)
+
+### Bug Fixes
+
+* **deps:** move to scalo 2.32.49 and grippo 0.5.10 ([59b4e03](https://github.com/hyperi-io/culvert/commit/59b4e038f505f27737cf668c4fcda4c9fec81967))
+* **deps:** update actions/create-github-app-token action to v3.4.0 ([03f012f](https://github.com/hyperi-io/culvert/commit/03f012fdd3ae028a00f23636f83b6e5468526f46))
+* **deps:** update docker-images ([74603f0](https://github.com/hyperi-io/culvert/commit/74603f0dab0a8831d99758d4a6f9198f2a4d883a))
+
 ## [2.1.33](https://github.com/hyperi-io/culvert/compare/v2.1.32...v2.1.33) (2026-12-20)
 
 ### Bug Fixes
