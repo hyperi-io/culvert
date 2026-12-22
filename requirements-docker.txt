@@ -195,13 +195,13 @@ googleapis-common-protos==1.75.5 \
     # via
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
-grippo==0.5.9 \
-    --hash=sha256:223c0718abf67fdad521b8c1e4761f0c11fd62223be756f54850967f4affe47e \
-    --hash=sha256:65296ce815be7c8e404059e6bff863c6cca46d9d58de1e28a190ef5ba1d76fce \
-    --hash=sha256:98d1f770c5efa8cc3b4ba81ebdf7c73b3f06fed2acd7b4f3c9dfa1506ffa5075 \
-    --hash=sha256:9c8654221d7d039ecde06b5d6ec14df56b81c033edf91eafb559a709353f0d00 \
-    --hash=sha256:ea265e5841ad80d777fcce1b8553097021cd36bad86f04a0d062a0b80b292361 \
-    --hash=sha256:ea3aa23809c3d700c9917011a91a582a1140580d2698f9bae07b72e101304f3f
+grippo==0.5.10 \
+    --hash=sha256:2b441a3a5c7390546efd78c517d59c5704055975bf2951aa8f785503b08705f7 \
+    --hash=sha256:4547f49387ca528b0d8a7c32563e08113c279f0e1a89975bfc49923a0d982b6d \
+    --hash=sha256:4576718870d4e40cc305e4c1f82d3a77ab8f1ffcce040242f0e7336b27b063d9 \
+    --hash=sha256:633b4fc245db1ee06273e40a1125036ab81f21a64ef7a80e9acdf08fc4533398 \
+    --hash=sha256:69109f019a32abc01d131a5025254422622ca9e1f77429afd8b0550ccf0c7617 \
+    --hash=sha256:8aee5a6571ee7aa3f13765354e0061d5140b45bcbeb3aeb67b29837af704930c
     # via scalo
 grpcio==1.84.0 \
     --hash=sha256:15bb76489e337fc492685c9758e2fd4d4ab516b901ad830dc5a91987decf00be \
@@ -531,9 +531,9 @@ s3transfer==0.19.2 \
     --hash=sha256:ba0309fd86be3c27dbf78cdd813c13c5e1df16e5874b99d2535ebbdfb9892993 \
     --hash=sha256:d8168eccca828cbb2cd573675333f3bddd254313a9c42494b84c76b539e8ba25
     # via boto3
-scalo==2.32.48 \
-    --hash=sha256:15b2b42da8f79b494ca04ef85db885d628d1d84a609d5f9acba456cb0c8b626e \
-    --hash=sha256:de72fc196c1f5d480857d40133ef6e8a0643c88e62e11e56f57e49912ae78196
+scalo==2.32.49 \
+    --hash=sha256:728e8772a5fd1b410b6d8acde790c65108ce722fb98edd45701234258195e14e \
+    --hash=sha256:7ed7efa40648542cf3115f7819fe309afc164e7a7e534ec0214cda5b6b0cf712
     # via culvert
 shellingham==1.5.4 \
     --hash=sha256:7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686 \
