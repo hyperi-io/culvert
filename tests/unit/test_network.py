@@ -31,6 +31,8 @@ class FakeCfg:
         allowed_destinations="",
         downstream_admin_cidrs="",
         block_link_local=True,
+        push_routes="",
+        full_tunnel=False,
     ):
         self.protocol = protocol
         self.routing_control_enabled = routing_control_enabled
@@ -38,6 +40,8 @@ class FakeCfg:
         self.allowed_destinations = allowed_destinations
         self.downstream_admin_cidrs = downstream_admin_cidrs
         self.block_link_local = block_link_local
+        self.push_routes = push_routes
+        self.full_tunnel = full_tunnel
 
 
 @pytest.mark.parametrize(
@@ -268,6 +272,29 @@ class TestRoutingControl:
             "iptables -t nat -I POSTROUTING 1 -m conntrack"
             " --ctstate ESTABLISHED,RELATED -d 10.10.0.0/16 -j RETURN" in calls
         )
+
+    @pytest.mark.parametrize(
+        ("clients", "hidden"),
+        [
+            ({"push_routes": "10.20.0.0/16"}, True),
+            ({"push_routes": "10.20.0.0/16,10.10.0.0/16"}, False),
+            ({"push_routes": "10.10.5.0/24"}, True),
+            ({"full_tunnel": True}, False),
+        ],
+    )
+    def test_the_server_stands_in_for_an_admin_the_clients_have_no_route_to(
+        self, monkeypatch, clients, hidden
+    ):
+        calls = self._capture(monkeypatch)
+        setup_routing_control(
+            FakeCfg(protocol="both", downstream_admin_cidrs="10.10.0.0/16", **clients)
+        )
+        for tunnel in ("tun+", "wg0"):
+            rule = (
+                "iptables -t nat -A POSTROUTING"
+                f" -s 10.10.0.0/16 -o {tunnel} -j MASQUERADE"
+            )
+            assert (rule in calls) is hidden
 
     def test_no_nat_exclusion_without_admin_cidrs(self, monkeypatch):
         calls = self._capture(monkeypatch)

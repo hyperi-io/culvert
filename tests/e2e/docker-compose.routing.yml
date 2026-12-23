@@ -24,9 +24,9 @@ services:
       CULVERT_ROUTING_CONTROL_ENABLED: "true"
       CULVERT_CLIENT_ISOLATION: "true"
       CULVERT_ALLOWED_DESTINATIONS: "172.29.1.0/24"
-      # The admin host (.30) may reach back down the tunnels, the non-admin (.31) not.
-      CULVERT_DOWNSTREAM_ADMIN_CIDRS: "172.29.2.30/32"
-      # The receiver and the admin net, so replies to admin route back up the tunnel.
+      # The admin hosts (.30) may reach back down the tunnels, the non-admin (.31) not.
+      CULVERT_DOWNSTREAM_ADMIN_CIDRS: "172.29.2.30/32,172.29.3.30/32"
+      # The receiver and one admin net. Clients get no route to 172.29.3.0/24.
       CULVERT_PUSH_ROUTES: "172.29.1.0/24,172.29.2.0/24"
     networks:
       client-net:
@@ -35,6 +35,8 @@ services:
         ipv4_address: 172.29.1.10
       admin-net:
         ipv4_address: 172.29.2.10
+      admin-unrouted-net:
+        ipv4_address: 172.29.3.10
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:9090/readyz"]
       interval: 5s
@@ -100,6 +102,19 @@ services:
       admin-net:
         ipv4_address: 172.29.2.30
 
+  # In downstream_admin_cidrs, on a network the clients have no route to.
+  admin-unrouted:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: culvert-test-e2e-routing-admin-unrouted
+    cap_add:
+      - NET_ADMIN
+    command: ["sleep", "infinity"]
+    networks:
+      admin-unrouted-net:
+        ipv4_address: 172.29.3.30
+
   # NOT in downstream_admin_cidrs: must be denied.
   nonadmin:
     build:
@@ -129,6 +144,11 @@ networks:
     ipam:
       config:
         - subnet: 172.29.2.0/24
+  admin-unrouted-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.3.0/24
 
 volumes:
   clients:

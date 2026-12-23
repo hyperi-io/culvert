@@ -188,8 +188,8 @@ udp_netmask:  "255.255.255.0"
 route takes the appliance's outbound data. The admin route is what lets
 an appliance's REPLY to an admin-initiated connection travel back UP the
 tunnel instead of leaking out its default gateway. Omit the admin
-CIDR and reverse admin fails one-way - the admin can send but never gets
-a response.
+CIDR and the server stands in for the admin: the connection still works,
+and the appliance sees the server's tunnel address rather than the admin's.
 
 Those are illustrative ranges, not live addresses. Substitute your
 receiver, admin, and tunnel CIDRs.
