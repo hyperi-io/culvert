@@ -41,13 +41,19 @@ SERVER = f"{ROUTING_PROJECT}-server"
 CLIENT_A = f"{ROUTING_PROJECT}-client-a"
 CLIENT_B = f"{ROUTING_PROJECT}-client-b"
 ADMIN = f"{ROUTING_PROJECT}-admin"
+ADMIN_UNROUTED = f"{ROUTING_PROJECT}-admin-unrouted"
 NONADMIN = f"{ROUTING_PROJECT}-nonadmin"
 CLIENTS = (CLIENT_A, CLIENT_B)
 
 # Certificate names, kept distinct from the container names so that reading one
 # for the other does not send you looking in the wrong place.
 CERT_NAMES = {CLIENT_A: "rc-client-a", CLIENT_B: "rc-client-b"}
-ADMIN_ROUTE_GW = "172.29.2.10"
+# The server's address on each admin host's network.
+ADMIN_GATEWAYS = {
+    ADMIN: "172.29.2.10",
+    NONADMIN: "172.29.2.10",
+    ADMIN_UNROUTED: "172.29.3.10",
+}
 TUN_SUBNET = "10.8.0.0/24"
 
 
@@ -125,11 +131,11 @@ def routing_stack():
         for container in CLIENTS:
             _tun_ip(container)
 
-        # admin + non-admin need a route to the tunnel subnet via the server.
-        for container in (ADMIN, NONADMIN):
+        # Every admin host needs a route to the tunnel subnet via the server.
+        for container, gateway in ADMIN_GATEWAYS.items():
             docker_exec(
                 container,
-                f"ip route add {TUN_SUBNET} via {ADMIN_ROUTE_GW}",
+                f"ip route add {TUN_SUBNET} via {gateway}",
                 check=False,
             )
 
@@ -170,6 +176,15 @@ class TestRoutingControl:
         client_ip = _tun_ip(CLIENT_A)
         assert _can_ping(ADMIN, client_ip), (
             f"reverse admin failed: {ADMIN} could not reach {client_ip}"
+        )
+
+    def test_reverse_admin_reaches_a_client_with_no_route_back(self):
+        """An admin network the clients were never given a route to works too."""
+        client_ip = _tun_ip(CLIENT_A)
+        route = docker_exec(CLIENT_A, "ip route get 172.29.3.30", check=False)
+        assert "tun0" not in route.stdout, route.stdout
+        assert _can_ping(ADMIN_UNROUTED, client_ip), (
+            f"{ADMIN_UNROUTED} got no answer from {client_ip}"
         )
 
     def test_reverse_admin_denied_for_non_admin(self):

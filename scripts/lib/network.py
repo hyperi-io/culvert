@@ -202,6 +202,17 @@ def _csv_cidrs(raw: str) -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
+def _clients_route_to(cfg, cidr: str) -> bool:
+    """Whether a client sends its answers to cidr back up the tunnel."""
+    if cfg.full_tunnel:
+        return True
+    source = ipaddress.IPv4Network(cidr, strict=False)
+    return any(
+        source.subnet_of(ipaddress.IPv4Network(route, strict=False))
+        for route in _csv_cidrs(cfg.push_routes)
+    )
+
+
 def setup_routing_control(cfg) -> None:
     """Install the opt-in FORWARD filtering chain (CULVERT_FWD).
 
@@ -286,6 +297,16 @@ def setup_routing_control(cfg) -> None:
             ["-t", "nat", "-I", "POSTROUTING", "1", *nat_return],
             "keeping the real tunnel source on reverse-admin replies",
         )
+        # A client with no route to the admin would answer out of its own
+        # gateway, so it is shown the server's tunnel address instead.
+        for out_if in ifaces:
+            hide = ["-s", cidr, "-o", out_if, "-j", "MASQUERADE"]
+            _iptables("-t", "nat", "-D", "POSTROUTING", *hide, check=False)
+            if not _clients_route_to(cfg, cidr):
+                _add_rule(
+                    ["-t", "nat", "-A", "POSTROUTING", *hide],
+                    "a reply path for reverse admin",
+                )
     for out_if in ifaces:
         _add_rule(
             ["-A", "CULVERT_FWD", "-o", out_if, "-j", "DROP"],

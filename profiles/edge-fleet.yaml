@@ -10,7 +10,7 @@ udp_netmask: "255.255.255.0"
 routing_control_enabled: true
 client_isolation: true
 
-# Example CIDRs: set them to yours. push_routes must cover both of the others.
+# Example CIDRs: set them to yours. push_routes covers both of the others.
 allowed_destinations: "10.20.0.0/16"
 downstream_admin_cidrs: "10.10.0.0/16"
 push_routes: "10.20.0.0/16,10.10.0.0/16"
