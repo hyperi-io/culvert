@@ -223,12 +223,13 @@ class TestStartsWithoutAnAppArmorProfile:
         if protocol == "wireguard" and not has_wireguard_module():
             pytest.skip("WireGuard kernel module not available")
         profile = ["--security-opt", "apparmor=unconfined"]
-        remove = ["docker", "rm", "-fv", self.CONTAINER]
-        register_teardown(
-            self.CONTAINER,
-            lambda: subprocess.run(remove, capture_output=True, check=False),
-        )
-        subprocess.run(remove, capture_output=True, check=False)
+
+        def remove() -> None:
+            command = ["docker", "rm", "-fv", self.CONTAINER]
+            subprocess.run(command, capture_output=True, check=False)
+
+        register_teardown(self.CONTAINER, remove)
+        remove()
         subprocess.run(
             [
                 *("docker", "run", "-d", "--name", self.CONTAINER),
@@ -255,7 +256,7 @@ class TestStartsWithoutAnAppArmorProfile:
             check = f"docker exec {self.CONTAINER} /entrypoint.py healthcheck"
             assert subprocess.run(check.split(), capture_output=True).returncode == 0
         finally:
-            subprocess.run(remove, capture_output=True, check=False)
+            remove()
 
 
 def docker_output(*args: str) -> str:
