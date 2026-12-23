@@ -217,6 +217,25 @@ class TestDrainSeconds:
         with nullcontext() if valid else pytest.raises(SystemExit):
             cfg.validate()
 
+    @pytest.mark.parametrize(
+        ("value", "want", "valid"),
+        [
+            pytest.param(None, 60, True, id="default"),
+            pytest.param("0", 0, True, id="off"),
+            pytest.param("5", 5, True, id="shorter"),
+            pytest.param("-1", -1, False, id="negative"),
+        ],
+    )
+    def test_crl_poll_seconds(self, clean_env, monkeypatch, value, want, valid):
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "false")
+        if value is not None:
+            monkeypatch.setenv("CULVERT_CRL_POLL_SECONDS", value)
+        cfg = Config.from_settings()
+        assert cfg.crl_poll_seconds == want
+        with nullcontext() if valid else pytest.raises(SystemExit):
+            cfg.validate()
+
 
 class TestConfigNetworkProfiles:
     """network_profile is a descriptive label. Tuning is data in the YAML."""

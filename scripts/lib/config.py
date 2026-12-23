@@ -395,6 +395,10 @@ class Config:
 
     crl_refresh_hours: int = 24
 
+    # Seconds between looks at an external CRL file, so a revocation written to a
+    # mounted Secret applies without waiting for crl_refresh_hours. 0 turns it off.
+    crl_poll_seconds: int = 60
+
     # Seconds between SIGTERM dropping readiness and the children being stopped,
     # for load balancers to stop sending new clients. Ends early with none left.
     drain_seconds: int = 10
@@ -686,6 +690,7 @@ class Config:
             otel_protocol=s.get("otel_protocol", "grpc"),
             otel_insecure=_settings_bool(s, "otel_insecure", False),
             crl_refresh_hours=_settings_int(s, "crl_refresh_hours", 24),
+            crl_poll_seconds=_settings_int(s, "crl_poll_seconds", 60),
             drain_seconds=_settings_int(s, "drain_seconds", 10),
             # Certificate lifetimes (local PKI)
             ca_expire_days=_settings_int(s, "ca_expire_days", 3650),
@@ -984,6 +989,11 @@ class Config:
                     errors.append(
                         "CULVERT_SECRETS_AWS_REGION is required for aws provider"
                     )
+
+        if self.crl_poll_seconds < 0:
+            errors.append(
+                f"CULVERT_CRL_POLL_SECONDS={self.crl_poll_seconds} must be 0 or more"
+            )
 
         if self.drain_seconds < 0:
             errors.append(

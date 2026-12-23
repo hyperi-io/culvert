@@ -203,10 +203,11 @@ class TestPodSurface:
         """OpenVPN drops to user nobody at startup and exits 1 if it cannot.
 
         NET_ADMIN alone is not enough: retaining it across the drop needs
-        SETPCAP, and the drop itself needs SETUID and SETGID.
+        SETPCAP, and the drop itself needs SETUID and SETGID. Signalling it
+        afterwards needs KILL, or a stop or a revocation never reaches it.
         """
         granted = set(contract.security.capabilities_add)
-        assert {"NET_ADMIN", "SETPCAP", "SETGID", "SETUID"} <= granted
+        assert {"NET_ADMIN", "SETPCAP", "SETGID", "SETUID", "KILL"} <= granted
 
     def test_runs_as_root(self, contract):
         """OpenVPN and wg-quick create the tun device and program routing."""
@@ -233,16 +234,22 @@ class TestPodSurface:
         assert "sysctls" not in install.get("podSecurityContext", {})
 
 
-class TestSingleReplica:
-    """The walkthrough says one replica, so the contract has to say it too."""
+class TestReplicas:
+    """One pod by default, and the walkthrough's values can ask for more."""
 
-    def test_the_contract_is_a_singleton(self, contract):
-        """The chart renders one Recreate pod and no autoscaler for a singleton.
+    def test_an_install_can_scale_and_the_default_does_not(self, contract):
+        """A singleton contract fails the render for a second pod or KEDA.
 
-        WireGuard mints its server key in the pod, so a second pod would issue
-        client configs the first rejects.
+        A keda block in the contract would turn the autoscaler on for every
+        install, WireGuard ones included.
         """
-        assert contract.singleton is True
+        assert contract.singleton is False
+        assert contract.keda is None
+
+    def test_the_pki_volume_stays_a_claim(self, contract):
+        """A claim makes the default rollout Recreate, so two pods never share it."""
+        (pki,) = contract.writable_paths
+        assert pki.persistent is True
 
 
 class TestConfigFile:
