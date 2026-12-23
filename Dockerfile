@@ -77,6 +77,7 @@ RUN apt-get update \
     && INSTALLED_OPENVPN="$(dpkg-query -W openvpn | cut -f2)" \
     && echo "openvpn ${INSTALLED_OPENVPN} (floor ${OPENVPN_MIN_VERSION})" \
     && dpkg --compare-versions "${INSTALLED_OPENVPN}" ge "${OPENVPN_MIN_VERSION}" \
+    && mv /usr/bin/wg /usr/bin/wg-quick /usr/local/bin/ \
     && rm -rf /var/lib/apt/lists/*
 
 # openvpn-auth-oauth2 from a pinned, checksum-checked .deb: its apt repo serves

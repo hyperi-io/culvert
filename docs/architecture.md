@@ -210,6 +210,8 @@ flowchart LR
 | Metrics collector | with metrics on | Prometheus scrape, or OTLP push with `CULVERT_OTEL_ENABLED` and `CULVERT_OTEL_ENDPOINT` |
 | `ovpn` kernel module | for DCO, optional | the host's: in Linux from 6.16, ovpn-backports on older kernels ([performance](performance.md)) |
 
+The image keeps `wg` and `wg-quick` in `/usr/local/bin`, because a host's AppArmor profiles for the `/usr/bin` paths would deny them `/etc/vpn` in a container with no profile of its own.
+
 ## Deployment variants
 
 - `docker run` with a TUN device is the five-minute start in the [README](../README.md).

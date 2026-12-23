@@ -191,6 +191,19 @@ def _documented_env(values: dict) -> dict[str, str]:
     }
 
 
+class TestWireGuardBinaries:
+    """The wg binaries sit where no host AppArmor profile attaches."""
+
+    def test_no_later_package_install_puts_them_back(self):
+        """wg and wg-quick leave /usr/bin because a host's AppArmor profiles attach by that path and deny /etc/vpn."""
+        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        _, moved, after = dockerfile.partition(
+            "mv /usr/bin/wg /usr/bin/wg-quick /usr/local/bin/"
+        )
+        assert moved
+        assert "apt-get install" not in after
+
+
 class TestPodSurface:
     """The pod must hold everything the VPN data plane needs.
 
