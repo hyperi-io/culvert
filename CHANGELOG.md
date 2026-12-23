@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.1.35](https://github.com/hyperi-io/culvert/compare/v2.1.34...v2.1.35) (2026-12-23)
+
+### Bug Fixes
+
+* **deps:** update openvpn-auth-oauth2 to 2.4.0 ([#156](https://github.com/hyperi-io/culvert/issues/156)) ([024357c](https://github.com/hyperi-io/culvert/commit/024357c95d4094d071a6dc83460f9e05983ff021))
+* **k8s:** run OpenVPN on several pods ([#162](https://github.com/hyperi-io/culvert/issues/162)) ([f7b0c08](https://github.com/hyperi-io/culvert/commit/f7b0c08a56f962d1ae2200e9dd871ff10942fa8c))
+* **network:** return replies to unrouted admins ([#163](https://github.com/hyperi-io/culvert/issues/163)) ([c186b06](https://github.com/hyperi-io/culvert/commit/c186b06343d81fcbdd67e12ffff192f274279fdd))
+
 ## [2.1.34](https://github.com/hyperi-io/culvert/compare/v2.1.33...v2.1.34) (2026-12-22)
 
 ### Bug Fixes
