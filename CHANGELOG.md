@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.1.36](https://github.com/hyperi-io/culvert/compare/v2.1.35...v2.1.36) (2026-12-23)
+
+### Bug Fixes
+
+* **docker:** start WireGuard without the host's AppArmor profiles ([1044b90](https://github.com/hyperi-io/culvert/commit/1044b90aa98a26588ce035b5d3f6d62b5d2c2fc1))
+* **wireguard:** run WireGuard on several pods ([#164](https://github.com/hyperi-io/culvert/issues/164)) ([2c818e1](https://github.com/hyperi-io/culvert/commit/2c818e1ad5645e5459b286562a11cc5dbfa08d20))
+
 ## [2.1.35](https://github.com/hyperi-io/culvert/compare/v2.1.34...v2.1.35) (2026-12-23)
 
 ### Bug Fixes
