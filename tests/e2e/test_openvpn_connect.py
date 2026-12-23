@@ -8,8 +8,11 @@
 
 """E2E tests for OpenVPN connectivity (UDP, TCP, HTTPS)."""
 
+import subprocess
+import time
+
 import pytest
-from conftest import CLIENT_NAME
+from conftest import CLIENT_NAME, PROJECT
 from helpers import (
     CLIENT_CONTAINER,
     SERVER_CONTAINER,
@@ -20,8 +23,10 @@ from helpers import (
     disconnect_openvpn,
     docker_exec,
     get_openvpn_log,
+    has_wireguard_module,
     wait_for_tunnel,
 )
+from tidy import register_teardown
 
 # The connectivity stack is shared across this module's tests.
 pytestmark = pytest.mark.usefixtures("compose_stack")
@@ -203,3 +208,66 @@ class TestOpenVPNHTTPS:
             f"Expected '{TARGET_RESPONSE}', got '{body}'. "
             f"OpenVPN log:\n{get_openvpn_log()}"
         )
+
+
+@pytest.mark.e2e
+class TestStartsWithoutAnAppArmorProfile:
+    """A pod or privileged container meets the host's own path-attached profiles."""
+
+    CONTAINER = f"{PROJECT}-apparmor"
+
+    @pytest.mark.parametrize("apparmor", ["unconfined", "docker-default"])
+    @pytest.mark.parametrize("protocol", ["openvpn", "wireguard"])
+    def test_the_server_becomes_ready(self, protocol, apparmor):
+        """The image the stack built starts and stays up."""
+        if protocol == "wireguard" and not has_wireguard_module():
+            pytest.skip("WireGuard kernel module not available")
+        profile = ["--security-opt", "apparmor=unconfined"]
+
+        def remove() -> None:
+            command = ["docker", "rm", "-fv", self.CONTAINER]
+            subprocess.run(command, capture_output=True, check=False)
+
+        register_teardown(self.CONTAINER, remove)
+        remove()
+        subprocess.run(
+            [
+                *("docker", "run", "-d", "--name", self.CONTAINER),
+                *("--label", f"com.docker.compose.project={PROJECT}"),
+                *("--cap-add", "NET_ADMIN", "--device", "/dev/net/tun"),
+                *(profile if apparmor == "unconfined" else []),
+                *("-e", f"CULVERT_PROTOCOL={protocol}"),
+                *("-e", "CULVERT_SERVER_CN=vpn-server"),
+                "culvert:dev",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        try:
+            ready = f"docker exec {self.CONTAINER} curl -sf localhost:9090/readyz"
+            deadline = time.monotonic() + 90
+            while subprocess.run(ready.split(), capture_output=True).returncode != 0:
+                state = docker_output("inspect", "-f", "{{.State.Status}}")
+                assert state == "running" and time.monotonic() < deadline, (
+                    f"not ready, {state}:\n{docker_output('logs', '--tail', '15')}"
+                )
+                time.sleep(1)
+            check = f"docker exec {self.CONTAINER} /entrypoint.py healthcheck"
+            assert subprocess.run(check.split(), capture_output=True).returncode == 0
+        finally:
+            remove()
+
+
+def docker_output(*args: str) -> str:
+    """What one docker command says about the AppArmor test's container."""
+    result = subprocess.run(
+        ["docker", *args, TestStartsWithoutAnAppArmorProfile.CONTAINER],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=30,
+    )
+    return (result.stdout + result.stderr).strip()
