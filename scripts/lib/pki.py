@@ -676,6 +676,7 @@ def start_crl_refresh(
         interval_hours: Time between refreshes.
         poll_seconds: Time between looks at a mounted CRL file, which is
             refreshed as soon as it changes. 0 leaves it to interval_hours.
+
     """
     import threading
 
