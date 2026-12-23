@@ -321,7 +321,7 @@ PublicKey = <the client's public key>
 AllowedIPs = 10.8.3.2/32
 ```
 
-Only comments, blank lines, `[Peer]`, `PublicKey` and `AllowedIPs` are allowed, and the comment above a block names the client in logs and metrics. Any other line, a bad key or a repeated key or address refuses the whole file: a running pod keeps the last good list and logs an error, and a new pod with no earlier copy doesn't start.
+Only comments, blank lines, `[Peer]`, `PublicKey` and `AllowedIPs` are allowed, and the comment above a block names the client in logs and metrics. Any other line, a bad key, a repeated key or address or an empty file refuses the whole file, so to revoke the last client leave a comment in it: a running pod keeps the last good list and logs an error, and a new pod with no earlier copy doesn't start.
 
 To add a client, run `wg genkey` for it, add its block to the Secret and write its config. `generate-client` and `revoke-client` refuse WireGuard here:
 

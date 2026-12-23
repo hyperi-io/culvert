@@ -23,10 +23,14 @@ from collections import deque
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scalo.logger import logger
 
 from lib.process import write_file_atomic, write_secret
+
+if TYPE_CHECKING:
+    from lib.wg_shared import LiveIdentity
 
 
 @contextmanager
@@ -577,8 +581,11 @@ def generate_https_tunnel_client_config(
 # ---------------------------------------------------------------------------
 
 
-def setup_wireguard(cfg) -> None:
-    """Set up WireGuard interface and configuration."""
+def setup_wireguard(cfg) -> LiveIdentity | None:
+    """Set up WireGuard interface and configuration.
+
+    Returns what wg0 was given from a shared identity, else None.
+    """
     logger.info("Setting up WireGuard")
 
     if not check_kernel_module():
@@ -591,8 +598,7 @@ def setup_wireguard(cfg) -> None:
     if cfg.wg_shared_identity:
         from lib.wg_shared import setup_shared_wireguard
 
-        setup_shared_wireguard(cfg)
-        return
+        return setup_shared_wireguard(cfg)
 
     peers_dir = cfg.pki_dir / "wireguard" / "peers"
     alloc_file = cfg.pki_dir / "wireguard" / "allocations.json"

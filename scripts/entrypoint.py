@@ -88,12 +88,12 @@ def run_server(cfg: Config) -> None:
 
     # WireGuard setup
     if cfg.protocol in ("wireguard", "both"):
-        setup_wireguard(cfg)
+        live = setup_wireguard(cfg)
         # Before the interface is up, so no handshake start gets out first.
         setup_handshake_guard(cfg)
         start_wireguard(cfg)
-        if cfg.wg_shared_identity:
-            start_peer_refresh(cfg, proc_manager)
+        if live is not None:
+            start_peer_refresh(cfg, proc_manager, live)
         start_wstunnel(cfg, proc_manager)
         start_wg_connection_monitor(cfg)
 

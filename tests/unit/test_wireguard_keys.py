@@ -26,6 +26,7 @@ from lib.wg_shared import (
     parse_peers,
     parse_server_key,
     refresh_peers,
+    setup_shared_wireguard,
 )
 from lib.wireguard import (
     WireGuardSyncError,
@@ -454,7 +455,6 @@ class TestParsePeers:
     @pytest.mark.parametrize(
         ("text", "names"),
         [
-            pytest.param("", [], id="empty"),
             pytest.param("# nobody yet\n\n", [], id="comments-only"),
             pytest.param(_peer().replace("\n", "\r\n"), ["alice"], id="crlf"),
             pytest.param("\ufeff" + _peer(), ["alice"], id="bom"),
@@ -517,6 +517,8 @@ class TestParsePeers:
             pytest.param(f"{SERVER_KEY}\n".encode(), id="bare"),
             pytest.param(_peer(address=SERVER_KEY).encode(), id="as-address"),
             pytest.param(b"\xff\xfe", id="not-utf8"),
+            pytest.param(b"", id="zero-bytes"),
+            pytest.param(b" \r\n\t\n", id="whitespace-only"),
         ],
     )
     def test_a_refusal_never_quotes_the_file(self, data: bytes) -> None:
@@ -551,8 +553,11 @@ class TestSharedIdentity:
 
     def test_loads_and_keeps_a_private_copy(self, shared) -> None:
         cfg, _, _ = shared
-        key, peers = load_shared_identity(cfg)
-        assert (key, peers) == (SERVER_KEY, [Peer("alice", KEY_A, "10.8.3.2")])
+        live, peers = load_shared_identity(cfg)
+        assert (live.private_key, peers) == (
+            SERVER_KEY,
+            [Peer("alice", KEY_A, "10.8.3.2")],
+        )
         cache = cfg.pki_dir / "wireguard" / "shared"
         for name in ("server.key", "peers.conf"):
             assert stat.S_IMODE((cache / name).stat().st_mode) == 0o600
@@ -568,8 +573,9 @@ class TestSharedIdentity:
         else:
             (source / "key").write_text(broken, encoding="utf-8")
             (source / "peers").write_text(broken, encoding="utf-8")
-        key, peers = load_shared_identity(cfg)
-        assert (key, [p.public_key for p in peers]) == (SERVER_KEY, [KEY_A])
+        live, peers = load_shared_identity(cfg)
+        assert (live.private_key, live.applied) == (SERVER_KEY, _peer().encode())
+        assert [p.public_key for p in peers] == [KEY_A]
 
     @pytest.mark.parametrize("missing", ["key", "peers"])
     def test_a_start_with_nothing_usable_exits(self, shared, missing) -> None:
@@ -581,9 +587,9 @@ class TestSharedIdentity:
 
     def test_a_removed_peer_leaves_the_interface(self, shared) -> None:
         cfg, source, synced = shared
-        load_shared_identity(cfg)
+        live = setup_shared_wireguard(cfg)
         (source / "peers").write_text(_peer(KEY_B, "10.8.3.3/32", "bob"))
-        assert refresh_peers(cfg) is None
+        refresh_peers(cfg, live)
         applied = synced.read_text(encoding="utf-8")
         assert KEY_B in applied
         assert KEY_A not in applied
@@ -591,34 +597,57 @@ class TestSharedIdentity:
         assert cached_peer_names(cfg) == {KEY_B: "bob"}
         assert not list(cfg.wg_conf.parent.glob("*.syncconf"))
 
+    def test_every_instance_on_one_pki_dir_applies_a_change(
+        self, shared, tmp_path, monkeypatch
+    ) -> None:
+        """The first instance to apply a file must not hide it from the second."""
+        first, source, _ = shared
+        second = Config.from_settings()
+        second.pki_dir = first.pki_dir
+        second.wg_conf = tmp_path / "second-wg0.conf"
+        first_live = setup_shared_wireguard(first)
+        second_live = setup_shared_wireguard(second)
+        (source / "peers").write_text(_peer(KEY_B, "10.8.3.3/32", "bob"))
+        refresh_peers(first, first_live)
+        synced = tmp_path / "second-synced"
+        monkeypatch.setenv("FAKE_WG_SYNCED", str(synced))
+        refresh_peers(second, second_live)
+        assert KEY_A not in second.wg_conf.read_text(encoding="utf-8")
+        assert KEY_A not in synced.read_text(encoding="utf-8")
+
     def test_an_unchanged_file_is_not_applied_again(self, shared) -> None:
         cfg, _, synced = shared
-        load_shared_identity(cfg)
-        assert refresh_peers(cfg) is None
+        live = setup_shared_wireguard(cfg)
+        refresh_peers(cfg, live)
         assert not synced.exists()
 
-    @pytest.mark.parametrize("change", [None, _peer() + "PostUp = x\n"])
+    @pytest.mark.parametrize(
+        "change",
+        [None, _peer() + "PostUp = x\n", "", " \n\n"],
+        ids=["gone", "bad", "empty", "blank"],
+    )
     def test_a_bad_or_missing_file_keeps_the_last_list(self, shared, change) -> None:
         cfg, source, synced = shared
-        load_shared_identity(cfg)
+        live = setup_shared_wireguard(cfg)
         if change is None:
             (source / "peers").unlink()
         else:
             (source / "peers").write_text(change, encoding="utf-8")
-        rejected = refresh_peers(cfg)
-        assert rejected == (change.encode() if change else None)
-        assert refresh_peers(cfg, rejected) == rejected
+        for _ in range(2):
+            refresh_peers(cfg, live)
+            assert live.rejected == (None if change is None else change.encode())
+        assert live.applied == _peer().encode()
         assert not synced.exists()
         assert cached_peer_names(cfg) == {KEY_A: "alice"}
 
     def test_a_refused_sync_is_tried_again(self, shared, monkeypatch) -> None:
         cfg, source, synced = shared
-        load_shared_identity(cfg)
-        (source / "peers").write_text("", encoding="utf-8")
+        live = setup_shared_wireguard(cfg)
+        (source / "peers").write_text("# nobody\n", encoding="utf-8")
         monkeypatch.setenv("FAKE_WG_SYNC_FAIL", "1")
         with pytest.raises(WireGuardSyncError):
-            refresh_peers(cfg)
+            refresh_peers(cfg, live)
         monkeypatch.delenv("FAKE_WG_SYNC_FAIL")
-        refresh_peers(cfg)
+        refresh_peers(cfg, live)
         assert "[Peer]" not in synced.read_text(encoding="utf-8")
         assert cached_peer_names(cfg) == {}

@@ -10,8 +10,8 @@
 """A WireGuard identity shared by several servers.
 
 The server private key and the peers file come from the external PKI secrets
-provider. The last good copy of each is kept in the PKI directory, and is what a
-start uses when the provider cannot supply a usable one.
+provider. The last good copy of each is kept in the PKI directory, and is only
+what a start uses when the provider cannot supply a usable one.
 """
 
 import base64
@@ -44,6 +44,24 @@ _PEER_NAME = re.compile(r"[A-Za-z0-9_.@' -]{1,64}")
 
 class PeersFileError(ValueError):
     """The peers file is refused whole, naming the line and never its content."""
+
+
+@dataclass(slots=True)
+class LiveIdentity:
+    """What this process's own wg0 was last given.
+
+    Held in memory because servers sharing a PKI directory share the cache.
+
+    Attributes:
+        private_key: The server private key.
+        applied: The peers file wg0 was last given.
+        rejected: The last refused peers file, so it is reported once.
+
+    """
+
+    private_key: str
+    applied: bytes
+    rejected: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +141,9 @@ def parse_peers(data: bytes, network: str) -> list[Peer]:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise PeersFileError("the file is not UTF-8 text") from exc
+    # A reader can catch a file emptied before it is rewritten.
+    if not text.strip():
+        raise PeersFileError("the file is empty, so a comment is how to list nobody")
 
     net = ipaddress.IPv4Network(network, strict=False)
     server = net.network_address + 1
@@ -226,8 +247,8 @@ def _fetched_or_cached[T](
     sys.exit(1)
 
 
-def load_shared_identity(cfg) -> tuple[str, list[Peer]]:
-    """Return the shared server private key and peers, exiting without both."""
+def load_shared_identity(cfg) -> tuple[LiveIdentity, list[Peer]]:
+    """Return the shared identity to start on and its peers, exiting without both."""
     key_data = peers_data = None
     with secrets_manager(cfg) as manager:
         if check_provider(manager, cfg.secrets_provider):
@@ -246,13 +267,13 @@ def load_shared_identity(cfg) -> tuple[str, list[Peer]]:
     private_key = _fetched_or_cached(
         key_data, parse_server_key, _cache_dir(cfg) / "server.key", "server key"
     )
-    peers = _fetched_or_cached(
+    applied, peers = _fetched_or_cached(
         peers_data,
-        lambda data: parse_peers(data, cfg.wg_network),
+        lambda data: (data, parse_peers(data, cfg.wg_network)),
         _cache_dir(cfg) / "peers.conf",
         "peers file",
     )
-    return private_key, peers
+    return LiveIdentity(private_key, applied), peers
 
 
 def _write_server_config(cfg, private_key: str, peers: list[Peer]) -> None:
@@ -269,21 +290,22 @@ def _write_server_config(cfg, private_key: str, peers: list[Peer]) -> None:
     write_secret(cfg.wg_conf, content)
 
 
-def setup_shared_wireguard(cfg) -> None:
-    """Write wg0.conf from the shared key and peers file."""
-    private_key, peers = load_shared_identity(cfg)
+def setup_shared_wireguard(cfg) -> LiveIdentity:
+    """Write wg0.conf from the shared key and peers file, and return what it holds."""
+    live, peers = load_shared_identity(cfg)
     if any((cfg.pki_dir / "wireguard" / "peers").glob("*.pub")):
         logger.warning(
             "Peers issued by this server are ignored: the peers file is the only"
             " peer list while CULVERT_SECRETS_WG_PEERS_PATH is set"
         )
     with peer_lifecycle_lock(cfg.pki_dir):
-        _write_server_config(cfg, private_key, peers)
-    logger.info(f"WireGuard server public key: {_public_key(private_key)}")
+        _write_server_config(cfg, live.private_key, peers)
+    logger.info(f"WireGuard server public key: {_public_key(live.private_key)}")
     logger.info(f"WireGuard peers from the secrets provider: {len(peers)}")
+    return live
 
 
-def refresh_peers(cfg, rejected: bytes | None = None) -> bytes | None:
+def refresh_peers(cfg, live: LiveIdentity) -> None:
     """Apply a changed peers file to the running interface.
 
     A file that cannot be fetched or is refused leaves the last good list in
@@ -291,10 +313,7 @@ def refresh_peers(cfg, rejected: bytes | None = None) -> bytes | None:
 
     Args:
         cfg: The server's Config.
-        rejected: The last refused file, so it is reported once.
-
-    Returns:
-        The refused file to pass to the next call, if any.
+        live: What this process's wg0 holds, updated as files are read.
 
     Raises:
         WireGuardSyncError: wg0 did not take the list, so the next call retries.
@@ -307,26 +326,25 @@ def refresh_peers(cfg, rejected: bytes | None = None) -> bytes | None:
             cfg.secrets_wg_peers_path,
             "WireGuard peers file",
         )
-    cache = _cache_dir(cfg) / "peers.conf"
-    if data is None or data == rejected or data == _read_or_none(cache):
-        return rejected
+    if data is None or data in (live.applied, live.rejected):
+        return
     try:
         peers = parse_peers(data, cfg.wg_network)
     except PeersFileError as exc:
         logger.error(f"WireGuard peers file rejected, keeping the last list: {exc}")
-        return data
-    private_key = parse_server_key((_cache_dir(cfg) / "server.key").read_bytes())
+        live.rejected = data
+        return
     with peer_lifecycle_lock(cfg.pki_dir):
-        _write_server_config(cfg, private_key, peers)
+        _write_server_config(cfg, live.private_key, peers)
         if not sync_running_interface(cfg.wg_conf):
             logger.warning("wg0 is not up, so the new peers file is not applied")
-            return None
-    _keep(cache, data)
+            return
+    live.applied, live.rejected = data, None
+    _keep(_cache_dir(cfg) / "peers.conf", data)
     logger.info(f"WireGuard peers updated: {len(peers)}")
-    return None
 
 
-def start_peer_refresh(cfg, proc_manager) -> None:
+def start_peer_refresh(cfg, proc_manager, live: LiveIdentity) -> None:
     """Read the peers file again in the background, on the CRL's poll interval."""
     step = cfg.crl_poll_seconds or cfg.crl_refresh_hours * 3600
     if step <= 0:
@@ -337,13 +355,12 @@ def start_peer_refresh(cfg, proc_manager) -> None:
         return
 
     def refresh_loop():
-        rejected = None
         while True:
             time.sleep(step)
             if proc_manager.shutdown_requested:
                 break
             try:
-                rejected = refresh_peers(cfg, rejected)
+                refresh_peers(cfg, live)
             except Exception as e:
                 logger.error(f"WireGuard peers refresh error: {e}")
 
