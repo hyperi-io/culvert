@@ -27,7 +27,8 @@ covers what it changes.
 - [use-case-travel.md](use-case-travel.md) - the VPN over HTTPS, for networks
   that only pass web traffic. Includes what that does and does not defeat.
 - [use-case-kubernetes.md](use-case-kubernetes.md) - the published Helm chart,
-  one replica: install values, the PKI volume, external PKI, probes, metrics.
+  one replica or several: install values, the PKI volume, external PKI, probes,
+  metrics.
 - [use-case-edge-fleet.md](use-case-edge-fleet.md) - an appliance fleet into a
   central receiver, with reverse admin back down the tunnels.
 - [shared-storage.md](shared-storage.md) - several OpenVPN instances on one

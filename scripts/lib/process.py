@@ -324,6 +324,21 @@ class ProcessManager:
             time.sleep(min(DRAIN_POLL_SECONDS, remaining))
         logger.info("Drain period over")
 
+    @staticmethod
+    def _send(name: str, proc: subprocess.Popen, sig: signal.Signals) -> bool:
+        """Signal a child. A refusal is logged, so the others still get theirs."""
+        logger.info(f"Sending {sig.name} to {name}", pid=proc.pid)
+        try:
+            proc.send_signal(sig)
+        except PermissionError:
+            logger.error(
+                f"Not allowed to signal {name}: it runs as another user, so the"
+                " container needs the KILL capability",
+                pid=proc.pid,
+            )
+            return False
+        return True
+
     def _reload_handler(self, signum: int, frame) -> None:  # noqa: V107 - signal.signal passes the frame
         """Handle SIGHUP for config reload."""
         logger.info("Received SIGHUP, signaling OpenVPN processes to reload...")
@@ -333,8 +348,7 @@ class ProcessManager:
             ):
                 continue
             if proc.poll() is None:
-                logger.info(f"Sending SIGHUP to {name}", pid=proc.pid)
-                proc.send_signal(signal.SIGHUP)
+                self._send(name, proc, signal.SIGHUP)
 
     def start(
         self,
@@ -411,8 +425,7 @@ class ProcessManager:
         # Send SIGTERM to all processes
         for name, proc in self.processes.items():
             if proc.poll() is None:
-                logger.info(f"Sending SIGTERM to {name}", pid=proc.pid)
-                proc.terminate()
+                self._send(name, proc, signal.SIGTERM)
 
         # One deadline for all of them: per-child timeouts add up past the
         # orchestrator's termination grace period.
@@ -430,8 +443,9 @@ class ProcessManager:
                     f"{name} did not stop gracefully, sending SIGKILL",
                     pid=proc.pid,
                 )
-                proc.kill()
-                proc.wait()
+                # A child no signal can reach ends with the container.
+                if self._send(name, proc, signal.SIGKILL):
+                    proc.wait()
 
         for log_f in self._daemon_logs.values():
             try:

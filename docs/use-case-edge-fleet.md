@@ -206,9 +206,10 @@ separate certificate. A copied certificate still connects when sharing is on, so
 a compromised one with `revoke-client`.
 
 Run it on the Kubernetes chart - see
-[use-case-kubernetes.md](use-case-kubernetes.md). The chart runs one replica,
-so a single pod holds every appliance's client-IP allocation and certificate
-state. Keep `publicService.externalTrafficPolicy: Local`, as the install
+[use-case-kubernetes.md](use-case-kubernetes.md). It runs one replica by default,
+so a single pod holds every appliance's client-IP allocation. With
+[several pods](use-case-kubernetes.md#8-several-pods) reverse admin has to go
+through the pod that holds the appliance. Keep `publicService.externalTrafficPolicy: Local`, as the install
 values there do, so the pod sees each appliance's original source address, which
 per-client routing rules and the connection log need.
 

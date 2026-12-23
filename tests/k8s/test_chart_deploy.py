@@ -77,11 +77,12 @@ class TestChartInstalls:
         added = (sec.get("capabilities") or {}).get("add") or []
         assert "NET_ADMIN" in added, f"NET_ADMIN not granted: {sec}"
         # OpenVPN drops to user nobody once its sockets are bound and needs
-        # these to do it. Without them it exits 1 and the chart never starts.
-        for cap in ("SETPCAP", "SETGID", "SETUID"):
+        # the first three to do it, or it exits 1 and the chart never starts.
+        # A stop or a reload can't reach it afterwards without KILL.
+        for cap in ("SETPCAP", "SETGID", "SETUID", "KILL"):
             assert cap in added, (
-                f"{cap} not granted: {sec}. OpenVPN cannot complete its"
-                " privilege drop without it and exits during startup."
+                f"{cap} not granted: {sec}. OpenVPN needs it to drop to nobody,"
+                " or to be stopped and reloaded once it has."
             )
         assert sec.get("allowPrivilegeEscalation") is False, (
             f"allowPrivilegeEscalation should be false: {sec}"

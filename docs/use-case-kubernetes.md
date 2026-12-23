@@ -7,10 +7,7 @@ version, so chart `X.Y.Z` deploys image `vX.Y.Z`. Nothing is cloned to
 install it. The `tests/k8s` tier installs these values on a live cluster, run by
 hand rather than in CI.
 
-The chart runs one replica. The contract marks culvert a singleton, so it
-renders a Recreate rollout, no autoscaler and no disruption budget. WireGuard
-mints its server key inside the pod, and a second pod would issue client
-configs the first rejects.
+The chart runs one replica by default, and the PKI volume makes its rollout Recreate. So an upgrade disconnects every client until the new pod is up. OpenVPN on external PKI can [run several pods](#8-several-pods).
 
 ## 1. A namespace the pod is allowed in
 
@@ -40,6 +37,9 @@ extraEnv:
   CULVERT_PROFILE: culvert
   CULVERT_SERVER_CN: vpn.example.com
   CULVERT_LOG_MODE: stdout
+  # Kubernetes drops a stopping pod's UDP clients at once, so a drain only
+  # delays telling them to reconnect.
+  CULVERT_DRAIN_SECONDS: "0"
 
 # /proc/sys is read-only inside a container, so ip_forward is set by a short
 # privileged init container. It changes the pod's network namespace only.
@@ -267,11 +267,41 @@ External PKI section of [.env.example](../.env.example).
   `prometheus.io/path` annotations. `/metrics` serves when
   `CULVERT_METRICS_ENABLED=true`, and the annotations stay with metrics off
   ([#74](https://github.com/hyperi-io/culvert/issues/74)).
-- Drain: on SIGTERM readiness drops at once, and connected clients keep
-  their tunnels for `CULVERT_DRAIN_SECONDS` (10 by default) as load balancers
-  stop sending fresh ones. The drain ends early once no client is connected.
-  OpenVPN is then stopped, which tells UDP clients to reconnect, and every child
-  gets 15 seconds to exit, all inside a 30 second termination grace period.
+- Stop: on SIGTERM readiness drops and OpenVPN stops, which tells its UDP
+  clients to reconnect. Every child gets 15 seconds to exit, inside a 30 second
+  termination grace period. A `CULVERT_DRAIN_SECONDS` above 0 holds that back,
+  and a UDP client then waits out its 60 second ping timeout, because the
+  message has no way back to it.
+
+## 8. Several pods
+
+Several pods can serve OpenVPN behind one address, because they load one identity from the Secret in section 6. The Secret needs all five files, `tc.key` and `crl.pem` included. Add this to `values.yaml`:
+
+```yaml
+# Each pod reads its PKI from the Secret, so none needs the volume.
+writablePaths:
+  pki:
+    persistence:
+      enabled: false
+
+# Scales on CPU. Without KEDA, set `replicaCount: 2` instead.
+keda:
+  enabled: true
+  minReplicaCount: 2
+  maxReplicaCount: 6
+```
+
+A client stays on the pod it connected to. When that pod stops, the client reconnects through the Service to another one within a few seconds. With two pods or more the chart adds a disruption budget and starts a new pod before it stops an old one.
+
+These need one pod:
+
+- WireGuard, so leave `CULVERT_PROTOCOL` at `openvpn`. Each pod mints a different server key.
+- Local PKI. Each pod would mint a different CA.
+- OIDC sign-in. The browser's reply has to reach the pod that holds the connection.
+
+A pod's tunnel network is the same as every other pod's, so two clients on different pods can hold one tunnel address. Traffic from a client leaves with the pod's address, so replies still find it. Traffic to a client has to go through the pod that holds it.
+
+To revoke a client, update `crl.pem` in the Secret. Kubernetes copies the change to each pod in about a minute, and each pod looks for it every `CULVERT_CRL_POLL_SECONDS` (60). A new revocation disconnects every OpenVPN client on the pod, and all but the revoked one reconnect.
 
 Related pages:
 

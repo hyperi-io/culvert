@@ -650,6 +650,68 @@ class TestCrlRefresh:
         assert (pki / "crl.pem").read_bytes() == refreshed
         assert manager.reloads == 0
 
+    class PolledServer:
+        """Stands in for ProcessManager, and counts the loop's looks at the CRL."""
+
+        def __init__(self, checks):
+            self.stop_after = checks
+            self.checks = 0
+            self.reloads = 0
+            self.finished = threading.Event()
+
+        @property
+        def shutdown_requested(self):
+            self.checks += 1
+            if self.checks > self.stop_after:
+                self.finished.set()
+            return self.checks > self.stop_after
+
+        def _reload_handler(self, signum, frame):
+            self.reloads += 1
+
+    @pytest.mark.parametrize(
+        ("provider", "issued_by_our_ca", "poll", "reloads", "refreshes"),
+        [
+            pytest.param("file", True, 0.05, 1, 1, id="revocation_applied"),
+            pytest.param("file", False, 0.05, 0, 1, id="bad_crl_tried_once"),
+            pytest.param("openbao", True, 0.05, 0, 0, id="remote_not_polled"),
+            pytest.param("file", True, 0, 0, 0, id="polling_off"),
+        ],
+    )
+    def test_a_changed_crl_file_is_taken_between_refreshes(
+        self,
+        crl_env,
+        material,
+        write_crl,
+        monkeypatch,
+        provider,
+        issued_by_our_ca,
+        poll,
+        reloads,
+        refreshes,
+    ):
+        """A mounted Secret updates in place, long before the next refresh is due."""
+        from lib import pki as pki_module
+
+        cfg, pki, src = crl_env
+        (pki / "crl.pem").write_bytes(material.crl)
+        next_update = datetime.now(UTC) + timedelta(days=30)
+        issuer = {"issuer": material.ca} if issued_by_our_ca else {}
+        write_crl(src / "crl.pem", next_update, revoked=[4242], **issuer)
+        cfg.secrets_provider = provider
+        lines = self._capture(monkeypatch, "info")
+
+        server = self.PolledServer(checks=5)
+        # With polling off the first look is an hour away.
+        pki_module.start_crl_refresh(cfg, server, interval_hours=1, poll_seconds=poll)
+
+        finished = server.finished.wait(timeout=30 if refreshes else 1)
+        assert finished is bool(refreshes)
+        assert server.reloads == reloads
+        assert lines.count("Refreshing CRL...") == refreshes
+        applied = (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
+        assert applied is bool(reloads)
+
 
 class TestRegenerateLocalCrl:
     """Every regeneration carries the configured lifetime and stays readable.

@@ -1,6 +1,6 @@
 # Several OpenVPN instances on shared storage
 
-`docker-compose.shared.yaml` unsets `container_name` and mounts one PKI, clients and `ccd` directory from `SHARED_STORAGE_PATH`, so several instances of the compose service can run behind one address. The Helm chart stays one replica. Use the overlay with the base file:
+`docker-compose.shared.yaml` unsets `container_name` and mounts one PKI, clients and `ccd` directory from `SHARED_STORAGE_PATH`, so several instances of the compose service can run behind one address. On Kubernetes run [several pods on external PKI](use-case-kubernetes.md#8-several-pods) instead. Use the overlay with the base file:
 
 ```bash
 docker compose -f docker-compose.yaml -f docker-compose.shared.yaml up -d

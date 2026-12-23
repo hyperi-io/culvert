@@ -657,8 +657,27 @@ def crl_refresher(cfg):
     return refetch_external_crl, "re-fetched from the secrets provider"
 
 
-def start_crl_refresh(cfg, proc_manager, interval_hours: float = 24) -> None:
-    """Keep the CRL current in the background, by whichever means applies."""
+def _read_or_none(path: Path) -> bytes | None:
+    """Return a file's bytes, or None when it can't be read."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def start_crl_refresh(
+    cfg, proc_manager, interval_hours: float = 24, poll_seconds: float = 0
+) -> None:
+    """Keep the CRL current in the background, by whichever means applies.
+
+    Args:
+        cfg: The server's Config.
+        proc_manager: Reloaded when a refresh revokes a new certificate.
+        interval_hours: Time between refreshes.
+        poll_seconds: Time between looks at a mounted CRL file, which is
+            refreshed as soon as it changes. 0 leaves it to interval_hours.
+
+    """
     import threading
 
     refresher = crl_refresher(cfg)
@@ -671,12 +690,29 @@ def start_crl_refresh(cfg, proc_manager, interval_hours: float = 24) -> None:
         return
     refresh, how = refresher
 
+    polling = (
+        poll_seconds > 0
+        and cfg.pki_mode == "external"
+        and cfg.secrets_provider == "file"
+    )
+
     def refresh_loop():
         interval_seconds = interval_hours * 3600
+        step = min(poll_seconds, interval_seconds) if polling else interval_seconds
+        # Compared with the last file tried, so a rejected CRL is logged once.
+        tried = _read_or_none(cfg.pki_dir / "crl.pem")
+        due = _time.monotonic() + interval_seconds
         while True:
-            _time.sleep(interval_seconds)
+            _time.sleep(step)
             if proc_manager.shutdown_requested:
                 break
+            if polling:
+                found = _read_or_none(Path(cfg.secrets_crl_path))
+                changed = found is not None and found != tried
+                if not changed and _time.monotonic() < due:
+                    continue
+                tried = found or tried
+                due = _time.monotonic() + interval_seconds
             logger.info("Refreshing CRL...")
             try:
                 before = revoked_serials(cfg.pki_dir)
@@ -705,6 +741,7 @@ def start_crl_refresh(cfg, proc_manager, interval_hours: float = 24) -> None:
     logger.info(
         f"CRL auto-refresh enabled, {how}",
         interval_hours=interval_hours,
+        poll_seconds=poll_seconds if polling else 0,
     )
     # The loop sleeps before its first pass, so without this a CRL that is
     # already expired at startup goes unreported for a whole interval.

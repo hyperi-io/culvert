@@ -325,6 +325,33 @@ class TestShutdown:
         assert proc.poll() == -signal.SIGTERM
         assert health.is_ready() is False
 
+    def test_a_child_that_refuses_signals_does_not_stop_the_rest(self, manager):
+        """OpenVPN runs as nobody, so without KILL every signal to it is refused."""
+
+        class Refuses:
+            pid = 1
+            returncode = None
+
+            def poll(self):
+                return None
+
+            def send_signal(self, sig):
+                raise PermissionError(1, "Operation not permitted")
+
+            def wait(self, timeout):
+                raise subprocess.TimeoutExpired("openvpn", timeout)
+
+        manager.stop_timeout = 2
+        manager.processes["openvpn"] = Refuses()
+        proc = manager.start("sleeper", ["sleep", "30"])
+        manager._reload_handler(signal.SIGHUP, None)
+        with pytest.raises(SystemExit) as exc_info:
+            manager.shutdown(0)
+
+        del manager.processes["openvpn"]
+        assert exc_info.value.code == 0
+        assert proc.poll() == -signal.SIGTERM
+
     def test_sigterm_handler_shuts_down_cleanly(self, manager):
         proc = manager.start("sleeper", ["sleep", "30"])
         with pytest.raises(SystemExit) as exc_info:
