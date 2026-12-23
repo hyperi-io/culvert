@@ -14,7 +14,6 @@ on a CI runner, and the part that differs between clients is the config text.
 """
 
 import importlib.util
-import os
 import re
 import stat
 import sys
@@ -550,47 +549,45 @@ class TestWireGuardClientSideKeys:
         assert f"#   Linux:   {route}\n" in full
 
 
-# Stand-ins for wg and wg-quick against a server whose interface is up. Keys are
-# real-shaped base64, and FAKE_WG_SYNC_FAIL makes the live sync refuse.
-FAKE_WG = """
-import base64
-import hashlib
-import os
-import sys
-
-command = sys.argv[1]
-if command == "genkey":
-    print(base64.b64encode(os.urandom(32)).decode())
-elif command == "pubkey":
-    print(base64.b64encode(hashlib.sha256(sys.stdin.read().encode()).digest()).decode())
-elif command == "syncconf" and os.environ.get("FAKE_WG_SYNC_FAIL"):
-    sys.exit("Unable to modify interface: Operation not permitted")
-"""
-FAKE_WG_QUICK = """
-import sys
-from pathlib import Path
-
-print(Path(sys.argv[2]).read_text(), end="")
-"""
-
-
-@pytest.fixture
-def wg_tools(tmp_path, monkeypatch):
-    """Put wg and wg-quick stand-ins first on PATH, for a server that is running."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for name, body in (("wg", FAKE_WG), ("wg-quick", FAKE_WG_QUICK)):
-        script = bin_dir / name
-        script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-        script.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    monkeypatch.delenv("FAKE_WG_SYNC_FAIL", raising=False)
-
-
 def _wireguard_state(pki, out: Path, wg_conf: Path) -> dict[str, bytes]:
     """Every file an issue can change, by path."""
     paths = [*(pki.dir / "wireguard").rglob("*"), *out.rglob("*"), wg_conf]
     return {str(p): p.read_bytes() for p in paths if p.is_file()}
+
+
+class TestSharedWireGuardKey:
+    """A peer written here would be one the other servers do not have."""
+
+    @pytest.fixture
+    def shared(self, run, monkeypatch, tmp_path):
+        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
+        monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "file")
+        for name in ("CA_CERT", "SERVER_CERT", "SERVER_KEY", "WG_SERVER_KEY"):
+            monkeypatch.setenv(f"CULVERT_SECRETS_{name}_PATH", str(tmp_path / name))
+        monkeypatch.setenv("CULVERT_SECRETS_WG_PEERS_PATH", str(tmp_path / "peers"))
+        return run
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            pytest.param(("--protocol", "wireguard"), id="wireguard"),
+            pytest.param((), id="all"),
+            pytest.param(
+                ("--protocol", "wireguard", "--pubkey", PUBKEY_1), id="pubkey"
+            ),
+        ],
+    )
+    def test_no_wireguard_client_is_issued(self, shared, pki, args):
+        with pytest.raises(SystemExit) as exc_info:
+            shared(*args, "--name", CLIENT)
+        assert exc_info.value.code == 1
+        assert not shared.wg_conf.exists()
+        assert not (pki.dir / "wireguard" / "peers").exists()
+        assert not (pki.dir / "wireguard" / "allocations.json").exists()
+
+    def test_openvpn_files_are_still_issued(self, shared):
+        out = shared("--protocol", "openvpn", "--config-only", "--name", CLIENT)
+        assert (out / f"{CLIENT}-udp-split.ovpn").is_file()
 
 
 class TestWireGuardLiveSyncFailure:

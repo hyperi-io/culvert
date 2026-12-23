@@ -33,7 +33,10 @@ class FakeCfg:
         block_link_local=True,
         push_routes="",
         full_tunnel=False,
+        wg_shared_identity=False,
     ):
+        self.wg_port = 51820
+        self.wg_shared_identity = wg_shared_identity
         self.protocol = protocol
         self.routing_control_enabled = routing_control_enabled
         self.client_isolation = client_isolation
@@ -460,6 +463,47 @@ class TestLinkLocalGuard:
         calls = self._capture(monkeypatch)
         network.setup_forward_guards(FakeCfg())
         assert "iptables -I FORWARD 1 -j CULVERT_GUARD" in calls
+
+    @pytest.mark.parametrize(
+        ("protocol", "shared", "want"),
+        [
+            pytest.param("wireguard", True, ["-D", "-I"], id="wireguard"),
+            pytest.param("both", True, ["-D", "-I"], id="both"),
+            pytest.param("openvpn", True, [], id="no-wireguard"),
+            pytest.param("wireguard", False, ["-D"], id="own-key"),
+            pytest.param("both", False, ["-D"], id="own-key-both"),
+        ],
+    )
+    def test_a_shared_key_drops_server_handshake_starts_once(
+        self, monkeypatch, protocol, shared, want
+    ):
+        """A rule an earlier start left in the network namespace goes first."""
+        calls = self._capture(monkeypatch)
+        cfg = FakeCfg(protocol=protocol, wg_shared_identity=shared)
+        network.setup_handshake_guard(cfg)
+        rule = "-p udp --sport 51820 -m length --length 176 -j DROP"
+        lines = {
+            "-D": f"iptables -D OUTPUT {rule}",
+            "-I": f"iptables -I OUTPUT 1 {rule}",
+        }
+        assert calls == [lines[flag] for flag in want]
+
+    @pytest.mark.parametrize("call", ["setup", "remove"])
+    def test_a_missing_handshake_rule_is_quiet(
+        self, tmp_path, monkeypatch, capfd, call
+    ):
+        """iptables complains on stderr when there is no rule to delete."""
+        iptables = tmp_path / "iptables"
+        iptables.write_text(
+            '#!/bin/sh\n[ "$1" = -D ] || exit 0\n'
+            'echo "iptables: Bad rule (does a matching rule exist?)." >&2\nexit 1\n',
+            encoding="utf-8",
+        )
+        iptables.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        cfg = FakeCfg(protocol="wireguard", wg_shared_identity=True)
+        getattr(network, f"{call}_handshake_guard")(cfg)
+        assert "Bad rule" not in capfd.readouterr().err
 
     def test_existing_jump_is_removed_before_the_chain_is_rebuilt(self, monkeypatch):
         """Restarts must not stack duplicate jumps."""

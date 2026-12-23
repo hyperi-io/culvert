@@ -275,7 +275,7 @@ External PKI section of [.env.example](../.env.example).
 
 ## 8. Several pods
 
-Several pods can serve OpenVPN behind one address, because they load one identity from the Secret in section 6. The Secret needs all five files, `tc.key` and `crl.pem` included. Add this to `values.yaml`:
+Several pods can serve behind one address when they load one identity from the Secret in section 6. For OpenVPN it needs all five files, `tc.key` and `crl.pem` included. For WireGuard it needs two more, [below](#wireguard). Add this to `values.yaml`:
 
 ```yaml
 # Each pod reads its PKI from the Secret, so none needs the volume.
@@ -295,13 +295,55 @@ A client stays on the pod it connected to. When that pod stops, the client recon
 
 These need one pod:
 
-- WireGuard, so leave `CULVERT_PROTOCOL` at `openvpn`. Each pod mints a different server key.
+- WireGuard without the shared key and peers file, because each pod mints its own server key.
 - Local PKI. Each pod would mint a different CA.
 - OIDC sign-in. The browser's reply has to reach the pod that holds the connection.
 
-A pod's tunnel network is the same as every other pod's, so two clients on different pods can hold one tunnel address. Traffic from a client leaves with the pod's address, so replies still find it. Traffic to a client has to go through the pod that holds it.
+An OpenVPN pod's tunnel network is the same as every other pod's, so two clients on different pods can hold one tunnel address. Traffic from a client leaves with the pod's address, so replies still find it. Traffic to a client has to go through the pod that holds it.
 
-To revoke a client, update `crl.pem` in the Secret. Kubernetes copies the change to each pod in about a minute, and each pod looks for it every `CULVERT_CRL_POLL_SECONDS` (60). A new revocation disconnects every OpenVPN client on the pod, and all but the revoked one reconnect.
+To revoke an OpenVPN client, update `crl.pem` in the Secret. Kubernetes copies the change to each pod in about a minute, and each pod looks for it every `CULVERT_CRL_POLL_SECONDS` (60). A new revocation disconnects every OpenVPN client on the pod, and all but the revoked one reconnect.
+
+### WireGuard
+
+Add the server key and the peers file to the Secret, as `wg.key` and `wg-peers.conf`, and name both under `extraEnv`. One without the other stops the pod at start:
+
+```yaml
+  CULVERT_SECRETS_WG_SERVER_KEY_PATH: /etc/vpn/pki-external/wg.key
+  CULVERT_SECRETS_WG_PEERS_PATH: /etc/vpn/pki-external/wg-peers.conf
+```
+
+`wg.key` is one `wg genkey` private key, read at start, and a new one means writing every client's config again. The peers file holds one block a client, each on its own address in `CULVERT_WG_NETWORK` other than the first, which is the server's:
+
+```ini
+# zaphod
+[Peer]
+PublicKey = <the client's public key>
+AllowedIPs = 10.8.3.2/32
+```
+
+Only comments, blank lines, `[Peer]`, `PublicKey` and `AllowedIPs` are allowed, and the comment above a block names the client in logs and metrics. Any other line, a bad key, a repeated key or address or an empty file refuses the whole file, so to revoke the last client leave a comment in it: a running pod keeps the last good list and logs an error, and a new pod with no earlier copy doesn't start.
+
+To add a client, run `wg genkey` for it, add its block to the Secret and write its config. `generate-client` and `revoke-client` refuse WireGuard here:
+
+```ini
+[Interface]
+PrivateKey = <the client's private key>
+Address = 10.8.3.2/32
+
+[Peer]
+PublicKey = <wg pubkey < wg.key>
+Endpoint = vpn.example.com:51820
+AllowedIPs = 10.8.3.0/24
+PersistentKeepalive = 25
+```
+
+Add your routed networks to `AllowedIPs`. Keep `PersistentKeepalive`, because only the client starts a handshake: each pod drops its own, over IPv4, so that a second pod can't take a client over.
+
+To revoke a client, remove its block. Kubernetes copies the change to each pod in about a minute, each pod reads it every `CULVERT_CRL_POLL_SECONDS` (60), and the client's session ends at once. Other clients stay connected.
+
+A lost pod costs each of its WireGuard clients that is sending traffic about 15 seconds, which is WireGuard's handshake timer. A client sending only keepalives finds out at its next rekey, so it can be unreachable for about 2 minutes. The other pods' clients notice nothing.
+
+To move a one-pod install over, take `wg.key` from `/etc/vpn/pki/wireguard/server_private.key` and the peer blocks from `/etc/vpn/server/wg0.conf`, and issued client configs keep working.
 
 Related pages:
 

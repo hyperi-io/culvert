@@ -29,7 +29,12 @@ from lib.config import Config
 from lib.download import start_client_download_server
 from lib.health import mark_serving, set_children, set_protocol, start_observability
 from lib.metrics import init_metrics
-from lib.network import setup_forward_guards, setup_network, setup_routing_control
+from lib.network import (
+    setup_forward_guards,
+    setup_handshake_guard,
+    setup_network,
+    setup_routing_control,
+)
 from lib.oauth2 import setup_oauth2, start_oauth2
 from lib.openvpn import (
     auto_generate_clients,
@@ -47,6 +52,7 @@ from lib.process import (
     start_log_rotation,
 )
 from lib.stunnel import configure_stunnel
+from lib.wg_shared import start_peer_refresh
 from lib.wireguard import setup_wireguard, start_wg_connection_monitor, start_wireguard
 from lib.wstunnel import start_wstunnel
 from scalo.logger import logger
@@ -82,8 +88,12 @@ def run_server(cfg: Config) -> None:
 
     # WireGuard setup
     if cfg.protocol in ("wireguard", "both"):
-        setup_wireguard(cfg)
+        live = setup_wireguard(cfg)
+        # Before the interface is up, so no handshake start gets out first.
+        setup_handshake_guard(cfg)
         start_wireguard(cfg)
+        if live is not None:
+            start_peer_refresh(cfg, proc_manager, live)
         start_wstunnel(cfg, proc_manager)
         start_wg_connection_monitor(cfg)
 

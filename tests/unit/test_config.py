@@ -195,6 +195,37 @@ class TestConfigEnvOverride:
         assert cfg.secrets_tc_key_path == ""
 
 
+class TestSharedWireGuardPaths:
+    """One setting without the other would share half an identity."""
+
+    @pytest.mark.parametrize(
+        ("protocol", "mode", "key", "peers", "shared", "valid"),
+        [
+            pytest.param("wireguard", "external", "", "", False, True, id="unset"),
+            pytest.param("wireguard", "external", "k", "p", True, True, id="both"),
+            pytest.param("wireguard", "external", "k", "", False, False, id="key"),
+            pytest.param("both", "external", "", "p", False, False, id="peers"),
+            pytest.param("wireguard", "local", "k", "p", False, False, id="local"),
+            pytest.param("openvpn", "external", "k", "", False, True, id="no-wg"),
+        ],
+    )
+    def test_the_pair(
+        self, clean_env, monkeypatch, protocol, mode, key, peers, shared, valid
+    ):
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_PROTOCOL", protocol)
+        monkeypatch.setenv("CULVERT_PKI_MODE", mode)
+        monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "file")
+        for name in ("CA_CERT", "SERVER_CERT", "SERVER_KEY"):
+            monkeypatch.setenv(f"CULVERT_SECRETS_{name}_PATH", name)
+        monkeypatch.setenv("CULVERT_SECRETS_WG_SERVER_KEY_PATH", key)
+        monkeypatch.setenv("CULVERT_SECRETS_WG_PEERS_PATH", peers)
+        cfg = Config.from_settings()
+        assert cfg.wg_shared_identity is shared
+        with nullcontext() if valid else pytest.raises(SystemExit):
+            cfg.validate()
+
+
 class TestDrainSeconds:
     """The SIGTERM drain fits the 30 s grace period with the children's stop."""
 

@@ -383,6 +383,9 @@ def auto_generate_clients(cfg) -> None:
         # would drop WireGuard key state into the PKI dir on
         # OpenVPN-only deployments.
         proto_arg = "all" if cfg.protocol == "both" else cfg.protocol
+        # WireGuard clients of a shared key live in the peers file alone.
+        if proto_arg == "all" and cfg.wg_shared_identity:
+            proto_arg = "openvpn"
         generate_args = ["--output", str(temp_path), "--protocol", proto_arg]
         if cert_exists:
             generate_args.append("--config-only")

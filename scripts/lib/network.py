@@ -25,9 +25,9 @@ class FirewallError(RuntimeError):
     """A required iptables rule could not be installed."""
 
 
-def _iptables(*args: str, check: bool = True) -> None:
-    """Run iptables with args as its argv."""
-    run(["iptables", *args], check=check)
+def _iptables(*args: str, check: bool = True, quiet: bool = False) -> None:
+    """Run iptables with args as its argv, quiet to swallow what it prints."""
+    run(["iptables", *args], check=check, capture=quiet)
 
 
 def _add_rule(rule: list[str], purpose: str) -> None:
@@ -381,6 +381,44 @@ def setup_forward_guards(cfg) -> None:
         )
     _add_rule(["-I", "FORWARD", "1", "-j", "CULVERT_GUARD"], "the link-local guard")
     logger.info(f"Link-local guard installed ({LINK_LOCAL} unreachable by clients)")
+
+
+# A WireGuard handshake initiation is 148 bytes, 176 with the IPv4 and UDP
+# headers, and no data packet is that size.
+_HANDSHAKE_START_LENGTH = 176
+
+
+def _handshake_start_rule(port: int) -> list[str]:
+    length = str(_HANDSHAKE_START_LENGTH)
+    match = ["-p", "udp", "--sport", str(port), "-m", "length", "--length", length]
+    return [*match, "-j", "DROP"]
+
+
+def _delete_handshake_rule(port: int) -> None:
+    rule = _handshake_start_rule(port)
+    _iptables("-D", "OUTPUT", *rule, check=False, quiet=True)
+
+
+def setup_handshake_guard(cfg) -> None:
+    """Drop the server's own WireGuard handshake starts while its key is shared.
+
+    A rule an earlier start left in the network namespace is removed either way.
+    """
+    if cfg.protocol not in ("wireguard", "both"):
+        return
+    _delete_handshake_rule(cfg.wg_port)
+    if not cfg.wg_shared_identity:
+        return
+    rule = _handshake_start_rule(cfg.wg_port)
+    # Servers on one key hold the same peers, and only the client may pick one.
+    _add_rule(["-I", "OUTPUT", "1", *rule], "one server per client on a shared key")
+    logger.info("Server-initiated WireGuard handshakes are dropped (shared key)")
+
+
+def remove_handshake_guard(cfg) -> None:
+    """Take the handshake rule out again on stop."""
+    if cfg.wg_shared_identity:
+        _delete_handshake_rule(cfg.wg_port)
 
 
 def _prefixlen(network: str, netmask: str) -> int:

@@ -258,6 +258,23 @@ class TestProcessManager:
         """Waiting on unknown process returns 1."""
         assert manager.wait_for_main("nonexistent") == 1
 
+    @pytest.mark.parametrize("shared", [True, False])
+    def test_shutdown_takes_the_handshake_rule_out(self, manager, monkeypatch, shared):
+        calls: list[tuple[str, ...]] = []
+        monkeypatch.setattr(
+            "lib.network._iptables", lambda *args, **_kwargs: calls.append(args)
+        )
+        monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: None)
+        manager.config = SimpleNamespace(
+            protocol="wireguard",
+            wg_conf="wg0.conf",
+            wg_port=51820,
+            wg_shared_identity=shared,
+        )
+        with pytest.raises(SystemExit):
+            manager.shutdown()
+        assert [call[:2] for call in calls] == ([("-D", "OUTPUT")] if shared else [])
+
     def test_shutdown_requested_flag(self, manager):
         """shutdown_requested starts as False."""
         assert manager.shutdown_requested is False

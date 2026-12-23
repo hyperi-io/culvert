@@ -90,6 +90,7 @@ class Config:
         # issuing a client rewrites the server's own config: writing it anywhere
         # but wg_conf leaves the running server unaware of the peer, and dropping
         # the hooks would silently discard the operator's own firewall rules.
+        self.wg_shared_identity = vpn.wg_shared_identity
         self.wg_network = vpn.wg_network
         self.wg_port = vpn.wg_port
         self.wg_mtu = vpn.wg_mtu
@@ -829,6 +830,14 @@ Examples:
 
     if args.proxy and not validate_proxy(args.proxy):
         logger.error("Invalid proxy format. Use HOST:PORT (e.g., proxy.corp.com:8080)")
+        sys.exit(1)
+
+    if generate_wg and cfg.wg_shared_identity:
+        logger.error(
+            "The WireGuard key is shared (CULVERT_SECRETS_WG_PEERS_PATH), so this"
+            " server issues no WireGuard clients: add a [Peer] block for the client"
+            " to the peers file. Use --protocol openvpn for OpenVPN files."
+        )
         sys.exit(1)
 
     if args.pubkey and not generate_wg:

@@ -20,12 +20,17 @@ import re
 import subprocess
 import sys
 from collections import deque
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scalo.logger import logger
 
 from lib.process import write_file_atomic, write_secret
+
+if TYPE_CHECKING:
+    from lib.wg_shared import LiveIdentity
 
 
 @contextmanager
@@ -347,7 +352,39 @@ def generate_server_config(
     post_up: str = "",
     post_down: str = "",
 ) -> str:
-    """Generate a WireGuard server configuration (wg0.conf)."""
+    """Generate wg0.conf from the peers this server has issued."""
+    allocations: dict[str, str] = {}
+    if alloc_file.exists():
+        allocations = json.loads(alloc_file.read_text())
+
+    peers: list[tuple[str | None, str, str]] = []
+    for client_name, client_ip in sorted(allocations.items()):
+        pub_key_file = peers_dir / f"{client_name}.pub"
+        if not pub_key_file.exists():
+            logger.warning(
+                "Skipping peer, no public key file",
+                client=client_name,
+                path=str(pub_key_file),
+            )
+            continue
+
+        peers.append((client_name, pub_key_file.read_text().strip(), client_ip))
+
+    return render_server_config(
+        private_key, network, listen_port, mtu, peers, post_up, post_down
+    )
+
+
+def render_server_config(
+    private_key: str,
+    network: str,
+    listen_port: int,
+    mtu: int,
+    peers: Iterable[tuple[str | None, str, str]],
+    post_up: str = "",
+    post_down: str = "",
+) -> str:
+    """Render wg0.conf for (name, public key, address) peers."""
     net = ipaddress.ip_network(network, strict=False)
     server_ip = str(net.network_address + 1)
     prefix_len = net.prefixlen
@@ -365,26 +402,13 @@ def generate_server_config(
     if post_down:
         lines.append(f"PostDown = {post_down}")
 
-    allocations: dict[str, str] = {}
-    if alloc_file.exists():
-        allocations = json.loads(alloc_file.read_text())
-
-    for client_name, client_ip in sorted(allocations.items()):
-        pub_key_file = peers_dir / f"{client_name}.pub"
-        if not pub_key_file.exists():
-            logger.warning(
-                "Skipping peer, no public key file",
-                client=client_name,
-                path=str(pub_key_file),
-            )
-            continue
-
-        public_key = pub_key_file.read_text().strip()
+    for name, public_key, address in peers:
         lines.append("")
-        lines.append(f"# {client_name}")
+        if name:
+            lines.append(f"# {name}")
         lines.append("[Peer]")
         lines.append(f"PublicKey = {public_key}")
-        lines.append(f"AllowedIPs = {client_ip}/32")
+        lines.append(f"AllowedIPs = {address}/32")
 
     lines.append("")
     return "\n".join(lines)
@@ -557,8 +581,11 @@ def generate_https_tunnel_client_config(
 # ---------------------------------------------------------------------------
 
 
-def setup_wireguard(cfg) -> None:
-    """Set up WireGuard interface and configuration."""
+def setup_wireguard(cfg) -> LiveIdentity | None:
+    """Set up WireGuard interface and configuration.
+
+    Returns what wg0 was given from a shared identity, else None.
+    """
     logger.info("Setting up WireGuard")
 
     if not check_kernel_module():
@@ -567,6 +594,11 @@ def setup_wireguard(cfg) -> None:
             " Run 'modprobe wireguard' on the host."
         )
         sys.exit(1)
+
+    if cfg.wg_shared_identity:
+        from lib.wg_shared import setup_shared_wireguard
+
+        return setup_shared_wireguard(cfg)
 
     peers_dir = cfg.pki_dir / "wireguard" / "peers"
     alloc_file = cfg.pki_dir / "wireguard" / "allocations.json"
@@ -632,20 +664,16 @@ def sync_running_interface(conf_path: Path) -> bool:
             f"could not read {conf_path}: {stripped.stderr.strip()}"
         )
 
-    # syncconf takes a path, and the stripped form still carries the server
-    # private key, so it goes to a 0600 file beside the config and is removed.
-    tmp_path = conf_path.with_suffix(".syncconf")
-    write_secret(tmp_path, stripped.stdout)
-    try:
-        result = subprocess.run(
-            ["wg", "syncconf", "wg0", str(tmp_path)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    # The stripped form carries the server private key, and some hosts' AppArmor
+    # stops wg opening a key file by path, so it goes in on stdin.
+    result = subprocess.run(
+        ["wg", "syncconf", "wg0", "/dev/stdin"],
+        input=stripped.stdout,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
 
     if result.returncode != 0:
         raise WireGuardSyncError(
@@ -759,8 +787,15 @@ def start_wg_connection_monitor(cfg, interval: int = 15) -> None:
         record_endpoint_flap,
     )
 
+    def _peer_names() -> dict[str, str]:
+        if cfg.wg_shared_identity:
+            from lib.wg_shared import cached_peer_names
+
+            return cached_peer_names(cfg)
+        return _build_pubkey_to_name(cfg.pki_dir)
+
     def _poll_loop():
-        pubkey_names = _build_pubkey_to_name(cfg.pki_dir)
+        pubkey_names = _peer_names()
         connected_peers: set[str] = set()
         flaps = EndpointFlapDetector()
 
@@ -808,7 +843,7 @@ def start_wg_connection_monitor(cfg, interval: int = 15) -> None:
                     endpoints = parse_wg_endpoints(ep_result.stdout)
 
                 # Refresh name mapping periodically (new peers may be added)
-                pubkey_names = _build_pubkey_to_name(cfg.pki_dir)
+                pubkey_names = _peer_names()
 
                 current_connected: set[str] = set()
 

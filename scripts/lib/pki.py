@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import time as _time
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -212,12 +214,30 @@ def create_manager(cfg):
     return SecretsManager.from_config(config)
 
 
+@contextmanager
+def secrets_manager(cfg) -> Generator:
+    """Yield a SecretsManager for the configured backend, closed on the way out."""
+    manager = create_manager(cfg)
+    try:
+        yield manager
+    finally:
+        try:
+            # close() is async - run the coroutine or aiohttp sessions leak
+            import asyncio
+
+            asyncio.run(manager.close())
+        except Exception as e:
+            logger.debug(f"Secrets provider close failed: {e}")
+
+
 # ---------------------------------------------------------------------------
 # External PKI fetch
 # ---------------------------------------------------------------------------
 
 
-def _fetch_one(manager, provider_name: str, secret_ref: str, name: str) -> bytes | None:
+def fetch_secret(
+    manager, provider_name: str, secret_ref: str, name: str
+) -> bytes | None:
     """Fetch one secret's bytes, or None when the provider cannot supply it."""
     try:
         return manager.get_sync(secret_ref, provider=provider_name).data
@@ -226,7 +246,7 @@ def _fetch_one(manager, provider_name: str, secret_ref: str, name: str) -> bytes
         return None
 
 
-def _health_check_with_retry(manager, provider_name: str, retries: int = 3) -> bool:
+def check_provider(manager, provider_name: str, retries: int = 3) -> bool:
     """Health check the configured provider with jittered backoff."""
     for attempt in range(retries):
         try:
@@ -252,9 +272,8 @@ def fetch_external_pki(cfg) -> bool:
     logger.info(f"Fetching PKI from external provider: {cfg.secrets_provider}")
 
     provider_name = cfg.secrets_provider
-    manager = create_manager(cfg)
-    try:
-        if not _health_check_with_retry(manager, provider_name):
+    with secrets_manager(cfg) as manager:
+        if not check_provider(manager, provider_name):
             logger.warning(f"Provider '{provider_name}' is unreachable")
             return False
 
@@ -289,7 +308,7 @@ def fetch_external_pki(cfg) -> bool:
             logger.info("  tls-crypt-v2 key: not configured (minted locally)")
 
         fetched = {
-            name: _fetch_one(manager, provider_name, ref, name)
+            name: fetch_secret(manager, provider_name, ref, name)
             for name, (ref, _, _) in wanted.items()
         }
         # Required once configured, the shared tls-crypt-v2 key included. Asking
@@ -332,14 +351,6 @@ def fetch_external_pki(cfg) -> bool:
             write_file_atomic(dest, data, perms)
             logger.info(f"  {name}: written to {dest}")
         return True
-    finally:
-        try:
-            # close() is async - run the coroutine or aiohttp sessions leak
-            import asyncio
-
-            asyncio.run(manager.close())
-        except Exception as e:
-            logger.debug(f"Secrets provider close failed: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -615,15 +626,14 @@ def refetch_external_crl(cfg) -> bool:
     up. Without it the CRL is whatever was fetched at startup and a certificate
     revoked upstream keeps working until the container restarts.
     """
-    manager = create_manager(cfg)
-    try:
-        if not _health_check_with_retry(manager, cfg.secrets_provider, retries=2):
+    with secrets_manager(cfg) as manager:
+        if not check_provider(manager, cfg.secrets_provider, retries=2):
             logger.warning(
                 f"Provider '{cfg.secrets_provider}' unreachable, keeping the"
                 " CRL already on disk"
             )
             return False
-        crl = _fetch_one(manager, cfg.secrets_provider, cfg.secrets_crl_path, "CRL")
+        crl = fetch_secret(manager, cfg.secrets_provider, cfg.secrets_crl_path, "CRL")
         if crl is None:
             return False
         # A CRL the running CA did not sign makes OpenVPN refuse every client.
@@ -632,13 +642,6 @@ def refetch_external_crl(cfg) -> bool:
             return False
         write_file_atomic(cfg.pki_dir / "crl.pem", crl, 0o644)
         return True
-    finally:
-        try:
-            import asyncio
-
-            asyncio.run(manager.close())
-        except Exception as e:
-            logger.debug(f"Secrets provider close failed: {e}")
 
 
 def crl_refresher(cfg):

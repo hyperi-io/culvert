@@ -14,7 +14,7 @@ The code has no answer to these limits:
 - Issue and revoke clients from one instance at a time. Culvert takes no lock around Easy-RSA's index and serial files, and the only `flock` in the scripts guards WireGuard's peer list.
 - Under local PKI every instance regenerates the same `crl.pem` on its own refresh timer. Revoke on any instance and the others read the new file on their next handshake.
 - Each instance hands out tunnel addresses from its own pool of the same network, and the server templates have no `ifconfig-pool-persist`. Two clients on different instances can hold one tunnel address. Pin an address with a `ccd` entry, which every instance reads.
-- WireGuard is single-instance. A peer issued or revoked on one instance updates that instance's running `wg0` only.
+- WireGuard is single-instance on shared storage. A peer issued or revoked on one instance updates that instance's running `wg0` only. Several instances take the key and peers file from the secrets provider instead ([Kubernetes](use-case-kubernetes.md#wireguard)).
 - Logs stay on each instance's own volume unless you swap in the shared line.
 
 Up: [docs index](README.md).
