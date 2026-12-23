@@ -48,3 +48,27 @@ jobs:
       from-head: ${{ inputs.from-head || '' }}
       bump: ${{ inputs.bump || 'auto' }}
     secrets: inherit
+
+  # The two e2e files that prove WireGuard starts and serves: the rest of the tier stays local.
+  e2e:
+    name: WireGuard e2e
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+      # The tests skip without the module, so a runner that lacks it fails here.
+      - run: sudo modprobe wireguard
+      - name: Host AppArmor profiles for wg
+        run: find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f\n'
+      - run: >-
+          uv run --locked pytest -v -rs -o addopts= -m e2e
+          tests/e2e/test_wireguard_fleet.py
+          tests/e2e/test_openvpn_connect.py::TestStartsWithoutAnAppArmorProfile
