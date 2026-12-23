@@ -1,0 +1,90 @@
+# Two WireGuard servers on one key and one peers file, and two clients.
+# The peers-admin container writes /shared before the servers start.
+
+x-server: &server
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  image: culvert:dev
+  command: ["server"]
+  cap_add:
+    - NET_ADMIN
+  devices:
+    - /dev/net/tun
+  sysctls:
+    net.ipv4.ip_forward: "1"
+  volumes:
+    - shared:/shared:ro
+  environment:
+    CULVERT_PROTOCOL: wireguard
+    CULVERT_PKI_MODE: external
+    CULVERT_SECRETS_PROVIDER: file
+    # Required with external PKI, and never read by a WireGuard-only server.
+    CULVERT_SECRETS_CA_CERT_PATH: /shared/unused
+    CULVERT_SECRETS_SERVER_CERT_PATH: /shared/unused
+    CULVERT_SECRETS_SERVER_KEY_PATH: /shared/unused
+    CULVERT_SECRETS_WG_SERVER_KEY_PATH: /shared/server.key
+    CULVERT_SECRETS_WG_PEERS_PATH: /shared/peers.conf
+    CULVERT_CRL_POLL_SECONDS: "2"
+    CULVERT_DRAIN_SECONDS: "0"
+  healthcheck:
+    test: ["CMD", "curl", "-sf", "http://localhost:9090/readyz"]
+    interval: 5s
+    timeout: 3s
+    start_period: 60s
+    retries: 12
+
+services:
+  peers-admin:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: culvert-test-e2e-wg-fleet-admin
+    volumes:
+      - shared:/shared
+    networks:
+      - fleet
+
+  server-a:
+    <<: *server
+    container_name: culvert-test-e2e-wg-fleet-server-a
+    networks:
+      fleet:
+        ipv4_address: 172.30.2.10
+
+  server-b:
+    <<: *server
+    container_name: culvert-test-e2e-wg-fleet-server-b
+    networks:
+      fleet:
+        ipv4_address: 172.30.2.11
+
+  client-a:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: culvert-test-e2e-wg-fleet-client-a
+    cap_add:
+      - NET_ADMIN
+    networks:
+      - fleet
+
+  client-b:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: culvert-test-e2e-wg-fleet-client-b
+    cap_add:
+      - NET_ADMIN
+    networks:
+      - fleet
+
+networks:
+  fleet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
+
+volumes:
+  shared:

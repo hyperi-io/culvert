@@ -397,6 +397,7 @@ class Config:
 
     # Seconds between looks at an external CRL file, so a revocation written to a
     # mounted Secret applies without waiting for crl_refresh_hours. 0 turns it off.
+    # A shared WireGuard peers file is read on the same interval, from any provider.
     crl_poll_seconds: int = 60
 
     # Seconds between SIGTERM dropping readiness and the children being stopped,
@@ -432,6 +433,10 @@ class Config:
     # more than one: a client's tls-crypt-v2 key is derived from it, so a client
     # issued by one server cannot reach a sibling that minted a different key.
     secrets_tc_key_path: str = ""
+    # The WireGuard server private key and peers file, set together and only with
+    # external PKI, so that several servers can serve one tunnel address.
+    secrets_wg_server_key_path: str = ""
+    secrets_wg_peers_path: str = ""
     secrets_openbao_address: str = ""
     secrets_openbao_auth_method: str = ""
     secrets_openbao_token: str = ""
@@ -711,6 +716,8 @@ class Config:
             secrets_server_key_path=s.get("secrets_server_key_path", ""),
             secrets_crl_path=s.get("secrets_crl_path", ""),
             secrets_tc_key_path=s.get("secrets_tc_key_path", ""),
+            secrets_wg_server_key_path=s.get("secrets_wg_server_key_path", ""),
+            secrets_wg_peers_path=s.get("secrets_wg_peers_path", ""),
             secrets_openbao_address=s.get("secrets_openbao_address", ""),
             secrets_openbao_auth_method=s.get("secrets_openbao_auth_method", ""),
             secrets_openbao_token=s.get("secrets_openbao_token", ""),
@@ -727,6 +734,13 @@ class Config:
         server_cn.
         """
         return self.external_endpoint or self.server_cn
+
+    @property
+    def wg_shared_identity(self) -> bool:
+        """Whether the WireGuard key and peers come from the secrets provider."""
+        return self.pki_mode == "external" and bool(
+            self.secrets_wg_server_key_path and self.secrets_wg_peers_path
+        )
 
     @property
     def wg_https_tunnel_path_prefixes(self) -> list[str]:
@@ -989,6 +1003,16 @@ class Config:
                     errors.append(
                         "CULVERT_SECRETS_AWS_REGION is required for aws provider"
                     )
+
+        wg_paths = (self.secrets_wg_server_key_path, self.secrets_wg_peers_path)
+        if self.protocol in ("wireguard", "both") and any(wg_paths):
+            both = (
+                "CULVERT_SECRETS_WG_SERVER_KEY_PATH and CULVERT_SECRETS_WG_PEERS_PATH"
+            )
+            if not all(wg_paths):
+                errors.append(f"{both} must be set together")
+            elif self.pki_mode != "external":
+                errors.append(f"{both} need CULVERT_PKI_MODE=external")
 
         if self.crl_poll_seconds < 0:
             errors.append(

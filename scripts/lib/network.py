@@ -383,6 +383,34 @@ def setup_forward_guards(cfg) -> None:
     logger.info(f"Link-local guard installed ({LINK_LOCAL} unreachable by clients)")
 
 
+# A WireGuard handshake initiation is 148 bytes, 176 with the IPv4 and UDP
+# headers, and no data packet is that size.
+_HANDSHAKE_START_LENGTH = 176
+
+
+def _handshake_start_rule(port: int) -> list[str]:
+    length = str(_HANDSHAKE_START_LENGTH)
+    match = ["-p", "udp", "--sport", str(port), "-m", "length", "--length", length]
+    return [*match, "-j", "DROP"]
+
+
+def setup_handshake_guard(cfg) -> None:
+    """Drop the server's own WireGuard handshake starts while its key is shared."""
+    if cfg.protocol not in ("wireguard", "both") or not cfg.wg_shared_identity:
+        return
+    rule = _handshake_start_rule(cfg.wg_port)
+    _iptables("-D", "OUTPUT", *rule, check=False)
+    # Servers on one key hold the same peers, and only the client may pick one.
+    _add_rule(["-I", "OUTPUT", "1", *rule], "one server per client on a shared key")
+    logger.info("Server-initiated WireGuard handshakes are dropped (shared key)")
+
+
+def remove_handshake_guard(cfg) -> None:
+    """Take the handshake rule out again on stop."""
+    if cfg.wg_shared_identity:
+        _iptables("-D", "OUTPUT", *_handshake_start_rule(cfg.wg_port), check=False)
+
+
 def _prefixlen(network: str, netmask: str) -> int:
     """CIDR prefix length for a network/netmask pair."""
     return ipaddress.IPv4Network(f"{network}/{netmask}", strict=False).prefixlen

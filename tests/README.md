@@ -52,6 +52,8 @@ Test container functionality in Docker environment.
 
 Test full VPN connectivity against a self-contained docker-compose stack
 (server + client + target containers brought up by `conftest.py`).
+`test_wireguard_fleet.py` brings up its own two WireGuard servers on one key and
+one peers file.
 
 - Framework: pytest + docker-compose
 - Purpose: Validate VPN connections (OpenVPN UDP/TCP/HTTPS,
@@ -142,3 +144,4 @@ python3 -m pytest tests/unit/ -v
 | `scripts/lib/download.py` | File listing, download, path traversal prevention |
 | `scripts/lib/metrics.py` | OpenVPN status v3 parsing, WG transfer/handshake parsing |
 | `scripts/lib/wireguard.py` | Key gen, IP allocation, config gen, subnet validation |
+| `scripts/lib/wg_shared.py` | Peers file parsing and refusals, cached fallback, applying a changed file |

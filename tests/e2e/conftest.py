@@ -28,6 +28,7 @@ CLIENT_NAME = "e2e-client"
 # compose projects, which is what lets the sweep below find strays.
 PROJECT = "culvert-test-e2e"
 ROUTING_PROJECT = "culvert-test-e2e-routing"
+FLEET_PROJECT = "culvert-test-e2e-wg-fleet"
 
 # Projects these stacks used to run under. Swept too, so a stray left by a run
 # from before the rename is cleared once rather than lingering forever.
@@ -36,6 +37,7 @@ LEGACY_PROJECTS = ("culvert-e2e", "culvert-routing-e2e")
 COMPOSE_FILES = {
     PROJECT: COMPOSE_DIR / "docker-compose.yml",
     ROUTING_PROJECT: COMPOSE_DIR / "docker-compose.routing.yml",
+    FLEET_PROJECT: COMPOSE_DIR / "docker-compose.wireguard-fleet.yml",
 }
 
 
@@ -131,7 +133,7 @@ def tidy_stack(project: str) -> None:
 
 
 def tidy_all() -> None:
-    """Full cleanup for both e2e stacks. The manual entry point calls this too."""
+    """Full cleanup for every e2e stack. The manual entry point calls this too."""
     for project in COMPOSE_FILES:
         tidy_stack(project)
     for project in LEGACY_PROJECTS:

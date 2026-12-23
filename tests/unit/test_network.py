@@ -33,7 +33,10 @@ class FakeCfg:
         block_link_local=True,
         push_routes="",
         full_tunnel=False,
+        wg_shared_identity=False,
     ):
+        self.wg_port = 51820
+        self.wg_shared_identity = wg_shared_identity
         self.protocol = protocol
         self.routing_control_enabled = routing_control_enabled
         self.client_isolation = client_isolation
@@ -460,6 +463,25 @@ class TestLinkLocalGuard:
         calls = self._capture(monkeypatch)
         network.setup_forward_guards(FakeCfg())
         assert "iptables -I FORWARD 1 -j CULVERT_GUARD" in calls
+
+    @pytest.mark.parametrize(
+        ("protocol", "shared", "want"),
+        [
+            pytest.param("wireguard", True, True, id="wireguard"),
+            pytest.param("both", True, True, id="both"),
+            pytest.param("openvpn", True, False, id="no-wireguard"),
+            pytest.param("wireguard", False, False, id="own-key"),
+        ],
+    )
+    def test_a_shared_key_drops_server_handshake_starts_once(
+        self, monkeypatch, protocol, shared, want
+    ):
+        calls = self._capture(monkeypatch)
+        cfg = FakeCfg(protocol=protocol, wg_shared_identity=shared)
+        network.setup_handshake_guard(cfg)
+        rule = "-p udp --sport 51820 -m length --length 176 -j DROP"
+        added = [f"iptables -D OUTPUT {rule}", f"iptables -I OUTPUT 1 {rule}"]
+        assert calls == (added if want else [])
 
     def test_existing_jump_is_removed_before_the_chain_is_rebuilt(self, monkeypatch):
         """Restarts must not stack duplicate jumps."""

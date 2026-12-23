@@ -425,6 +425,14 @@ Examples:
         )
         sys.exit(1)
 
+    if vpn_cfg.wg_shared_identity and args.protocol in ("wireguard", "all"):
+        logger.error(
+            "The WireGuard key is shared (CULVERT_SECRETS_WG_PEERS_PATH), so nothing"
+            " was revoked: remove the client's [Peer] block from the peers file."
+            " Use --protocol openvpn for its OpenVPN certificate."
+        )
+        sys.exit(1)
+
     cert_path = PKI_DIR / "issued" / f"{args.client_name}.crt"
     if (
         vpn_cfg.pki_mode == "external"
@@ -437,8 +445,8 @@ Examples:
             "CULVERT_PKI_MODE=external: the CA key is not on this server, so"
             f" revoke-client cannot revoke {args.client_name}'s certificate. Revoke it"
             " at your CA: the CRL refresh from CULVERT_SECRETS_CRL_PATH picks it up"
-            " and ends the session. Use --protocol wireguard to remove only the"
-            " WireGuard peer."
+            " and ends the session. A WireGuard peer is separate: --protocol"
+            " wireguard removes one this server issued."
         )
         sys.exit(1)
 

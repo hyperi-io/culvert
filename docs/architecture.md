@@ -214,7 +214,7 @@ flowchart LR
 
 - `docker run` with a TUN device is the five-minute start in the [README](../README.md).
 - A `CULVERT_PROFILE` preset sets a site up in one go: `home`, `corporate`, `travel`, `edge-fleet` or `mobile`. Explicit env always beats a profile.
-- The Helm chart runs one replica by default. WireGuard mints its server key in the pod and the PKI volume is ReadWriteOnce. OpenVPN on external PKI can run several ([Kubernetes](use-case-kubernetes.md#8-several-pods)).
+- The Helm chart runs one replica by default, with a ReadWriteOnce PKI volume. On external PKI OpenVPN can run several, and so can WireGuard with its server key and peers file from the secrets provider ([Kubernetes](use-case-kubernetes.md#8-several-pods)).
 - Several OpenVPN instances can share one PKI volume under the compose overlay, with limits ([shared storage](shared-storage.md)).
 
 ## Design considerations

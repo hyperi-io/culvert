@@ -6,6 +6,7 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
+import base64
 import json
 import stat
 import sys
@@ -16,9 +17,21 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
 
+from lib.config import Config
+from lib.wg_shared import (
+    Peer,
+    PeersFileError,
+    cached_peer_names,
+    load_shared_identity,
+    parse_peers,
+    parse_server_key,
+    refresh_peers,
+)
 from lib.wireguard import (
+    WireGuardSyncError,
     allocate_peer_ip,
     deallocate_peer_ip,
+    generate_server_config,
     generate_server_keys,
     load_or_generate_client_keys,
     sync_running_interface,
@@ -404,3 +417,208 @@ class TestSyncRunningInterface:
         monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
         assert sync_running_interface(conf) is False
         assert not conf.with_suffix(".syncconf").exists()
+
+
+NET = "10.8.3.0/24"
+
+
+def _key(fill: str) -> str:
+    return base64.b64encode(fill.encode() * 32).decode()
+
+
+KEY_A = _key("a")
+KEY_B = _key("b")
+SERVER_KEY = _key("s")
+
+
+def _peer(key: str = KEY_A, address: str = "10.8.3.2/32", name: str = "alice"):
+    return f"# {name}\n[Peer]\nPublicKey = {key}\nAllowedIPs = {address}\n"
+
+
+class TestParsePeers:
+    """The file comes from outside the server, so it may name peers and no more."""
+
+    def test_reads_the_blocks_culvert_writes(self, pki_dir: Path) -> None:
+        """An operator moving to the peers file copies them out of wg0.conf."""
+        wg_dir = pki_dir / "wireguard"
+        (wg_dir / "peers").mkdir(parents=True)
+        (wg_dir / "peers" / "alice.2.pub").write_text(KEY_A, encoding="utf-8")
+        alloc = wg_dir / "allocations.json"
+        alloc.write_text('{"alice.2": "10.8.3.2"}', encoding="utf-8")
+        conf = generate_server_config(
+            SERVER_KEY, NET, 51820, 1420, wg_dir / "peers", alloc
+        )
+        blocks = conf[conf.index("# alice.2") :]
+        assert parse_peers(blocks.encode(), NET) == [Peer("alice.2", KEY_A, "10.8.3.2")]
+
+    @pytest.mark.parametrize(
+        ("text", "names"),
+        [
+            pytest.param("", [], id="empty"),
+            pytest.param("# nobody yet\n\n", [], id="comments-only"),
+            pytest.param(_peer().replace("\n", "\r\n"), ["alice"], id="crlf"),
+            pytest.param("\ufeff" + _peer(), ["alice"], id="bom"),
+            pytest.param(
+                f"# header\n\n[Peer]\nPublicKey={KEY_A}\nAllowedIPs=10.8.3.2/32",
+                [None],
+                id="no-name",
+            ),
+            pytest.param(_peer(name='a"} x{'), [None], id="unusable-name"),
+            pytest.param(
+                _peer() + "\n" + _peer(KEY_B, "10.8.3.3/32", "bob"),
+                ["alice", "bob"],
+                id="two",
+            ),
+        ],
+    )
+    def test_accepted(self, text: str, names: list) -> None:
+        assert [peer.name for peer in parse_peers(text.encode(), NET)] == names
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param(_peer() + "PostUp = touch /tmp/x\n", id="postup"),
+            pytest.param(_peer() + "Endpoint = 192.0.2.1:51820\n", id="endpoint"),
+            pytest.param(_peer() + f"PresharedKey = {KEY_B}\n", id="preshared"),
+            pytest.param(_peer() + "PersistentKeepalive = 5\n", id="keepalive"),
+            pytest.param("[Interface]\nListenPort = 1\n" + _peer(), id="interface"),
+            pytest.param(_peer() + "# x\u2028PostUp = x\n", id="unicode-newline"),
+            pytest.param(f"PublicKey = {KEY_A}\n" + _peer(KEY_B), id="before-peer"),
+            pytest.param(_peer() + f"PublicKey = {KEY_B}\n", id="second-key"),
+            pytest.param(_peer() + "AllowedIPs = 10.8.3.9/32\n", id="second-ips"),
+            pytest.param("[Peer]\nAllowedIPs = 10.8.3.2/32\n", id="no-key"),
+            pytest.param(f"[Peer]\nPublicKey = {KEY_A}\n", id="no-ips"),
+            pytest.param(_peer(key="not-a-key"), id="bad-key"),
+            pytest.param(_peer(key=KEY_A + " # alice"), id="trailing-comment"),
+            pytest.param(_peer(address="10.8.3.2"), id="no-prefix"),
+            pytest.param(_peer(address="10.8.3.0/24"), id="wide"),
+            pytest.param(_peer(address="10.8.3.2/32, 10.8.3.4/32"), id="two-ips"),
+            pytest.param(_peer(address="fd00::2/128"), id="ipv6"),
+            pytest.param(_peer(address="10.9.0.2/32"), id="outside"),
+            pytest.param(_peer(address="10.8.3.0/32"), id="network"),
+            pytest.param(_peer(address="10.8.3.255/32"), id="broadcast"),
+            pytest.param(_peer(address="10.8.3.1/32"), id="server"),
+            pytest.param(_peer() + _peer(address="10.8.3.3/32"), id="dup-key"),
+            pytest.param(_peer() + _peer(KEY_B), id="dup-address"),
+            # The last character's spare bits differ, and the 32 bytes do not.
+            pytest.param(
+                _peer() + _peer(KEY_A[:-2] + "F=", "10.8.3.3/32"), id="dup-bytes"
+            ),
+        ],
+    )
+    def test_refused_whole(self, text: str) -> None:
+        with pytest.raises(PeersFileError):
+            parse_peers((_peer(KEY_B, "10.8.3.200/32") + text).encode(), NET)
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            pytest.param(f"PrivateKey = {SERVER_KEY}\n".encode(), id="setting"),
+            pytest.param(f"{SERVER_KEY}\n".encode(), id="bare"),
+            pytest.param(_peer(address=SERVER_KEY).encode(), id="as-address"),
+            pytest.param(b"\xff\xfe", id="not-utf8"),
+        ],
+    )
+    def test_a_refusal_never_quotes_the_file(self, data: bytes) -> None:
+        with pytest.raises(PeersFileError) as exc_info:
+            parse_peers(data, NET)
+        assert SERVER_KEY not in str(exc_info.value)
+
+    @pytest.mark.parametrize("data", [b"", b"short=", f"{KEY_A}\n{KEY_B}".encode()])
+    def test_a_bad_server_key_is_refused(self, data: bytes) -> None:
+        with pytest.raises(ValueError, match="not a base64 WireGuard private key"):
+            parse_server_key(data)
+
+
+class TestSharedIdentity:
+    """Key and peers from the file provider, with the last good copy kept."""
+
+    @pytest.fixture
+    def shared(self, tmp_path, pki_dir, clean_env, monkeypatch, wg_tools):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "key").write_text(SERVER_KEY + "\n", encoding="utf-8")
+        (source / "peers").write_text(_peer(), encoding="utf-8")
+        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
+        monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "file")
+        monkeypatch.setenv("CULVERT_SECRETS_WG_SERVER_KEY_PATH", str(source / "key"))
+        monkeypatch.setenv("CULVERT_SECRETS_WG_PEERS_PATH", str(source / "peers"))
+        monkeypatch.setenv("FAKE_WG_SYNCED", str(tmp_path / "synced"))
+        cfg = Config.from_settings()
+        cfg.pki_dir = pki_dir
+        cfg.wg_conf = tmp_path / "wg0.conf"
+        return cfg, source, tmp_path / "synced"
+
+    def test_loads_and_keeps_a_private_copy(self, shared) -> None:
+        cfg, _, _ = shared
+        key, peers = load_shared_identity(cfg)
+        assert (key, peers) == (SERVER_KEY, [Peer("alice", KEY_A, "10.8.3.2")])
+        cache = cfg.pki_dir / "wireguard" / "shared"
+        for name in ("server.key", "peers.conf"):
+            assert stat.S_IMODE((cache / name).stat().st_mode) == 0o600
+        assert not (cfg.pki_dir / "wireguard" / "server_private.key").exists()
+
+    @pytest.mark.parametrize("broken", [None, "PostUp = x\n"], ids=["gone", "bad"])
+    def test_a_start_falls_back_to_the_last_good_copy(self, shared, broken) -> None:
+        cfg, source, _ = shared
+        load_shared_identity(cfg)
+        if broken is None:
+            (source / "key").unlink()
+            (source / "peers").unlink()
+        else:
+            (source / "key").write_text(broken, encoding="utf-8")
+            (source / "peers").write_text(broken, encoding="utf-8")
+        key, peers = load_shared_identity(cfg)
+        assert (key, [p.public_key for p in peers]) == (SERVER_KEY, [KEY_A])
+
+    @pytest.mark.parametrize("missing", ["key", "peers"])
+    def test_a_start_with_nothing_usable_exits(self, shared, missing) -> None:
+        cfg, source, _ = shared
+        (source / missing).unlink()
+        with pytest.raises(SystemExit):
+            load_shared_identity(cfg)
+        assert not (cfg.pki_dir / "wireguard" / "server_private.key").exists()
+
+    def test_a_removed_peer_leaves_the_interface(self, shared) -> None:
+        cfg, source, synced = shared
+        load_shared_identity(cfg)
+        (source / "peers").write_text(_peer(KEY_B, "10.8.3.3/32", "bob"))
+        assert refresh_peers(cfg) is None
+        applied = synced.read_text(encoding="utf-8")
+        assert KEY_B in applied
+        assert KEY_A not in applied
+        assert KEY_A not in cfg.wg_conf.read_text(encoding="utf-8")
+        assert cached_peer_names(cfg) == {KEY_B: "bob"}
+        assert not list(cfg.wg_conf.parent.glob("*.syncconf"))
+
+    def test_an_unchanged_file_is_not_applied_again(self, shared) -> None:
+        cfg, _, synced = shared
+        load_shared_identity(cfg)
+        assert refresh_peers(cfg) is None
+        assert not synced.exists()
+
+    @pytest.mark.parametrize("change", [None, _peer() + "PostUp = x\n"])
+    def test_a_bad_or_missing_file_keeps_the_last_list(self, shared, change) -> None:
+        cfg, source, synced = shared
+        load_shared_identity(cfg)
+        if change is None:
+            (source / "peers").unlink()
+        else:
+            (source / "peers").write_text(change, encoding="utf-8")
+        rejected = refresh_peers(cfg)
+        assert rejected == (change.encode() if change else None)
+        assert refresh_peers(cfg, rejected) == rejected
+        assert not synced.exists()
+        assert cached_peer_names(cfg) == {KEY_A: "alice"}
+
+    def test_a_refused_sync_is_tried_again(self, shared, monkeypatch) -> None:
+        cfg, source, synced = shared
+        load_shared_identity(cfg)
+        (source / "peers").write_text("", encoding="utf-8")
+        monkeypatch.setenv("FAKE_WG_SYNC_FAIL", "1")
+        with pytest.raises(WireGuardSyncError):
+            refresh_peers(cfg)
+        monkeypatch.delenv("FAKE_WG_SYNC_FAIL")
+        refresh_peers(cfg)
+        assert "[Peer]" not in synced.read_text(encoding="utf-8")
+        assert cached_peer_names(cfg) == {}

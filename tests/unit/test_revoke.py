@@ -282,6 +282,21 @@ class TestMainRefusals:
             cli("--protocol", "wireguard", "alice")
         assert exc_info.value.code == 1
 
+    @pytest.mark.parametrize("protocol", ["wireguard", "all"])
+    def test_a_shared_wireguard_key_revokes_nothing_here(
+        self, cli, revoke, monkeypatch, protocol
+    ):
+        """The peers file is the only peer list, so a local removal means nothing."""
+        peer = _add_peer(revoke)
+        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
+        monkeypatch.setenv("CULVERT_SECRETS_WG_SERVER_KEY_PATH", "wg/key")
+        monkeypatch.setenv("CULVERT_SECRETS_WG_PEERS_PATH", "wg/peers")
+        with pytest.raises(SystemExit) as exc_info:
+            cli("--protocol", protocol, "alice")
+        assert exc_info.value.code == 1
+        assert peer.exists()
+        assert not cli.server_conf.exists()
+
     def test_refused_live_removal_exits_non_zero(self, cli, revoke, monkeypatch):
         """The operator must learn the client still has access."""
         _add_peer(revoke)

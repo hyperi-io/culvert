@@ -542,6 +542,27 @@ class TestAutoGenerateClients:
 
         return _Refresh(cfg, clients, generated)
 
+    @pytest.mark.parametrize(("shared", "want"), [(False, "all"), (True, "openvpn")])
+    def test_a_shared_wireguard_key_generates_openvpn_files_only(
+        self, refresh, monkeypatch, shared, want
+    ):
+        """generate-client refuses WireGuard there, which would lose both."""
+        asked: list[str] = []
+        monkeypatch.setattr(
+            openvpn_mod,
+            "run",
+            lambda cmd, **_kwargs: (
+                asked.append(cmd[cmd.index("--protocol") + 1])
+                or subprocess.CompletedProcess(cmd, 0, "", "")
+            ),
+        )
+        if shared:
+            refresh.cfg.pki_mode = "external"
+            refresh.cfg.secrets_wg_server_key_path = "wg/key"
+            refresh.cfg.secrets_wg_peers_path = "wg/peers"
+        refresh()
+        assert asked == [want]
+
     def test_a_changed_client_gets_every_regenerated_file(self, refresh):
         """The zip and the stunnel and WireGuard configs follow the .ovpn."""
         (refresh.clients / "a-udp-split.ovpn").write_text("old\n", encoding="utf-8")

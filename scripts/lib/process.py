@@ -421,6 +421,9 @@ class ProcessManager:
                 ["wg-quick", "down", str(self.config.wg_conf)],
                 check=False,
             )
+            from lib.network import remove_handshake_guard
+
+            remove_handshake_guard(self.config)
 
         # Send SIGTERM to all processes
         for name, proc in self.processes.items():

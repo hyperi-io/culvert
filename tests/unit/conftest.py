@@ -8,6 +8,7 @@
 
 """Unit-tier fixtures shared across test modules."""
 
+import os
 import signal
 import sys
 from pathlib import Path
@@ -50,6 +51,47 @@ def _no_logger_sinks(monkeypatch):
     handler error when a later test logs to the closed stream.
     """
     monkeypatch.setattr("scalo.logger.setup", lambda **_kwargs: None)
+
+
+# Stand-ins for wg and wg-quick against a server whose interface is up. Keys are
+# real-shaped base64, and FAKE_WG_SYNC_FAIL makes the live sync refuse.
+FAKE_WG = """
+import base64
+import hashlib
+import os
+import sys
+
+command = sys.argv[1]
+if command == "genkey":
+    print(base64.b64encode(os.urandom(32)).decode())
+elif command == "pubkey":
+    print(base64.b64encode(hashlib.sha256(sys.stdin.read().encode()).digest()).decode())
+elif command == "syncconf":
+    if os.environ.get("FAKE_WG_SYNC_FAIL"):
+        sys.exit("Unable to modify interface: Operation not permitted")
+    if "FAKE_WG_SYNCED" in os.environ:
+        with open(os.environ["FAKE_WG_SYNCED"], "w", encoding="utf-8") as synced:
+            synced.write(open(sys.argv[3], encoding="utf-8").read())
+"""
+FAKE_WG_QUICK = """
+import sys
+from pathlib import Path
+
+print(Path(sys.argv[2]).read_text(), end="")
+"""
+
+
+@pytest.fixture
+def wg_tools(tmp_path, monkeypatch):
+    """Put wg and wg-quick stand-ins first on PATH, for a server that is running."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("wg", FAKE_WG), ("wg-quick", FAKE_WG_QUICK)):
+        script = bin_dir / name
+        script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.delenv("FAKE_WG_SYNC_FAIL", raising=False)
 
 
 @pytest.fixture
