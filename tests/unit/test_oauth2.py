@@ -119,8 +119,14 @@ class TestOAuth2ConfigSchema:
                 "tls",
             ],
             "oauth2": ["client", "issuer", "scopes", "validate"],
-            "openvpn": ["addr", "password"],
+            "openvpn": ["addr", "pass-through", "password"],
             "log": ["level"],
+        }
+        assert config["openvpn"]["pass-through"] == {
+            "enabled": True,
+            "address": "unix:///run/vpn/passthrough-udp.sock",
+            "password": "m" * 32,
+            "socket-mode": "0600",
         }
         assert sorted(config["oauth2"]["client"]) == ["id", "secret"]
         assert config["oauth2"]["validate"] == {"groups": ["vpn-users", "admins"]}

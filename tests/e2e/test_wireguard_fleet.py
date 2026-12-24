@@ -152,6 +152,14 @@ class TestWireGuardFleet:
         for client in CLIENTS:
             _until(lambda c=client: _ping(c), f"{client} connects to server a")
 
+    def test_a_sighup_to_the_container_leaves_the_server_running(self, fleet):
+        """A WireGuard-only entrypoint has no listener process to wait on."""
+        docker_exec(SERVERS["a"], "kill -HUP 1")
+        time.sleep(2)
+
+        for client in CLIENTS:
+            assert _ping(client), _logs("a")
+
     def test_no_server_issues_or_revokes_a_wireguard_client(self, fleet):
         commands = ("generate-client --protocol wireguard --name x", "revoke-client x")
         for command in commands:

@@ -1,0 +1,354 @@
+#  Project:      culvert
+#  File:         test_revocation.py
+#  Purpose:      E2E: a revocation from an external CA ends that client alone
+#  Language:     Python
+#
+#  License:      Apache-2.0
+#  Copyright:    (c) 2026 HYPERI PTY LIMITED
+
+"""Revoke one OpenVPN client while the other clients stay connected.
+
+Each class runs its tests in order against its own server.
+"""
+
+import os
+import re
+import subprocess
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from conftest import REVOCATION_PROJECT, tidy_stack
+from helpers import docker_exec, has_wireguard_module
+from tidy import register_teardown
+
+COMPOSE_FILE = Path(__file__).parent / "docker-compose.revocation.yml"
+PKI = f"{REVOCATION_PROJECT}-pki"
+SERVER = f"{REVOCATION_PROJECT}-server"
+ALICE = f"{REVOCATION_PROJECT}-alice"
+BOB = f"{REVOCATION_PROJECT}-bob"
+WG = f"{REVOCATION_PROJECT}-wg"
+# The server's end of each tunnel.
+OPENVPN_PEER = "10.8.0.1"
+TCP_PEER = "10.8.1.1"
+WG_PEER = "10.8.3.1"
+UP = "Initialization Sequence Completed"
+# Each OpenVPN listener writes its own status file and log.
+UDP_STATUS, UDP_LOG = "/var/log/vpn/status.log", "/var/log/vpn/openvpn.log"
+TCP_STATUS, TCP_LOG = "/var/log/vpn/status-tcp.log", "/var/log/vpn/openvpn-tcp.log"
+TCP_ONLY = {
+    "CULVERT_E2E_PROTOCOL": "openvpn",
+    "CULVERT_E2E_UDP": "false",
+    "CULVERT_E2E_TCP": "true",
+}
+
+EASYRSA = (
+    "export EASYRSA_BATCH=1 EASYRSA_PKI=/root/ca EASYRSA_ALGO=ec"
+    " EASYRSA_CURVE=secp384r1 EASYRSA_DIGEST=sha384; /usr/share/easy-rsa/easyrsa"
+)
+# Written beside the live file and renamed over it, as a Secret mount updates.
+PUBLISH_CRL = (
+    f"{EASYRSA} gen-crl && cp /root/ca/crl.pem /shared/.crl && chmod 644 /shared/.crl"
+    " && mv /shared/.crl /shared/crl.pem"
+)
+
+
+def _compose(*args: str) -> list[str]:
+    command = ["docker", "compose", "-f", str(COMPOSE_FILE), "-p", REVOCATION_PROJECT]
+    return [*command, *args]
+
+
+def _until(condition: Callable[[], bool], what: str, seconds: int = 60) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, f"never happened: {what}\n{_server_log()}"
+        time.sleep(1)
+
+
+def _server_log() -> str:
+    done = subprocess.run(
+        ["docker", "logs", "--tail", "40", SERVER],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=30,
+    )
+    return done.stdout + done.stderr
+
+
+def _client_log(client: str) -> str:
+    return docker_exec(client, "cat /tmp/openvpn.log", check=False).stdout
+
+
+def _ping(client: str, peer: str) -> bool:
+    return docker_exec(client, f"ping -c 1 -W 2 {peer}", check=False).returncode == 0
+
+
+def _session_rows(status: str = UDP_STATUS) -> list[list[str]]:
+    """The server's row for each session, from a status file it wrote since."""
+    written = f"grep ^TIME {status}"
+    stale = docker_exec(SERVER, written).stdout
+    _until(
+        lambda: docker_exec(SERVER, written).stdout != stale,
+        "a fresh status file",
+        seconds=30,
+    )
+    rows = docker_exec(SERVER, f"grep ^CLIENT_LIST {status}", check=False)
+    return [row.split("\t") for row in rows.stdout.splitlines()]
+
+
+def _sessions(status: str = UDP_STATUS) -> dict[str, list[str]]:
+    """Common name to its session's row."""
+    return {row[1]: row for row in _session_rows(status)}
+
+
+def _connected_since(name: str, status: str = UDP_STATUS) -> str:
+    return _sessions(status)[name][8]
+
+
+def _only_new(since: str) -> bool:
+    """Whether bob has a session, and none of them began at since."""
+    began = [row[8] for row in _session_rows() if row[1] == "bob"]
+    return bool(began) and since not in began
+
+
+def _wg_up_since() -> str:
+    """PID 1's start time and wg0's index: a restart of either changes one.
+
+    A handshake time proves nothing, because WireGuard rekeys every two minutes.
+    """
+    read = "cut -d' ' -f22 /proc/1/stat && cat /sys/class/net/wg0/ifindex"
+    return docker_exec(SERVER, read).stdout
+
+
+class _Pinging:
+    """A ping every 200 ms from each surviving client while the block runs."""
+
+    COUNT = 150
+
+    def __init__(self, peers: dict[str, str]) -> None:
+        self.peers = peers
+
+    def __enter__(self):
+        for client, peer in self.peers.items():
+            docker_exec(
+                client,
+                f"ping -i 0.2 -c {self.COUNT} -W 2 {peer} > /tmp/ping.log 2>&1 &",
+            )
+        return self
+
+    def __exit__(self, exc_type, *_):
+        if exc_type is None:
+            for client in self.peers:
+                _until(
+                    lambda c=client: "packets transmitted" in self._read(c),
+                    f"{client} finishes pinging",
+                )
+
+    @staticmethod
+    def _read(client: str) -> str:
+        return docker_exec(client, "cat /tmp/ping.log").stdout
+
+    def lost(self) -> dict[str, int]:
+        answered = {}
+        for client in self.peers:
+            found = re.search(r"(\d+) received", self._read(client))
+            assert found, self._read(client)
+            answered[client] = self.COUNT - int(found.group(1))
+        return answered
+
+
+SURVIVORS = {BOB: OPENVPN_PEER, WG: WG_PEER}
+NOTHING_LOST = {BOB: 0, WG: 0}
+
+
+def _write_pki() -> None:
+    """The external CA: a server, four clients, and the shared keys."""
+    docker_exec(
+        PKI,
+        f"cd /root && {EASYRSA} init-pki && EASYRSA_REQ_CN=external-ca {EASYRSA}"
+        f" build-ca nopass && {EASYRSA} build-server-full server nopass"
+        f" && for n in alice bob carol; do {EASYRSA} build-client-full $n nopass"
+        " || exit 1; done",
+        timeout=120,
+    )
+    docker_exec(
+        PKI,
+        "cd /root && cp ca/ca.crt ca/issued/*.crt ca/private/alice.key"
+        " ca/private/bob.key ca/private/server.key /shared/"
+        " && openvpn --genkey tls-crypt-v2-server /shared/tc.key"
+        " && for n in alice bob; do openvpn --tls-crypt-v2 /shared/tc.key"
+        " --genkey tls-crypt-v2-client /shared/$n.tc || exit 1; done"
+        " && umask 077 && wg genkey > /shared/wg.key"
+        " && wg pubkey < /shared/wg.key > /shared/wg.pub",
+    )
+    docker_exec(PKI, PUBLISH_CRL)
+
+
+def _connect_openvpn(client: str, name: str, proto: str = "udp") -> None:
+    options = (
+        f"--client --dev tun0 --proto {proto} --remote server 1194 --nobind"
+        " --connect-retry 1 2 --ca /shared/ca.crt"
+        f" --cert /shared/{name}.crt --key /shared/{name}.key"
+        f" --tls-crypt-v2 /shared/{name}.tc --remote-cert-tls server"
+        " --tls-version-min 1.3 --auth SHA384 --data-ciphers AES-256-GCM"
+        ' --pull-filter ignore "dhcp-option" --verb 3'
+    )
+    docker_exec(client, f"openvpn {options} --log /tmp/openvpn.log --daemon")
+
+
+@contextmanager
+def _external_ca(*clients: str) -> Generator[None]:
+    """Start the CA and the clients, and take the whole stack down afterwards."""
+    tidy_stack(REVOCATION_PROJECT)
+    register_teardown(
+        f"compose {REVOCATION_PROJECT}", lambda: tidy_stack(REVOCATION_PROJECT)
+    )
+    try:
+        up = _compose("up", "--build", "-d", "pki", *clients)
+        subprocess.run(up, check=True, timeout=600)
+        _write_pki()
+        yield
+    finally:
+        tidy_stack(REVOCATION_PROJECT)
+
+
+def _start_server(env: dict[str, str]) -> None:
+    subprocess.run(
+        _compose("up", "--build", "--wait", "-d", "server"),
+        env={**os.environ, **env},
+        check=True,
+        timeout=420,
+    )
+
+
+@pytest.fixture(scope="class")
+def stack():
+    """Start the CA and the server, then connect all three clients."""
+    if not has_wireguard_module():
+        pytest.skip("WireGuard kernel module not available")
+    with _external_ca("client-alice", "client-bob", "client-wg"):
+        docker_exec(WG, "umask 077 && wg genkey > /tmp/key")
+        public = docker_exec(WG, "wg pubkey < /tmp/key").stdout.strip()
+        docker_exec(
+            PKI,
+            f"printf '# wg\\n[Peer]\\nPublicKey = {public}\\nAllowedIPs ="
+            " 10.8.3.2/32\\n' > /shared/peers.conf",
+        )
+        _start_server({})
+        _connect_openvpn(ALICE, "alice")
+        _connect_openvpn(BOB, "bob")
+        server_key = docker_exec(PKI, "cat /shared/wg.pub").stdout.strip()
+        docker_exec(
+            WG,
+            "ip link add wg0 type wireguard"
+            f" && wg set wg0 private-key /tmp/key peer {server_key}"
+            f" allowed-ips {WG_PEER}/32 persistent-keepalive 5 endpoint server:51820"
+            " && ip addr add 10.8.3.2/24 dev wg0 && ip link set wg0 up",
+        )
+        for client, peer in {ALICE: OPENVPN_PEER, **SURVIVORS}.items():
+            _until(lambda c=client, p=peer: _ping(c, p), f"{client} connects")
+        yield
+
+
+@pytest.fixture(scope="class")
+def tcp_only_stack():
+    """Start a server with the TCP listener alone, and connect alice and bob."""
+    with _external_ca("client-alice", "client-bob"):
+        _start_server(TCP_ONLY)
+        for client, name in ((ALICE, "alice"), (BOB, "bob")):
+            _connect_openvpn(client, name, proto="tcp")
+            _until(lambda c=client: _ping(c, TCP_PEER), f"{client} connects")
+        yield
+
+
+@pytest.mark.e2e
+@pytest.mark.usefixtures("stack")
+class TestRevocationFromAnExternalCa:
+    def test_a_sighup_to_the_container_leaves_every_session_up(self):
+        since, wireguard = _connected_since("bob"), _wg_up_since()
+
+        with _Pinging(SURVIVORS) as pings:
+            docker_exec(SERVER, "kill -HUP 1")
+
+        assert pings.lost() == NOTHING_LOST, _server_log()
+        assert _connected_since("bob") == since
+        assert _wg_up_since() == wireguard
+
+    def test_revoking_one_client_ends_it_alone(self):
+        since, wireguard = _connected_since("bob"), _wg_up_since()
+
+        with _Pinging(SURVIVORS) as pings:
+            docker_exec(PKI, f"cd /root && {EASYRSA} revoke alice && {PUBLISH_CRL}")
+            _until(
+                lambda: "certificate revoked: CN=alice" in _openvpn_log(),
+                "alice tries again and is refused",
+            )
+
+        assert pings.lost() == NOTHING_LOST, _server_log()
+        assert not _ping(ALICE, OPENVPN_PEER)
+        assert _client_log(ALICE).count(UP) == 1
+        sessions = _sessions()
+        assert "alice" not in sessions
+        assert sessions["bob"][8] == since
+        assert _client_log(BOB).count(UP) == 1
+        assert _wg_up_since() == wireguard
+
+    def test_a_session_with_no_record_is_ended_and_comes_back(self):
+        """What a server on its own templates, without the hook, does to everyone."""
+        since, wireguard = _connected_since("bob"), _wg_up_since()
+        address = _sessions()["bob"][3]
+        docker_exec(SERVER, f"rm /run/culvert-serials/{address}")
+        # Two CRL polls with alice still revoked: bob is left alone.
+        time.sleep(5)
+        assert _client_log(BOB).count(UP) == 1
+
+        docker_exec(PKI, f"cd /root && {EASYRSA} revoke carol && {PUBLISH_CRL}")
+
+        _until(lambda: _client_log(BOB).count(UP) == 2, "bob reconnects", seconds=30)
+        _until(lambda: _ping(BOB, OPENVPN_PEER), "bob passes traffic", seconds=15)
+        # OpenVPN lists a killed session for about 5 seconds beside the new one.
+        _until(lambda: _only_new(since), "bob's old session goes", seconds=30)
+        assert _wg_up_since() == wireguard
+        assert _ping(WG, WG_PEER)
+
+
+@pytest.mark.e2e
+@pytest.mark.usefixtures("tcp_only_stack")
+class TestRevocationOnATcpOnlyServer:
+    """With UDP off, the entrypoint waits for signals and not for a listener."""
+
+    def test_a_sighup_to_the_container_leaves_the_session_up(self):
+        since = _connected_since("bob", TCP_STATUS)
+
+        with _Pinging({BOB: TCP_PEER}) as pings:
+            docker_exec(SERVER, "kill -HUP 1")
+
+        assert pings.lost() == {BOB: 0}, _server_log()
+        assert _connected_since("bob", TCP_STATUS) == since
+
+    def test_revoking_one_client_ends_it_alone(self):
+        since = _connected_since("bob", TCP_STATUS)
+
+        with _Pinging({BOB: TCP_PEER}) as pings:
+            docker_exec(PKI, f"cd /root && {EASYRSA} revoke alice && {PUBLISH_CRL}")
+            _until(
+                lambda: "certificate revoked: CN=alice" in _openvpn_log(TCP_LOG),
+                "alice tries again and is refused",
+            )
+
+        assert pings.lost() == {BOB: 0}, _server_log()
+        assert not _ping(ALICE, TCP_PEER)
+        assert _client_log(ALICE).count(UP) == 1
+        sessions = _sessions(TCP_STATUS)
+        assert "alice" not in sessions
+        assert sessions["bob"][8] == since
+        assert _client_log(BOB).count(UP) == 1
+
+
+def _openvpn_log(path: str = UDP_LOG) -> str:
+    return docker_exec(SERVER, f"cat {path}").stdout

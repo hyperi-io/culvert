@@ -312,7 +312,7 @@ These need one pod:
 
 An OpenVPN pod's tunnel network is the same as every other pod's, so two clients on different pods can hold one tunnel address. Traffic from a client leaves with the pod's address, so replies still find it. Traffic to a client has to go through the pod that holds it.
 
-To revoke an OpenVPN client, update `crl.pem` in the Secret. Kubernetes copies the change to each pod in about a minute, and each pod looks for it every `CULVERT_CRL_POLL_SECONDS` (60). A new revocation disconnects every OpenVPN client on the pod, and all but the revoked one reconnect.
+To revoke an OpenVPN client, update `crl.pem` in the Secret. Kubernetes copies the change to each pod in about a minute, and each pod looks for it every `CULVERT_CRL_POLL_SECONDS` (60). A new revocation ends the revoked client's sessions and leaves the others connected. A server on your own templates needs their `learn-address` line for that, or every OpenVPN client on the pod reconnects.
 
 ## 9. WireGuard on several pods
 
