@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from helpers import CLIENT_CONTAINER, SERVER_CONTAINER
+from kernel import reset as reset_kernel
 from tidy import register_teardown
 
 COMPOSE_DIR = Path(__file__).parent
@@ -29,6 +30,7 @@ CLIENT_NAME = "e2e-client"
 PROJECT = "culvert-test-e2e"
 ROUTING_PROJECT = "culvert-test-e2e-routing"
 FLEET_PROJECT = "culvert-test-e2e-wg-fleet"
+KERNEL_PROJECT = "culvert-test-e2e-kernel"
 
 # Projects these stacks used to run under. Swept too, so a stray left by a run
 # from before the rename is cleared once rather than lingering forever.
@@ -38,6 +40,7 @@ COMPOSE_FILES = {
     PROJECT: COMPOSE_DIR / "docker-compose.yml",
     ROUTING_PROJECT: COMPOSE_DIR / "docker-compose.routing.yml",
     FLEET_PROJECT: COMPOSE_DIR / "docker-compose.wireguard-fleet.yml",
+    KERNEL_PROJECT: COMPOSE_DIR / "docker-compose.kernel.yml",
 }
 
 
@@ -138,6 +141,25 @@ def tidy_all() -> None:
         tidy_stack(project)
     for project in LEGACY_PROJECTS:
         sweep_project(project)
+
+
+@pytest.fixture(scope="session")
+def kernel_containers():
+    """Start the culvert containers the kernel tests call functions in."""
+    tidy_stack(KERNEL_PROJECT)
+    register_teardown(f"compose {KERNEL_PROJECT}", lambda: tidy_stack(KERNEL_PROJECT))
+    subprocess.run(
+        ["docker", "compose", "-f", str(COMPOSE_FILES[KERNEL_PROJECT])]
+        + ["-p", KERNEL_PROJECT, "up", "--build", "-d"],
+        check=True,
+        timeout=600,
+    )
+
+
+@pytest.fixture
+def kernel(kernel_containers):
+    """Give each test an empty network namespace and PKI."""
+    reset_kernel()
 
 
 @pytest.fixture(scope="session")

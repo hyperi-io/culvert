@@ -549,12 +549,6 @@ class TestWireGuardClientSideKeys:
         assert f"#   Linux:   {route}\n" in full
 
 
-def _wireguard_state(pki, out: Path, wg_conf: Path) -> dict[str, bytes]:
-    """Every file an issue can change, by path."""
-    paths = [*(pki.dir / "wireguard").rglob("*"), *out.rglob("*"), wg_conf]
-    return {str(p): p.read_bytes() for p in paths if p.is_file()}
-
-
 class TestSharedWireGuardKey:
     """A peer written here would be one the other servers do not have."""
 
@@ -588,40 +582,6 @@ class TestSharedWireGuardKey:
     def test_openvpn_files_are_still_issued(self, shared):
         out = shared("--protocol", "openvpn", "--config-only", "--name", CLIENT)
         assert (out / f"{CLIENT}-udp-split.ovpn").is_file()
-
-
-class TestWireGuardLiveSyncFailure:
-    """A peer list the running interface refused is not an issued client.
-
-    Reporting success would leave the kernel on the old key after a --rotate,
-    so the retired key keeps working while the operator believes it is gone.
-    """
-
-    def test_a_refused_rotate_fails_and_keeps_the_live_key(
-        self, run, pki, wg_tools, monkeypatch
-    ):
-        run("--protocol", "wireguard", "--name", CLIENT)
-        before = _wireguard_state(pki, run.out, run.wg_conf)
-
-        monkeypatch.setenv("FAKE_WG_SYNC_FAIL", "1")
-        with pytest.raises(SystemExit) as exc:
-            run("--protocol", "wireguard", "--name", CLIENT, "--rotate")
-
-        assert exc.value.code == 1
-        assert _wireguard_state(pki, run.out, run.wg_conf) == before
-
-    def test_a_refused_new_client_leaves_nothing_issued(
-        self, run, pki, wg_tools, monkeypatch
-    ):
-        run("--protocol", "wireguard", "--name", CLIENT)
-        before = _wireguard_state(pki, run.out, run.wg_conf)
-
-        monkeypatch.setenv("FAKE_WG_SYNC_FAIL", "1")
-        with pytest.raises(SystemExit) as exc:
-            run("--protocol", "wireguard", "--name", SIBLING)
-
-        assert exc.value.code == 1
-        assert _wireguard_state(pki, run.out, run.wg_conf) == before
 
 
 class TestResultLine:
