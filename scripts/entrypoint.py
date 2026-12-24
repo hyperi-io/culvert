@@ -35,7 +35,7 @@ from lib.network import (
     setup_network,
     setup_routing_control,
 )
-from lib.oauth2 import setup_oauth2, start_oauth2
+from lib.oauth2 import setup_oauth2
 from lib.openvpn import (
     auto_generate_clients,
     configure_server_https,
@@ -84,7 +84,6 @@ def run_server(cfg: Config) -> None:
         setup_scripts(cfg)
         auto_generate_clients(cfg)
         setup_oauth2(cfg)
-        start_oauth2(cfg, proc_manager)
 
     # WireGuard setup
     if cfg.protocol in ("wireguard", "both"):

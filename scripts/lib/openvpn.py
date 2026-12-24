@@ -20,6 +20,7 @@ from pathlib import Path
 
 from scalo.logger import logger
 
+from lib.oauth2 import start_oauth2
 from lib.pki import migrate_client_tc_keys
 from lib.process import run, write_file_atomic
 
@@ -346,6 +347,7 @@ def start_server(cfg, proc_manager) -> None:
             ["openvpn", "--config", str(cfg.server_conf)],
             daemon=False,
         )
+        start_oauth2(cfg, proc_manager)
         mark_serving(proc_manager)
         exit_code = proc_manager.wait_for_main("openvpn-udp")
         if exit_code != 0:
@@ -354,6 +356,7 @@ def start_server(cfg, proc_manager) -> None:
     else:
         # If UDP disabled, wait for signals
         logger.info("UDP disabled, running with HTTPS/TCP listeners only")
+        start_oauth2(cfg, proc_manager)
         mark_serving(proc_manager)
         signal.pause()
 
