@@ -15,7 +15,7 @@ dependencies = ["scalo[metrics,secrets-vault,secrets-aws]..."]
 ```
 
 The container installs the full runtime tree (scalo + those extras +
-`[opentelemetry]`) from a hash-pinned lockfile: `pip install
+`[opentelemetry]`) from a hash-pinned lockfile: `uv pip install
 --require-hashes -r requirements-docker.txt`, where the lockfile is
 exported from `uv.lock` (see `Dockerfile`). Every dependency is verified
 against a SHA256 held in-repo, so the build fails closed on any drift.
@@ -40,10 +40,14 @@ See `scripts/lib/config.py:_get_settings()`. Every variable uses the
 legacy aliases. An optional profile YAML is layered in via `additional_files`
 when `CULVERT_PROFILE` is set.
 
-Cascade priority, highest wins: `CULVERT_*` env vars (a `./.env` loads
-beneath any set in the environment) -> the profile YAML -> `settings.{env}.yaml` ->
-`settings.yaml` -> `defaults.yaml` -> the fallback each `Config.from_settings`
-read passes.
+Cascade priority, highest wins:
+
+1. `CULVERT_*` env vars, with a `./.env` loading beneath any set in the environment
+2. the profile YAML, with a `<name>.local.yaml` beside it laid over it
+3. `settings.{env}.yaml`
+4. `settings.yaml`
+5. `defaults.yaml`
+6. the fallback each `Config.from_settings` read passes
 
 ## Structured Logging
 
@@ -95,7 +99,7 @@ because nothing initialises metrics without it.
 
 In OTel mode the `process_*`, `python_gc_*` and `python_info` families that
 `/metrics` serves push over OTLP as well, under the same names and labels, so a
-collector that does not scrape the pod still receives them. They go through a
+collector that doesn't scrape the pod still receives them. They go through a
 second MeterProvider that holds an OTLP reader and nothing else, built from scalo's
 resolved OTLP settings (`resolve_otel_config`), exporter factory and backoff
 gate, with the same resource and scope as the `vpn_*` push. On scalo's
@@ -112,7 +116,7 @@ collector-side liveness check keys on, and `start_time_seconds`. `version` and
 `/etc/vpn`, and read `dev` and `unknown` where a file is absent or empty. The
 same version is the OTLP resource's `service.version` on both pushes. The
 group's throughput and memory instruments are registered but never recorded, so
-the OTLP push does not include them.
+the OTLP push doesn't include them.
 
 ## Secrets / External PKI
 
@@ -139,14 +143,18 @@ await manager.close()  # async - pki.py runs it via asyncio.run
 
 ## What culvert uses
 
+Each need, the scalo module that meets it and where culvert calls it. Call sites are under `scripts/`.
+
 | Need | scalo module | Call site |
-|------|---------------------|-----------|
-| Logging | `scalo.logger.logger` | every `scripts/lib/*.py` module except `client_state.py` and `deployment.py` |
-| Logging setup | `scalo.logger.setup` | `scripts/entrypoint.py`, `scripts/generate-client.py`, `scripts/revoke-client.py`, `scripts/update-crl.py` |
-| Config | `scalo.config.get_config` | `scripts/lib/config.py` |
-| Metrics | `scalo.metrics.create_metrics` | `scripts/lib/metrics.py` |
-| Service identity (`info`) | `scalo.metrics.groups.AppMetrics` | `scripts/lib/metrics.py` |
-| Runtime metrics over OTLP | `scalo.metrics.opentelemetry_backend.resolve_otel_config`, `_create_otlp_exporter`, `SHUTDOWN_FLUSH_MILLIS`, `scalo.otel_backoff.GatedMetricExporter` | `scripts/lib/metrics.py` |
-| Health probes and the observability port | `scalo.health.HealthManager`, `scalo.health.serve_observability` | `scripts/lib/health.py` |
-| Secrets | `scalo.secrets.SecretsManager` | `scripts/lib/pki.py` |
-| Deployment contract (dev and CI only) | `scalo.deployment` | `scripts/lib/deployment.py`, `scripts/generate-deploy-artefacts.py` |
+|---|---|---|
+| Logging | `scalo.logger.logger` | `lib/`, bar `client_state.py` and `deployment.py` |
+| Logging setup | `scalo.logger.setup` | `entrypoint.py` and the client and CRL commands |
+| Config | `scalo.config.get_config` | `lib/config.py` |
+| Metrics | `scalo.metrics.create_metrics` | `lib/metrics.py` |
+| Service identity (`info`) | `scalo.metrics.groups.AppMetrics` | `lib/metrics.py` |
+| Runtime metrics over OTLP | `opentelemetry_backend`, `otel_backoff` | `lib/metrics.py` |
+| Health and observability port | `scalo.health` | `lib/health.py` |
+| Secrets | `scalo.secrets.SecretsManager` | `lib/pki.py` |
+| Deployment contract (dev and CI only) | `scalo.deployment` | `lib/deployment.py`, `generate-deploy-artefacts.py` |
+
+The runtime push takes `resolve_otel_config`, `_create_otlp_exporter` and `SHUTDOWN_FLUSH_MILLIS` from `scalo.metrics.opentelemetry_backend`, and `GatedMetricExporter` from `scalo.otel_backoff`. Health uses `HealthManager` and `serve_observability`.

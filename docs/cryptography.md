@@ -28,7 +28,7 @@ The limits, for those cryptanalysis inclined:
 - `X25519MLKEM768` stays because a client on default OpenSSL offers it and not
   `SecP384r1MLKEM1024`, and would otherwise fall back to classical P-384. To
   drop it, mount your own templates over `/etc/vpn/server/*.conf.template`.
-- ChaCha20-Poly1305 leaves the CNSA suite. Only the `mobile` profile adds it.
+- ChaCha20-Poly1305 leaves the CNSA suite. Only the `mobile` profile adds it to OpenVPN. The stunnel wrapper on the HTTPS listener offers it, after AES-256-GCM, on every profile.
 - WireGuard is outside CNSA by design. Its suite is fixed (Curve25519,
   ChaCha20-Poly1305, BLAKE2s) and not configurable, a property of the WireGuard
   protocol. Use the OpenVPN path where CNSA alignment matters.
@@ -37,7 +37,7 @@ The limits, for those cryptanalysis inclined:
   `X25519MLKEM768` (ML-KEM-768). CNSA 2.0's ML-KEM-1024 needs a client that
   offers `SecP384r1MLKEM1024` in its own `tls-groups`. The issued client
   configs set no `tls-groups`, because an older client refuses a group name it
-  does not know. A client on an older OpenSSL negotiates classical P-384, and
+  doesn't know. A client on an older OpenSSL negotiates classical P-384, and
   its session keys stay open to harvest-now-decrypt-later. The `tls-crypt-v2` pre-shared wrap protects only
   the handshake metadata. ML-DSA-87 authentication is not offered: the
   certificates are P-384 or RSA.

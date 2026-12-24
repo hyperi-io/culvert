@@ -1,12 +1,12 @@
 # Travel / hostile networks
 
 For networks that block or throttle VPNs. Culvert can run listeners that
-look like ordinary HTTPS, so protocol blocking does not see a VPN on the
+look like ordinary HTTPS, so protocol blocking doesn't see a VPN on the
 wire. This is the `travel` profile. It has a cost - extra
 listeners and a TLS certificate - so it is a deliberate opt-in, not a
 default.
 
-Read the [threat model](#what-this-does-and-does-not-defeat) before you
+Read the [threat model](#what-this-defeats-and-what-it-doesnt) before you
 rely on it.
 
 ## 1. Get a CA-signed TLS certificate first
@@ -48,7 +48,7 @@ Publish the ports you use:
 ```
 
 wstunnel accepts any WebSocket upgrade by default, and WireGuard drops whatever
-does not carry a known peer key. To refuse an upgrade before it reaches
+doesn't carry a known peer key. To refuse an upgrade before it reaches
 WireGuard, set a secret path prefix, for example `openssl rand -hex 16`:
 
 ```bash
@@ -72,13 +72,16 @@ WireGuard (the profile runs both protocols) it emits
 
 ## 4. Connect through the tunnel
 
+This profile runs a full tunnel, which would pull stunnel's own connection into itself, so route the server outside it first, for either `.ovpn`.
+
 For OpenVPN, start stunnel, then connect the HTTPS profile through it:
 
 ```bash
 # terminal 1: keep this running
 stunnel laptop-stunnel.conf
 
-# terminal 2
+# terminal 2 (Linux shown for the route)
+sudo ip route add <server address> via <your gateway>
 sudo openvpn --config laptop-https-full.ovpn
 ```
 
@@ -96,29 +99,31 @@ sudo ip route add <server address> via <your gateway>
 # then activate laptop/wg-https-full.conf in your WireGuard client
 ```
 
+Behind an HTTP proxy, run `generate-client --name laptop --proxy proxy.example.com:8080` on the server, with `--config-only` added for a client that already has a certificate. It writes `laptop-proxy-split.ovpn`, `laptop-proxy-full.ovpn` and `laptop-proxy-stunnel.conf`. stunnel asks the proxy to `CONNECT` to the HTTPS listener, so start it with the proxy file and then connect a proxy `.ovpn`. For a proxy that wants a password, add `--proxy-auth` and replace `CHANGE_ME` in the stunnel file.
+
 Full platform detail (install steps, one-liners, wrapper scripts, the
 Windows path) is in
 [vpn-client-setup.md](vpn-client-setup.md#running-the-vpn-over-https).
 
-## What this does and does not defeat
+## What this defeats and what it doesn't
 
 - It defeats protocol blocking. To on-path inspection the traffic is
   TLS on `443` (or `4443`) presenting a valid certificate for your
   server name. A censor that drops "things that look like OpenVPN or
-  WireGuard" does not see either.
-- It does not defeat an active-probing or flow-analysis censor. A censor
+  WireGuard" doesn't see either.
+- It doesn't defeat an active-probing or flow-analysis censor. A censor
   that actively probes your endpoint, or does long-term traffic-flow
   analysis (timing, volume, connection duration), is playing a different
   game. This buys you "indistinguishable from HTTPS at a glance", not
   invisibility.
-- A full tunnel routes your traffic but does not by itself settle DNS.
+- A full tunnel routes your traffic but doesn't by itself settle DNS.
   The server pushes its DNS servers, and whether your client uses them to
   the exclusion of the network's resolver is up to the client. On
   Windows you must uncomment `block-outside-dns` in the `.ovpn` -
   without it applications can query the local network's resolver, which
   leaks the names you look up even though the traffic itself is tunnelled.
   It ships commented because OpenVPN 2.7 on Linux and macOS fails to
-  start on an option it does not know. After connecting, check what
+  start on an option it doesn't know. After connecting, check what
   resolver you are actually using before trusting the tunnel.
 
 Use it where the barrier is protocol fingerprinting. Do not oversell it
@@ -130,6 +135,6 @@ Related pages:
 - [vpn-client-setup.md](vpn-client-setup.md#running-the-vpn-over-https)
   - installing stunnel / wstunnel and connecting on each platform
 - [Cryptography and CNSA 2.0](cryptography.md)
-  - what the crypto does and does not give you
+  - what the crypto does and doesn't give you
 - [use-case-corporate.md](use-case-corporate.md) - the same HTTPS listener
   as a managed corporate fallback with SSO
