@@ -47,7 +47,7 @@ class TestStartWstunnel:
             logger.remove(sink_id)
         command = next(line for line in logged if line.startswith("wstunnel"))
         assert "s3cret" not in command
-        assert command.count("***") == 2
+        assert command.count("[CREDENTIAL_FIELD_REDACTED]") == 2
 
 
 class TestBuildWstunnelCommand:
