@@ -54,7 +54,7 @@ config:
     .ui .label-icon{color:#D9480F}
     .ext .label-icon{color:#64748B}
 ---
-flowchart LR
+flowchart TB
     accTitle: L3 Components -- culvert
     accDescr: VPN clients reach OpenVPN or WireGuard, directly or through stunnel and wstunnel. The servers route client traffic to the site networks. OpenVPN can hand sign-in to openvpn-auth-oauth2 and an OIDC provider, an external PKI can supply certificates, and one listener serves health and metrics to a collector.
     clients("<b>VPN clients</b>")
