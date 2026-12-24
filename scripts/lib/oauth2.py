@@ -244,7 +244,7 @@ def setup_oauth2(cfg) -> None:
 
 
 def _relay(socket: str) -> str:
-    """The pass-through socket beside a listener's management socket."""
+    """Return the pass-through socket beside a listener's management socket."""
     return socket.replace("management-", "passthrough-")
 
 

@@ -91,7 +91,7 @@ def _ask(socket_path: Path, command: str, password: str, timeout: float) -> list
 
 
 def _password(password_file: Path) -> str:
-    """The management password, or "" where the sockets ask for none."""
+    """Return the management password, or "" where the sockets ask for none."""
     if not password_file.exists():
         return ""
     return password_file.read_text(encoding="utf-8").strip()
