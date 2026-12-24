@@ -16,7 +16,7 @@ networks, check it against your plan and override if needed.
 Culvert carves one `/24` per listener out of `10.8.0.0/22`:
 
 | Listener | Subnet |
-|----------|--------|
+|---|---|
 | OpenVPN UDP | `10.8.0.0/24` |
 | OpenVPN TCP | `10.8.1.0/24` |
 | OpenVPN HTTPS (stunnel) | `10.8.2.0/24` |
@@ -30,7 +30,7 @@ alongside - can run at once without colliding.
 and [wg-easy](https://github.com/wg-easy/wg-easy) all default into
 `10.8.x`. Home and small-office LANs almost always sit in `192.168.x`
 (and larger ones in `10.0.x` / `172.16.x`), so a client dialing in from
-home does not find its tunnel address clashing with its LAN. Picking
+home doesn't find its tunnel address clashing with its LAN. Picking
 the same convention as the common tooling is the point - it is the range
 least likely to be in use where clients connect from.
 
@@ -53,7 +53,7 @@ overlap, the client sends tunnel-destined packets at the underlay (or the
 reverse), and the transport the VPN itself rides on breaks. CGNAT tunnel
 on top of CGNAT underlay is a self-inflicted routing loop.
 
-`10.8.x` does not have this problem, so it is the default.
+`10.8.x` doesn't have this problem, so it is the default.
 
 ## When and how to override
 

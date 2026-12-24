@@ -17,7 +17,7 @@ certificate's CN.
 - OIDC SSO (`oauth2_enabled`)
 - group gating (`oauth2_validate_groups`, default `vpn-users`)
 - a login rule (`oauth2_validate_expression`) that the IdP's
-  `preferred_username` is the certificate's CN, so one person's login cannot
+  `preferred_username` is the certificate's CN, so one person's login can't
   carry another person's certificate
 - full tunnel (common for compliance - all client traffic inspected and
   routed via the VPN, and `CULVERT_FULL_TUNNEL=false` flips it to split)
@@ -33,12 +33,14 @@ These come from the environment or your secret store - never commit them
 into a profile or image:
 
 | Variable | What it is |
-|----------|------------|
+|---|---|
 | `CULVERT_OAUTH2_ISSUER` | Your IdP's issuer URL (discovery does the rest) |
 | `CULVERT_OAUTH2_CLIENT_ID` | The app registration's client ID |
 | `CULVERT_OAUTH2_CLIENT_SECRET` | Secret - from env / secret store |
-| `CULVERT_OAUTH2_TLS_CERT` | TLS cert for the callback listener (most IdPs require HTTPS redirect URIs) |
+| `CULVERT_OAUTH2_TLS_CERT` | TLS cert for the callback listener |
 | `CULVERT_OAUTH2_TLS_KEY` | Key for that cert |
+
+Most IdPs require HTTPS redirect URIs. The certificate has to cover `CULVERT_SERVER_CN` and be in date, or the server exits.
 
 Set `CULVERT_OAUTH2_HTTP_SECRET` (session secret, `openssl rand -hex 16`)
 as well. Left unset, the server generates a random one at every start.
@@ -109,7 +111,7 @@ auth.mode == 'non-interactive' || (has(token.claims.preferred_username) && openv
 ```
 
 openvpn-auth-oauth2 checks it at sign-in. A login whose ID token has no
-`preferred_username` is refused, because the username would otherwise fall back
+`preferred_username` is rejected, because the username would otherwise fall back
 to the certificate's CN and match itself. A token refresh keeps the session the
 sign-in bound, so it skips the comparison.
 
@@ -129,10 +131,10 @@ sign-in bound, so it skips the comparison.
 
 `revoke-client` revokes the certificate, regenerates the CRL, sends `kill`
 for the client on each listener's management socket, and removes the client's
-files. A socket it cannot reach is a warning, not a failure, and a session on
+files. A socket it can't reach is a warning, not a failure, and a session on
 that listener lasts until its next renegotiation (`CULVERT_RENEG_SEC`, an hour
 by default), so read the output. The server enforces the CRL, so the revoked
-device cannot reconnect - independent of whether the person can still log in
+device can't reconnect - independent of whether the person can still log in
 to the IdP. Each gate stands alone:
 revoke the cert to kill the device, disable the IdP account or drop the
 group membership to kill the person.
@@ -145,6 +147,8 @@ server certificate, switch to external PKI: set
 (file mounts, OpenBao, or AWS Secrets Manager). See
 [External PKI in the README](../README.md#configuration) and the PKI Mode
 section of [.env.example](../.env.example).
+
+In external mode the server holds no CA key, so `revoke-client` and `generate-client` can't revoke or sign an OpenVPN certificate. Issue and revoke at your CA, then run `generate-client --config-only --name jsmith` for the client files. A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`.
 
 Related pages:
 

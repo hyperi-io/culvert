@@ -34,7 +34,7 @@ that file. Data up, in order:
 
 Admin down: culvert admits it from `CULVERT_DOWNSTREAM_ADMIN_CIDRS` (reverse
 admin, below), and the appliance accepts administration over its tunnel. What DFE
-does not give you is the way in: a bastion or proxy on the DFE operator
+doesn't give you is the way in: a bastion or proxy on the DFE operator
 network with an address inside those admin CIDRs. Without one, administer
 from a host that sits in them.
 
@@ -162,7 +162,7 @@ filtering chain. With the `edge-fleet` profile it enforces:
 
 - Replies always pass: established and related flows are accepted, so an
   appliance reaching the receiver still gets its answers back.
-- Appliances cannot reach each other: `CULVERT_CLIENT_ISOLATION` is on,
+- Appliances can't reach each other: `CULVERT_CLIENT_ISOLATION` is on,
   so client-to-client traffic is dropped.
 - Appliances initiate to the receiver and nowhere else: `CULVERT_ALLOWED_DESTINATIONS`
   is the receiver CIDR, and clients may initiate to those destinations and no others.
@@ -203,7 +203,7 @@ Secret - is typical here, so set `CULVERT_PKI_MODE=external` and
 
 Client sharing stays at the shipped default, so give each appliance a
 separate certificate. A copied certificate still connects when sharing is on, so revoke
-a compromised one with `revoke-client`.
+a compromised one with `revoke-client`, or at your CA under external PKI.
 
 Run it on the Kubernetes chart - see
 [use-case-kubernetes.md](use-case-kubernetes.md). It runs one replica by default,
@@ -211,7 +211,7 @@ so a single pod holds every appliance's client-IP allocation. With
 [several pods](use-case-kubernetes.md#8-several-pods) reverse admin has to go
 through the pod that holds the appliance. Keep `publicService.externalTrafficPolicy: Local`, as the install
 values there do, so the pod sees each appliance's original source address, which
-per-client routing rules and the connection log need.
+the connection log, `CULVERT_OAUTH2_CHECK_IPADDR` and the WireGuard shared-key warning need.
 
 Related pages:
 
