@@ -1,0 +1,40 @@
+# The test IdP: two users with the password `culvert-e2e`, one in the group the
+# corporate profile allows and one outside it.
+
+issuer: http://dex:5556/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+enablePasswordDB: true
+
+staticClients:
+  - id: culvert
+    name: culvert
+    secret: culvert-e2e-client-secret
+    redirectURIs:
+      - https://vpn.example.test:9000/oauth2/callback
+      - https://vpn.example.test:9002/oauth2/callback
+
+# The profile's login rule wants preferredUsername to be the certificate's CN.
+staticPasswords:
+  - email: alice@example.test
+    hash: "$2b$10$ks0jnRQWWSRhSi9oxJxZ.OlMWW.X6tj8TOe.PAFSz/Kzrn6Y/dSsi"
+    username: alice
+    preferredUsername: alice
+    userID: "1001"
+    groups:
+      - vpn-users
+  - email: mallory@example.test
+    hash: "$2b$10$ks0jnRQWWSRhSi9oxJxZ.OlMWW.X6tj8TOe.PAFSz/Kzrn6Y/dSsi"
+    username: mallory
+    preferredUsername: mallory
+    userID: "1002"
+    groups:
+      - contractors

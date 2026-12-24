@@ -1,6 +1,6 @@
 # Corporate access
 
-Status: OIDC sign-in is a beta, off by default behind `CULVERT_OAUTH2_ENABLED` (default `false`), and this profile turns it on. Unit tests cover the openvpn-auth-oauth2 config culvert writes, and no automated test signs in against an IdP. Tracked in <https://github.com/hyperi-io/culvert/issues/135>.
+OIDC sign-in is off by default behind `CULVERT_OAUTH2_ENABLED` (default `false`), and this profile turns it on.
 
 Per-user certificates plus human SSO against your identity provider,
 group gating, and a TCP fallback for hostile guest networks. This is the
@@ -64,6 +64,10 @@ Use your IdP's group identifier - GUIDs for Entra ID, names for most
 others. The profile gates on `vpn-users`, so allowing any authenticated user
 takes the variable set and empty (`CULVERT_OAUTH2_VALIDATE_GROUPS=`). A user outside
 the group cannot connect even with a valid certificate.
+
+Some IdPs, Dex among them, send the groups claim only when the `groups` scope is
+asked for. Without it every member is rejected. Set
+`CULVERT_OAUTH2_SCOPES=openid,profile,email,groups` for those.
 
 ## 3. Publish the ports
 
