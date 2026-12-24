@@ -88,8 +88,8 @@ def _ping(client: str, peer: str) -> bool:
     return docker_exec(client, f"ping -c 1 -W 2 {peer}", check=False).returncode == 0
 
 
-def _sessions(status: str = UDP_STATUS) -> dict[str, list[str]]:
-    """Common name to the server's status row, from a status file it wrote since."""
+def _session_rows(status: str = UDP_STATUS) -> list[list[str]]:
+    """The server's row for each session, from a status file it wrote since."""
     written = f"grep ^TIME {status}"
     stale = docker_exec(SERVER, written).stdout
     _until(
@@ -98,15 +98,31 @@ def _sessions(status: str = UDP_STATUS) -> dict[str, list[str]]:
         seconds=30,
     )
     rows = docker_exec(SERVER, f"grep ^CLIENT_LIST {status}", check=False)
-    return {r.split("\t")[1]: r.split("\t") for r in rows.stdout.splitlines()}
+    return [row.split("\t") for row in rows.stdout.splitlines()]
+
+
+def _sessions(status: str = UDP_STATUS) -> dict[str, list[str]]:
+    """Common name to its session's row."""
+    return {row[1]: row for row in _session_rows(status)}
 
 
 def _connected_since(name: str, status: str = UDP_STATUS) -> str:
     return _sessions(status)[name][8]
 
 
-def _wg_handshake() -> str:
-    return docker_exec(SERVER, "wg show wg0 latest-handshakes").stdout.split()[1]
+def _only_new(since: str) -> bool:
+    """Whether bob has a session, and none of them began at since."""
+    began = [row[8] for row in _session_rows() if row[1] == "bob"]
+    return bool(began) and since not in began
+
+
+def _wg_up_since() -> str:
+    """PID 1's start time and wg0's index: a restart of either changes one.
+
+    A handshake time proves nothing, because WireGuard rekeys every two minutes.
+    """
+    read = "cut -d' ' -f22 /proc/1/stat && cat /sys/class/net/wg0/ifindex"
+    return docker_exec(SERVER, read).stdout
 
 
 class _Pinging:
@@ -254,17 +270,17 @@ def tcp_only_stack():
 @pytest.mark.usefixtures("stack")
 class TestRevocationFromAnExternalCa:
     def test_a_sighup_to_the_container_leaves_every_session_up(self):
-        since, handshake = _connected_since("bob"), _wg_handshake()
+        since, wireguard = _connected_since("bob"), _wg_up_since()
 
         with _Pinging(SURVIVORS) as pings:
             docker_exec(SERVER, "kill -HUP 1")
 
         assert pings.lost() == NOTHING_LOST, _server_log()
         assert _connected_since("bob") == since
-        assert _wg_handshake() == handshake
+        assert _wg_up_since() == wireguard
 
     def test_revoking_one_client_ends_it_alone(self):
-        since, handshake = _connected_since("bob"), _wg_handshake()
+        since, wireguard = _connected_since("bob"), _wg_up_since()
 
         with _Pinging(SURVIVORS) as pings:
             docker_exec(PKI, f"cd /root && {EASYRSA} revoke alice && {PUBLISH_CRL}")
@@ -280,11 +296,11 @@ class TestRevocationFromAnExternalCa:
         assert "alice" not in sessions
         assert sessions["bob"][8] == since
         assert _client_log(BOB).count(UP) == 1
-        assert _wg_handshake() == handshake
+        assert _wg_up_since() == wireguard
 
     def test_a_session_with_no_record_is_ended_and_comes_back(self):
         """What a server on its own templates, without the hook, does to everyone."""
-        since, handshake = _connected_since("bob"), _wg_handshake()
+        since, wireguard = _connected_since("bob"), _wg_up_since()
         address = _sessions()["bob"][3]
         docker_exec(SERVER, f"rm /run/culvert-serials/{address}")
         # Two CRL polls with alice still revoked: bob is left alone.
@@ -295,8 +311,10 @@ class TestRevocationFromAnExternalCa:
 
         _until(lambda: _client_log(BOB).count(UP) == 2, "bob reconnects", seconds=30)
         _until(lambda: _ping(BOB, OPENVPN_PEER), "bob passes traffic", seconds=15)
-        assert _connected_since("bob") != since
-        assert _wg_handshake() == handshake
+        # OpenVPN lists a killed session for about 5 seconds beside the new one.
+        _until(lambda: _only_new(since), "bob's old session goes", seconds=30)
+        assert _wg_up_since() == wireguard
+        assert _ping(WG, WG_PEER)
 
 
 @pytest.mark.e2e
