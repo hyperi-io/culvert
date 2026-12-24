@@ -75,7 +75,7 @@ def stack():
         tidy_stack(OIDC_PROJECT)
 
 
-def _until[T](found: Callable[[], T], what: str, seconds: int = 30) -> T:
+def _until[T](found: Callable[[], T | None], what: str, seconds: int = 30) -> T:
     deadline = time.monotonic() + seconds
     while not (result := found()):
         assert time.monotonic() < deadline, f"never happened: {what}\n{_logs()}"
