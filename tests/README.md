@@ -101,6 +101,7 @@ created it, so you can tell at a glance what a stray object belongs to:
 | docker e2e connectivity | `culvert-test-e2e-server`, `-client`, `-target` |
 | docker e2e kernel | `culvert-test-e2e-kernel-net`, `-noadmin` |
 | docker e2e routing control | `culvert-test-e2e-routing-server`, `-receiver`, `-client-a`, `-client-b`, `-admin`, `-admin-unrouted`, `-nonadmin` |
+| docker e2e OIDC sign-in | `culvert-test-e2e-oidc-server`, `-dex`, `-client` |
 | integration (BATS) | `culvert-test-integration-<test file>`, one per test file |
 | cluster | `culvert-test-k8s-client`, `culvert-test-k8s-target`, release `culvert-test` |
 

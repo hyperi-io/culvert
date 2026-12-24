@@ -222,7 +222,7 @@ flowchart LR
 
 *Figure 1. L4 Detail -- Startup sequence. Read the stages left to right, and each stage top to bottom.* Up: [L3 Components -- culvert](docs/architecture.md).
 
-The OpenVPN branch initialises PKI, renders the UDP, HTTPS and TCP server configs from `config/*.template`, sets up stunnel, generates any auto-clients and starts the OIDC helper. The WireGuard branch brings up `wg0` through `wg-quick`, starts wstunnel and starts a connection monitor. `both` runs both branches in full.
+The OpenVPN branch initialises PKI, renders the UDP, HTTPS and TCP server configs from `config/*.template`, sets up stunnel, generates any auto-clients and configures OIDC. The OIDC helper starts in stage 4, after the OpenVPN listeners, because it dials their management sockets. The WireGuard branch brings up `wg0` through `wg-quick`, starts wstunnel and starts a connection monitor. `both` runs both branches in full.
 
 In WireGuard-only mode there is no OpenVPN process to block on, so the entrypoint marks itself started and ready and waits on signals. The kernel interface is up by then, which is why readiness flips there and not in the server starter.
 

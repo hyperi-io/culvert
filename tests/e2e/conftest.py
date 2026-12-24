@@ -29,6 +29,7 @@ CLIENT_NAME = "e2e-client"
 # compose projects, which is what lets the sweep below find strays.
 PROJECT = "culvert-test-e2e"
 ROUTING_PROJECT = "culvert-test-e2e-routing"
+OIDC_PROJECT = "culvert-test-e2e-oidc"
 FLEET_PROJECT = "culvert-test-e2e-wg-fleet"
 KERNEL_PROJECT = "culvert-test-e2e-kernel"
 
@@ -38,6 +39,7 @@ LEGACY_PROJECTS = ("culvert-e2e", "culvert-routing-e2e")
 
 COMPOSE_FILES = {
     PROJECT: COMPOSE_DIR / "docker-compose.yml",
+    OIDC_PROJECT: COMPOSE_DIR / "docker-compose.oidc.yml",
     ROUTING_PROJECT: COMPOSE_DIR / "docker-compose.routing.yml",
     FLEET_PROJECT: COMPOSE_DIR / "docker-compose.wireguard-fleet.yml",
     KERNEL_PROJECT: COMPOSE_DIR / "docker-compose.kernel.yml",

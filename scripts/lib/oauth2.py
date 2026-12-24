@@ -16,12 +16,26 @@ configs, and configures OpenVPN management interfaces.
 import re
 import secrets
 import sys
+import time
 from pathlib import Path
 
 import yaml
 from scalo.logger import logger
 
 from lib.process import run, write_secret
+
+# How long OpenVPN has to create a management socket after it is launched.
+MANAGEMENT_SOCKET_SECONDS = 30
+
+
+def _appears(path: Path, seconds: float) -> bool:
+    """Whether path exists within seconds."""
+    deadline = time.monotonic() + seconds
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
 
 
 def validate_oauth2_tls_cert(cert_path: str, server_cn: str) -> None:
@@ -312,6 +326,8 @@ auth-user-pass-optional
         content = "\n".join(lines)
         content += mgmt_block.format(socket=socket)
         conf_path.write_text(content)
+        # An earlier run's socket would pass for the one OpenVPN is about to make.
+        Path(socket).unlink(missing_ok=True)
 
     if cfg.udp_enabled and cfg.oauth2_udp_enabled:
         update_config(cfg.server_conf, "/run/vpn/management-udp.sock")
@@ -333,7 +349,9 @@ def start_oauth2(cfg, proc_manager) -> None:
     """Start openvpn-auth-oauth2 instances under ProcessManager supervision.
 
     Each instance is tracked so it is terminated on shutdown, rather than
-    being shell-backgrounded and orphaned.
+    being shell-backgrounded and orphaned. Call it after the OpenVPN listeners
+    are launched: an instance dials its management socket once and exits when
+    it is not there.
     """
     any_oauth2 = (
         cfg.oauth2_udp_enabled or cfg.oauth2_tcp_enabled or cfg.oauth2_https_enabled
@@ -370,6 +388,11 @@ def start_oauth2(cfg, proc_manager) -> None:
     for name, enabled, port in listeners:
         config_path = Path(f"/etc/openvpn-auth-oauth2/config-{name}.yaml")
         if enabled and config_path.exists():
+            socket = Path(f"/run/vpn/management-{name}.sock")
+            if not _appears(socket, MANAGEMENT_SOCKET_SECONDS):
+                logger.error(f"oauth2-{name} not started, no socket at {socket}")
+                proc_manager.failed_starts[f"oauth2-{name}"] = "no management socket"
+                continue
             proc_manager.start(
                 f"oauth2-{name}",
                 ["openvpn-auth-oauth2", "--config", str(config_path)],

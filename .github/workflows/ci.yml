@@ -74,3 +74,4 @@ jobs:
           tests/e2e/test_kernel_wireguard.py
           tests/e2e/test_wireguard_fleet.py
           tests/e2e/test_openvpn_connect.py::TestStartsWithoutAnAppArmorProfile
+          tests/e2e/test_openvpn_oidc.py
