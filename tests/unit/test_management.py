@@ -9,7 +9,9 @@
 import io
 import signal
 import socket
+import subprocess
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +24,8 @@ from lib.management import (
     kill_client_sessions,
 )
 from scalo.logger import logger
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -180,37 +184,36 @@ class TestEndRevokedSessions:
             )
 
 
+@pytest.fixture
+def check(tmp_path, issue_cert, write_crl, management_dir, manager):
+    """A server whose CRL revokes nothing yet, with one live UDP listener."""
+    ca = issue_cert("culvert-test-ca", is_ca=True)
+    expiry = datetime.now(UTC) + timedelta(days=30)
+
+    def revoke(*serials: int) -> None:
+        write_crl(tmp_path / "crl.pem", expiry, issuer=ca, revoked=list(serials))
+
+    revoke()
+    manager.start("openvpn-udp", ["sleep", "30"])
+    cfg = SimpleNamespace(pki_dir=tmp_path)
+    run = RevocationCheck(
+        cfg, manager, management_dir, management_dir / "no", management_dir
+    )
+    return run, revoke
+
+
 class TestRevocationCheck:
-    @pytest.fixture
-    def check(self, tmp_path, issue_cert, write_crl, management_dir, manager):
-        """A server whose CRL revokes nothing yet, with one live UDP listener."""
-        ca = issue_cert("culvert-test-ca", is_ca=True)
-        expiry = datetime.now(UTC) + timedelta(days=30)
-
-        def revoke(*serials: int) -> None:
-            write_crl(tmp_path / "crl.pem", expiry, issuer=ca, revoked=list(serials))
-
-        revoke()
-        manager.start("openvpn-udp", ["sleep", "30"])
-        cfg = SimpleNamespace(pki_dir=tmp_path)
-        run = RevocationCheck(
-            cfg, manager, management_dir, management_dir / "no", management_dir
-        )
-        return run, revoke
-
-    def test_a_new_revocation_ends_the_session_once(self, check, management_dir):
+    def test_a_new_revocation_ends_the_session(self, check, management_dir):
         run, revoke = check
         server = management_dir.add(sessions=[_session("alice", "10.8.0.2", "7")])
+        server.on_kill = lambda: server.sessions.clear()
         _record(management_dir, "10.8.0.2", "de:58")
 
         revoke(REVOKED)
         run()
-        assert server.handled.wait(5)
-        first = list(server.commands)
         run()
 
-        assert "client-kill 7" in first
-        assert server.commands == first
+        assert server.commands.count("client-kill 7") == 1
 
     def test_a_crl_revoking_nothing_new_touches_no_session(
         self, check, management_dir, manager
@@ -232,6 +235,189 @@ class TestRevocationCheck:
         run()
 
         assert manager.processes["openvpn-udp"].wait(timeout=10) == -signal.SIGUSR1
+
+
+class _Unsignallable:
+    """A listener this process may not signal, as without the KILL capability."""
+
+    pid = 0
+
+    def poll(self):
+        return None
+
+    def send_signal(self, _signal):
+        raise PermissionError
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        return 0
+
+
+@pytest.fixture
+def signals_refused(tmp_path, issue_cert, write_crl, management_dir, manager):
+    """A check on a UDP listener that can only be dealt with over its socket."""
+    ca = issue_cert("culvert-test-ca", is_ca=True)
+    expiry = datetime.now(UTC) + timedelta(days=30)
+
+    def revoke(*serials: int) -> None:
+        write_crl(tmp_path / "crl.pem", expiry, issuer=ca, revoked=list(serials))
+
+    revoke()
+    manager.processes["openvpn-udp"] = _Unsignallable()
+    cfg = SimpleNamespace(pki_dir=tmp_path)
+    run = RevocationCheck(
+        cfg, manager, management_dir, management_dir / "no", management_dir
+    )
+    return run, revoke
+
+
+def _kills(server: FakeManagement) -> int:
+    return server.commands.count("client-kill 7")
+
+
+class TestAFailedEndIsNotRecordedAsDone:
+    """The session has no record, so only a sweep that is still due ends it."""
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            pytest.param("not-found", id="the_kill_is_refused"),
+            pytest.param("hang-up", id="the_socket_is_busy"),
+        ],
+    )
+    def test_the_next_check_tries_again(self, signals_refused, management_dir, mode):
+        run, revoke = signals_refused
+        sessions = [_session("alice", "10.8.0.2", "7")]
+        server = management_dir.add(mode=mode, sessions=sessions)
+        revoke(REVOKED)
+        run()
+        tried = _kills(server)
+        server.mode = "plain"
+
+        run()
+
+        assert _kills(server) == tried + 1
+        run()
+        assert _kills(server) == tried + 1
+
+    def test_a_failure_is_logged_once(self, signals_refused, management_dir, logged):
+        run, revoke = signals_refused
+        management_dir.add(mode="hang-up")
+        revoke(REVOKED)
+
+        for _ in range(3):
+            run()
+
+        assert logged.getvalue().count("Trying again at the next check") == 1
+        assert logged.getvalue().count("Not allowed to signal") == 1
+
+
+class TestWhatALaterCheckFinds:
+    def test_a_client_gone_before_its_kill_is_not_a_failure(
+        self, check, management_dir, manager
+    ):
+        run, revoke = check
+        server = management_dir.add(
+            mode="not-found", sessions=[_session("alice", "10.8.0.2", "7")]
+        )
+        server.on_kill = lambda: server.sessions.clear()
+
+        revoke(REVOKED)
+        run()
+
+        assert _kills(server) == 1
+        # Still running a second later, so it was not restarted.
+        with pytest.raises(subprocess.TimeoutExpired):
+            manager.processes["openvpn-udp"].wait(timeout=1)
+
+    def test_a_serial_taken_off_the_crl_counts_as_new_again(
+        self, check, management_dir
+    ):
+        run, revoke = check
+        server = management_dir.add(sessions=[_session("alice", "10.8.0.2", "7")])
+        for serials in ([REVOKED], [], [REVOKED]):
+            revoke(*serials)
+            run()
+
+        assert _kills(server) == 2
+
+    def test_a_session_that_arrives_after_the_crl_is_ended(self, check, management_dir):
+        """Its handshake passed the old CRL, and no list held it yet."""
+        run, revoke = check
+        server = management_dir.add(sessions=[])
+        revoke(REVOKED)
+        run()
+        _record(management_dir, "10.8.0.2", "de:58")
+        server.sessions.append(_session("alice", "10.8.0.2", "7"))
+
+        run()
+
+        assert _kills(server) == 1
+
+    def test_an_unrecorded_session_is_not_ended_at_every_check(
+        self, check, management_dir
+    ):
+        """A server on its own templates records nothing."""
+        run, revoke = check
+        server = management_dir.add(sessions=[_session("alice", "10.8.0.2", "7")])
+        revoke(REVOKED)
+
+        for _ in range(3):
+            run()
+
+        assert _kills(server) == 1
+
+
+class TestRecordSerial:
+    """scripts/record-serial.sh, run as OpenVPN runs it, on a scratch directory."""
+
+    @pytest.fixture
+    def hook(self, tmp_path):
+        source = (REPO_ROOT / "scripts" / "record-serial.sh").read_text("utf-8")
+        assert "/run/culvert-serials" in source
+        script = tmp_path / "record-serial"
+        script.write_text(
+            source.replace("/run/culvert-serials", str(tmp_path)), encoding="utf-8"
+        )
+
+        def run(*args: str) -> None:
+            env = {"tls_serial_hex_0": "25:34", "time_unix": SINCE}
+            subprocess.run(["sh", str(script), *args], env=env, check=True)
+
+        return run
+
+    @pytest.mark.parametrize(
+        ("args", "before", "after"),
+        [
+            pytest.param(("add", "10.8.0.2"), None, "25:34", id="add"),
+            pytest.param(("update", "10.8.0.2"), 0o644, "25:34", id="update"),
+            pytest.param(("delete", "10.8.0.2"), 0o644, None, id="delete"),
+            pytest.param(("add", "10.8.0.2"), 0o400, "25:34", id="unwritable"),
+        ],
+    )
+    def test_no_earlier_clients_record_stands(
+        self, hook, tmp_path, args, before, after
+    ):
+        record = tmp_path / "10.8.0.2"
+        if before is not None:
+            _record(tmp_path, "10.8.0.2", "de:58", "1")
+            record.chmod(before)
+
+        hook(*args)
+
+        if after is None:
+            assert not record.exists()
+        else:
+            assert record.read_text(encoding="utf-8") == f"{after} {SINCE}\n"
+
+    def test_a_subnet_behind_a_client_is_not_recorded(self, hook, tmp_path):
+        before = set(tmp_path.iterdir())
+
+        hook("add", "10.9.0.0/24")
+
+        assert set(tmp_path.iterdir()) == before
 
 
 @pytest.mark.parametrize(

@@ -14,7 +14,6 @@ and handles auto-generation of client configs.
 
 import ipaddress
 import re
-import signal
 import tempfile
 from pathlib import Path
 
@@ -373,7 +372,7 @@ def start_server(cfg, proc_manager) -> None:
         logger.info("UDP disabled, running with HTTPS/TCP listeners only")
         start_oauth2(cfg, proc_manager)
         mark_serving(proc_manager)
-        signal.pause()
+        proc_manager.wait_for_signals()
 
 
 CLIENTS_DIR = Path("/etc/vpn/clients")

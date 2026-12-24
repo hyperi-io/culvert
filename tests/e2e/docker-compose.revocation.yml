@@ -48,7 +48,10 @@ services:
     networks:
       - revocation
     environment:
-      CULVERT_PROTOCOL: both
+      # The tests start a TCP-only server from this file too.
+      CULVERT_PROTOCOL: ${CULVERT_E2E_PROTOCOL:-both}
+      CULVERT_UDP_ENABLED: ${CULVERT_E2E_UDP:-true}
+      CULVERT_TCP_ENABLED: ${CULVERT_E2E_TCP:-false}
       CULVERT_SERVER_CN: server
       CULVERT_PKI_MODE: external
       CULVERT_SECRETS_PROVIDER: file

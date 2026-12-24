@@ -654,12 +654,13 @@ class TestCrlRefresh:
             self.reloads += 1
 
     @pytest.mark.parametrize(
-        ("provider", "issued_by_our_ca", "poll", "reloads", "refreshes"),
+        ("provider", "issued_by_our_ca", "poll", "applied", "refreshes"),
         [
-            pytest.param("file", True, 0.05, 1, 1, id="revocation_applied"),
-            pytest.param("file", False, 0.05, 0, 1, id="bad_crl_tried_once"),
-            pytest.param("openbao", True, 0.05, 0, 0, id="remote_not_polled"),
-            pytest.param("file", True, 0, 0, 0, id="polling_off"),
+            pytest.param("file", True, 0.05, True, 1, id="revocation_applied"),
+            pytest.param("file", False, 0.05, False, 1, id="bad_crl_tried_once"),
+            # Nothing is fetched early, and the sessions are still looked at.
+            pytest.param("openbao", True, 0.05, False, 0, id="remote_not_polled"),
+            pytest.param("file", True, 0, False, 0, id="polling_off"),
         ],
     )
     def test_a_changed_crl_file_is_taken_between_refreshes(
@@ -671,7 +672,7 @@ class TestCrlRefresh:
         provider,
         issued_by_our_ca,
         poll,
-        reloads,
+        applied,
         refreshes,
     ):
         """A mounted Secret updates in place, long before the next refresh is due."""
@@ -689,12 +690,12 @@ class TestCrlRefresh:
         # With polling off the first look is an hour away.
         pki_module.start_crl_refresh(cfg, server, interval_hours=1, poll_seconds=poll)
 
-        finished = server.finished.wait(timeout=30 if refreshes else 1)
-        assert finished is bool(refreshes)
-        assert server.reloads == reloads
+        finished = server.finished.wait(timeout=30 if poll else 1)
+        assert finished is bool(poll)
+        assert server.reloads == (5 if poll else 0)
         assert lines.count("Refreshing CRL...") == refreshes
-        applied = (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
-        assert applied is bool(reloads)
+        taken = (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
+        assert taken is applied
 
 
 class TestRegenerateLocalCrl:

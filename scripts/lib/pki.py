@@ -703,10 +703,11 @@ def start_crl_refresh(
 
     Args:
         cfg: The server's Config.
-        proc_manager: Asked after each refresh to end the revoked sessions.
+        proc_manager: Asked at each look to end the revoked sessions.
         interval_hours: Time between refreshes.
-        poll_seconds: Time between looks at a mounted CRL file, which is
-            refreshed as soon as it changes. 0 leaves it to interval_hours.
+        poll_seconds: Time between looks, at the live sessions and at a mounted
+            CRL file, which is refreshed as soon as it changes. 0 looks only
+            every interval_hours.
 
     """
     import threading
@@ -727,9 +728,28 @@ def start_crl_refresh(
         and cfg.secrets_provider == "file"
     )
 
+    def refresh_once():
+        logger.info("Refreshing CRL...")
+        try:
+            if refresh(cfg):
+                logger.info("CRL refreshed successfully")
+            else:
+                logger.warning(
+                    "CRL was not updated this cycle - the CRL on disk is"
+                    " now older than the refresh interval"
+                )
+        except Exception as e:
+            logger.error(f"CRL refresh error: {e}")
+        # Every refresh, whatever happened above. One that keeps failing is only
+        # an outage once nextUpdate passes, and the remaining margin is the thing
+        # worth escalating on.
+        log_crl_expiry(cfg)
+
     def refresh_loop():
         interval_seconds = interval_hours * 3600
-        step = min(poll_seconds, interval_seconds) if polling else interval_seconds
+        step = interval_seconds
+        if poll_seconds > 0:
+            step = min(poll_seconds, interval_seconds)
         # Compared with the last file tried, so a rejected CRL is logged once.
         tried = _read_or_none(cfg.pki_dir / "crl.pem")
         due = _time.monotonic() + interval_seconds
@@ -737,39 +757,28 @@ def start_crl_refresh(
             _time.sleep(step)
             if proc_manager.shutdown_requested:
                 break
+            changed = False
             if polling:
                 found = _read_or_none(Path(cfg.secrets_crl_path))
                 changed = found is not None and found != tried
-                if not changed and _time.monotonic() < due:
-                    continue
                 tried = found or tried
+            if changed or _time.monotonic() >= due:
                 due = _time.monotonic() + interval_seconds
-            logger.info("Refreshing CRL...")
-            try:
-                if refresh(cfg):
-                    logger.info("CRL refreshed successfully")
-                    # OpenVPN re-reads the CRL at each handshake, so this is
-                    # only for the sessions already up.
-                    if proc_manager.end_revoked:
-                        proc_manager.end_revoked()
-                else:
-                    logger.warning(
-                        "CRL was not updated this cycle - the CRL on disk is"
-                        " now older than the refresh interval"
-                    )
-            except Exception as e:
-                logger.error(f"CRL refresh error: {e}")
-            # Every cycle, whatever happened above. A refresh that keeps
-            # failing is only an outage once nextUpdate passes, and the
-            # remaining margin is the thing worth escalating on.
-            log_crl_expiry(cfg)
+                refresh_once()
+            # At every look, so a session that outlived a refresh is found.
+            # OpenVPN re-reads the CRL at each handshake itself.
+            if proc_manager.end_revoked:
+                try:
+                    proc_manager.end_revoked()
+                except Exception as e:
+                    logger.error(f"Revocation check error: {e}")
 
     thread = threading.Thread(target=refresh_loop, daemon=True)
     thread.start()
     logger.info(
         f"CRL auto-refresh enabled, {how}",
         interval_hours=interval_hours,
-        poll_seconds=poll_seconds if polling else 0,
+        poll_seconds=poll_seconds,
     )
     # The loop sleeps before its first pass, so without this a CRL that is
     # already expired at startup goes unreported for a whole interval.

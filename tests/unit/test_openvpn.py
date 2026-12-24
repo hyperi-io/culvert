@@ -6,6 +6,7 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
+import signal
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -482,7 +483,7 @@ class TestStartServerReadiness:
             "start",
             lambda name, cmd, daemon=False: real_start(name, ["sleep", "30"], daemon),
         )
-        monkeypatch.setattr(openvpn_mod.signal, "pause", pause)
+        monkeypatch.setattr(signal, "pause", pause)
         monkeypatch.setattr(Path, "mkdir", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(openvpn_mod, "SERIALS_DIR", tmp_path)
         health.set_started(False)
@@ -518,6 +519,23 @@ class TestStartServerReadiness:
         with pytest.raises(self.StoppedError):
             openvpn_mod.start_server(cfg, manager)
         assert health.is_ready() is True
+
+    def test_a_handled_signal_leaves_the_server_waiting(
+        self, serving, manager, monkeypatch
+    ):
+        """pause() returns after a SIGHUP, and returning here ends the container."""
+        cfg, _ = serving
+        cfg.stunnel_conf.write_text("cert = x")
+        handled = iter(["SIGHUP"])
+
+        def pause():
+            if next(handled, None) is None:
+                raise self.StoppedError
+
+        monkeypatch.setattr(signal, "pause", pause)
+
+        with pytest.raises(self.StoppedError):
+            openvpn_mod.start_server(cfg, manager)
 
     def test_missing_stunnel_config_is_not_ready(self, serving, manager):
         cfg, health = serving

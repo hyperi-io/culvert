@@ -18,7 +18,6 @@ Environment Variables:
 
 import argparse
 import os
-import signal
 import sys
 from pathlib import Path
 
@@ -146,7 +145,7 @@ def run_server(cfg: Config) -> None:
     else:
         logger.info("WireGuard-only mode -- waiting for signals")
         mark_serving(proc_manager)
-        signal.pause()
+        proc_manager.wait_for_signals()
 
 
 def main() -> None:

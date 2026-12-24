@@ -123,6 +123,23 @@ def _recorded_serial(serials_dir: Path, session: dict[str, str]) -> int | None:
         return None
 
 
+def _list_sessions(
+    socket_path: Path, password: str, timeout: float
+) -> list[dict[str, str]]:
+    """Return the listener's live sessions, one mapping a CLIENT_LIST row."""
+    columns: list[str] = []
+    sessions: list[dict[str, str]] = []
+    for line in _ask(socket_path, "status 3", password, timeout):
+        fields = line.split("\t")
+        if fields[:2] == ["HEADER", "CLIENT_LIST"]:
+            columns = fields[2:]
+        elif fields[0] == "CLIENT_LIST":
+            sessions.append(dict(zip(columns, fields[1:], strict=False)))
+    if not columns:
+        raise ManagementError("its status reply held no client list")
+    return sessions
+
+
 def end_revoked_sessions(
     listener: str,
     revoked: set[int],
@@ -130,46 +147,59 @@ def end_revoked_sessions(
     password_file: Path = PASSWORD_FILE,
     serials_dir: Path = SERIALS_DIR,
     timeout: float = TIMEOUT_SECONDS,
+    *,
+    unrecorded: bool = True,
 ) -> None:
-    """End the listener's sessions on a revoked certificate, and any it can't match.
+    """End the listener's sessions on a revoked certificate.
 
-    A session with no recorded serial may be on a revoked certificate, so it is
-    ended too: a good client reconnects and a revoked one is refused.
+    With unrecorded, a session with no recorded serial is ended too, because it
+    may be on a revoked certificate: a good client reconnects and a revoked one
+    is refused.
 
     Raises:
         OSError: The socket can't be reached or stops answering.
-        ManagementError: It answered without a client list.
+        ManagementError: It lists no clients, or keeps one it was told to end.
 
     """
     socket_path = management_socket(run_dir, listener)
     password = _password(password_file)
-    columns: list[str] = []
-    for line in _ask(socket_path, "status 3", password, timeout):
-        fields = line.split("\t")
-        if fields[:2] == ["HEADER", "CLIENT_LIST"]:
-            columns = fields[2:]
-        if fields[0] != "CLIENT_LIST":
-            continue
-        session = dict(zip(columns, fields[1:], strict=False))
+    refused: set[str] = set()
+    for session in _list_sessions(socket_path, password, timeout):
         serial = _recorded_serial(serials_dir, session)
-        if serial is not None and serial not in revoked:
+        if serial is None and unrecorded:
+            why = "no record of its serial"
+        elif serial in revoked:
+            why = "certificate revoked"
+        else:
             continue
-        why = "no record of its serial" if serial is None else "certificate revoked"
+        client = session.get("Client ID", "")
         # client-kill tells the client to reconnect at once. `kill <name>` leaves
         # it waiting out its ping-restart, a minute by default.
-        reply = _ask(
-            socket_path, f"client-kill {session.get('Client ID')}", password, timeout
-        )
-        logger.info(
-            f"Ending {session.get('Common Name')}'s session on {listener},"
-            f" {why}: {reply[-1]}"
-        )
-    if not columns:
-        raise ManagementError("its status reply held no client list")
+        reply = _ask(socket_path, f"client-kill {client}", password, timeout)[-1]
+        if reply.startswith("SUCCESS:"):
+            logger.info(
+                f"Ending {session.get('Common Name')}'s session on {listener},"
+                f" {why}: {reply}"
+            )
+        else:
+            refused.add(client)
+    if not refused:
+        return
+    # The command also fails for a client that left after it was listed.
+    listed = {
+        s.get("Client ID") for s in _list_sessions(socket_path, password, timeout)
+    }
+    if kept := refused & listed:
+        raise ManagementError(f"it would not end client {', '.join(sorted(kept))}")
 
 
 class RevocationCheck:
-    """End the sessions a changed CRL revokes, and leave every other one up."""
+    """End the sessions the CRL revokes, and leave every other one up.
+
+    Each call ends every session whose recorded serial the CRL holds. A session
+    with no record is ended once for each new serial, so a server on its own
+    templates is not cycled at every call. A listener that fails stays due.
+    """
 
     def __init__(
         self,
@@ -184,29 +214,64 @@ class RevocationCheck:
         self._proc_manager = proc_manager
         self._paths = (run_dir, password_file, serials_dir)
         self._seen = revoked_serials(cfg.pki_dir)
+        # Listeners whose unrecorded sessions are still to be ended.
+        self._due: set[str] = set()
+        # A failure is logged once, and a signal refused once isn't sent again.
+        self._failing: set[str] = set()
+        self._unsignallable: set[str] = set()
         self._lock = threading.Lock()
 
     def __call__(self) -> None:
-        """Read the CRL, and act when it revokes a certificate it didn't before."""
+        """Read the CRL, and end what it revokes on every listener."""
         with self._lock:
             revoked = revoked_serials(self._pki_dir)
-            if not (newly := revoked - self._seen):
+            live = [
+                name
+                for name, proc in list(self._proc_manager.processes.items())
+                if name.startswith("openvpn-") and proc.poll() is None
+            ]
+            if newly := revoked - self._seen:
+                logger.info("CRL revokes new certificates", count=len(newly))
+                self._due.update(live)
+            self._seen = revoked
+            if not revoked:
+                self._due.clear()
+                self._failing.clear()
                 return
-            logger.info("CRL revokes new certificates", count=len(newly))
             serials = {int(serial, 16) for serial in revoked}
-            for name, proc in list(self._proc_manager.processes.items()):
-                if not name.startswith("openvpn-") or proc.poll() is not None:
-                    continue
-                listener = name.removeprefix("openvpn-")
-                try:
-                    end_revoked_sessions(listener, serials, *self._paths)
-                except (OSError, ManagementError) as exc:
+            for name in live:
+                self._end_on(name, serials)
+
+    def _end_on(self, name: str, serials: set[int]) -> None:
+        """End one listener's revoked sessions, or leave it due for the next call."""
+        listener = name.removeprefix("openvpn-")
+        due = name in self._due
+        try:
+            end_revoked_sessions(listener, serials, *self._paths, unrecorded=due)
+        except (OSError, ManagementError) as exc:
+            if not (due and self._restart(name, exc)):
+                if name not in self._failing:
+                    self._failing.add(name)
                     logger.warning(
-                        f"Cannot end sessions on {name} one by one: {exc}. Restarting"
-                        " it, so every client on it reconnects through the new CRL."
+                        f"Cannot end revoked sessions on {name}: {exc}."
+                        " Trying again at the next check."
                     )
-                    self._proc_manager.end_all_sessions(name)
-            self._seen |= revoked
+                return
+        self._due.discard(name)
+        self._failing.discard(name)
+
+    def _restart(self, name: str, why: Exception) -> bool:
+        """Restart a listener so every client reconnects. False where it can't be."""
+        if name in self._unsignallable:
+            return False
+        logger.warning(
+            f"Cannot end sessions on {name} one by one: {why}. Restarting it, so"
+            " every client on it reconnects through the new CRL."
+        )
+        if self._proc_manager.end_all_sessions(name):
+            return True
+        self._unsignallable.add(name)
+        return False
 
 
 def kill_client_sessions(

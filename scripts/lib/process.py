@@ -23,7 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NoReturn
 
 from scalo.logger import logger
 
@@ -354,12 +354,21 @@ class ProcessManager:
             if name in RELOADS_ON_SIGHUP and proc.poll() is None:
                 self._send(name, proc, signal.SIGHUP)
 
-    def end_all_sessions(self, name: str) -> None:
+    def end_all_sessions(self, name: str) -> bool:
         """Soft-restart an OpenVPN listener, so each of its clients reconnects.
 
-        SIGUSR1 keeps the config it holds, and re-reads the CRL.
+        SIGUSR1 keeps the config it holds, and re-reads the CRL. False where the
+        signal isn't allowed.
         """
-        self._send(name, self.processes[name], signal.SIGUSR1)
+        return self._send(name, self.processes[name], signal.SIGUSR1)
+
+    def wait_for_signals(self) -> NoReturn:
+        """Wait until a signal's handler ends the process.
+
+        pause() returns after any handled signal, a SIGHUP included.
+        """
+        while True:
+            signal.pause()
 
     def start(
         self,

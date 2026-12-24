@@ -136,6 +136,8 @@ class FakeManagement:
             self.handled.set()
 
     def _handle(self, conn) -> None:
+        if self.mode == "hang-up":
+            return
         if self.mode == "silent":
             conn.recv(1)
             return
