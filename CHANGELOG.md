@@ -3,6 +3,17 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.1.37](https://github.com/hyperi-io/culvert/compare/v2.1.36...v2.1.37) (2026-12-24)
+
+### Bug Fixes
+
+* end only the revoked client's sessions ([0cb70db](https://github.com/hyperi-io/culvert/commit/0cb70dbd7841c236ca0bcda75841178bc5cc8061))
+* **network:** keep one copy of each rule across restarts ([b87963f](https://github.com/hyperi-io/culvert/commit/b87963f937a015e52f8360c2bc846fcb6fa61dbc))
+* **oauth2:** start the OIDC helper after OpenVPN ([4bdc70c](https://github.com/hyperi-io/culvert/commit/4bdc70c8eb12a481138d61d10823a19be899c373)), closes [#135](https://github.com/hyperi-io/culvert/issues/135)
+* **oauth2:** warn when a sign-in gate is off ([155ec56](https://github.com/hyperi-io/culvert/commit/155ec56f3799130213b733984bffae077b27e9de))
+* sign with SHA-384 and start without a CRL ([2bb699a](https://github.com/hyperi-io/culvert/commit/2bb699ab38ba29686fb47985b086cb4197899ada))
+* **test:** run iptables and wg without stubs ([0ee64a1](https://github.com/hyperi-io/culvert/commit/0ee64a1fa37cb3b8335b51bef7b912e4efd0cc85)), closes [#138](https://github.com/hyperi-io/culvert/issues/138)
+
 ## [2.1.36](https://github.com/hyperi-io/culvert/compare/v2.1.35...v2.1.36) (2026-12-23)
 
 ### Bug Fixes
