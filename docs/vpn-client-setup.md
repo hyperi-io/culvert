@@ -5,18 +5,18 @@ This guide covers installing and configuring OpenVPN and WireGuard clients on Li
 Each client's minimum version:
 
 | Client | Minimum Version | OAuth2/SSO Support | Download |
-|--------|-----------------|-------------------|----------|
-| **OpenVPN Connect** | 3.4.0+ | Yes | <https://openvpn.net/client/> |
-| **OpenVPN GUI (Windows)** | 2.6.0+ | Yes | <https://openvpn.net/community-downloads/> |
-| **OpenVPN (Linux CLI)** | 2.6.0+ | No (certificates) | <https://openvpn.net/community-downloads/> |
-| **Tunnelblick (macOS)** | 3.8.8+ | No (certificates) | <https://tunnelblick.net/> |
-| **WireGuard** | Any | N/A (key-based) | <https://www.wireguard.com/install/> |
+|---|---|---|---|
+| OpenVPN Connect | 3.4.0+ | Yes | <https://openvpn.net/client/> |
+| OpenVPN GUI (Windows) | 2.6.0+ | Yes | <https://openvpn.net/community-downloads/> |
+| OpenVPN (Linux CLI) | 2.6.0+ | No (certificates) | <https://openvpn.net/community-downloads/> |
+| Tunnelblick (macOS) | 3.8.8+ | No (certificates) | <https://tunnelblick.net/> |
+| WireGuard | Any | N/A (key-based) | <https://www.wireguard.com/install/> |
 
 If your organisation uses OAuth2/OIDC SSO (e.g., Microsoft Entra ID, Okta, Google), use OpenVPN Connect 3.4.0+ or OpenVPN GUI 2.6.0+ (Windows). These clients support the web-based OAuth2 authentication flow required for SSO. When connecting, your browser will open to complete authentication.
 
 Certificate authentication without SSO works with any OpenVPN 2.6+ client.
 
-WireGuard uses key-based authentication and does not support OAuth2/SSO. Keys are distributed via configuration files provided by the VPN administrator.
+WireGuard uses key-based authentication and doesn't support OAuth2/SSO. Keys are distributed via configuration files provided by the VPN administrator.
 
 ---
 
@@ -25,7 +25,7 @@ WireGuard uses key-based authentication and does not support OAuth2/SSO. Keys ar
 OpenVPN files:
 
 | File | Protocol | Use Case |
-|------|----------|----------|
+|---|---|---|
 | `*-udp-split.ovpn` | UDP 1194 | **Recommended** - Fastest, split tunnel |
 | `*-udp-full.ovpn` | UDP 1194 | All traffic through VPN |
 | `*-tcp-split.ovpn` | TCP 1194 | Fallback when UDP blocked |
@@ -34,17 +34,19 @@ OpenVPN files:
 | `*-https-full.ovpn` | TCP 443 (stunnel) | over HTTPS, all traffic |
 | `*-stunnel.conf` | - | stunnel config for HTTPS tunnel |
 
+With `CULVERT_FULL_TUNNEL=true` on the server, OpenVPN `-split` files send all traffic through the VPN too: the server pushes the default route.
+
 WireGuard configs come in a folder with your name, because the file name is the
 name of the tunnel and Linux and Android allow it 15 characters.
 
 | File | Protocol | Use Case |
-|------|----------|----------|
+|---|---|---|
 | `wg-split.conf` | UDP 51820 | **Recommended** - split tunnel |
 | `wg-full.conf` | UDP 51820 | All traffic through VPN |
 | `wg-https-split.conf` | WSS 4443 (wstunnel) | over HTTPS, split tunnel |
 | `wg-https-full.conf` | WSS 4443 (wstunnel) | over HTTPS, all traffic |
 
-The same `.ovpn` works on a laptop and a phone at once. WireGuard does not: a
+The same `.ovpn` works on a laptop and a phone at once, unless the server sets `CULVERT_ALLOW_SHARED_CLIENTS=false`. WireGuard doesn't: a
 key connects from one place at a time, so you get a set of files per device -
 `wg-split.conf` for the first, `wg2-split.conf` for the second. Load one set
 per device, or they will keep knocking each other offline.
@@ -56,7 +58,7 @@ Which to use:
 3. If UDP blocked, try OpenVPN TCP (TCP 1194)
 4. If still blocked, run the VPN over HTTPS - WireGuard via wstunnel (WSS 4443) or OpenVPN via stunnel (TCP 443)
 
-These files are a snapshot of the server's settings when they were issued. Ask your administrator for a fresh set after the server's address, ports, DNS, MTU, routes or keys change. Restarting the server does not update a file imported on a device earlier.
+These files are a snapshot of the server's settings when they were issued. Ask your administrator for a fresh set after the server's address, ports, DNS, MTU, routes or keys change. Restarting the server doesn't update a file imported on a device earlier.
 
 ---
 
@@ -126,7 +128,7 @@ captive portals, cloud egress policy.
 
 To on-path inspection the traffic is TLS on 443 (or 4443) presenting a valid
 certificate for your server name, so a network that drops "things that look
-like OpenVPN or WireGuard" does not see either. It is NOT tested against, and
+like OpenVPN or WireGuard" doesn't see either. It is NOT tested against, and
 makes no claim about, a censor that actively probes your endpoint or does
 traffic-flow analysis on timing, volume and connection duration. Treat this as
 "indistinguishable from HTTPS at a glance", not as invisibility, and do not rely
@@ -135,6 +137,8 @@ on it where being wrong puts you at personal risk.
 ### OpenVPN over HTTPS (stunnel)
 
 The `*-https-*.ovpn` configs connect to stunnel on `127.0.0.1:1195`, and stunnel wraps the session in TLS to the server on port 443. No OpenVPN client starts stunnel for you: run it with the matching `*-stunnel.conf` first. The OpenVPN sections below show it per platform.
+
+A full tunnel would route stunnel's connection into the tunnel it carries, and the `.ovpn` files name no route for the server. Route the server's address through your gateway first, for example `sudo ip route add 203.0.113.10 via 192.168.1.1` on Linux.
 
 ### WireGuard over HTTPS: install wstunnel
 
@@ -164,8 +168,6 @@ The HTTPS-tunnel configs (`wg-https-*.conf`) need wstunnel on your machine.
    lines give the macOS and Windows forms.
 
 2. Then import and activate the `wg-https-*.conf` config in your WireGuard client
-
-3. The VPN traffic is tunnelled over WebSocket/TLS on port 4443, which looks like normal HTTPS to firewalls
 
 ### WireGuard over HTTPS: one script (Linux/macOS)
 
@@ -233,8 +235,6 @@ sudo killall openvpn  # To disconnect
 
 ### HTTPS Tunnel (stunnel + OpenVPN)
 
-The HTTPS tunnel wraps OpenVPN in TLS on port 443, so on the wire it is an ordinary HTTPS session. That gets it through networks that permit web traffic and nothing else, and past filters that block VPN protocols by signature.
-
 ```bash
 # Install stunnel: Ubuntu/Debian, Fedora/RHEL, Arch
 sudo apt install -y stunnel4
@@ -277,6 +277,9 @@ sudo systemctl status openvpn-client@culvert
 ```
 
 For the HTTPS tunnel, run stunnel as a separate service and make the OpenVPN unit depend on it:
+
+<details>
+<summary>Commands for the two systemd units</summary>
 
 ```bash
 sudo tee /etc/systemd/system/stunnel-vpn.service << 'EOF'
@@ -323,6 +326,8 @@ sudo systemctl status stunnel-vpn.service
 sudo systemctl status openvpn-client@culvert-https
 ```
 
+</details>
+
 ---
 
 ## OpenVPN on macOS and Windows
@@ -340,7 +345,7 @@ If OAuth2/SSO is enabled, your browser will open for authentication.
 
 ### macOS: Tunnelblick or the command line (certificates without SSO)
 
-[Tunnelblick](https://tunnelblick.net/) is a free, open-source OpenVPN GUI for macOS, minimum version 3.8.8. Install it, double-click the `.ovpn` file to import it, then pick "Connect" for the configuration from the menu bar icon. Tunnelblick does not support OAuth2/SSO or stunnel, so use it for direct UDP/TCP connections with a certificate.
+[Tunnelblick](https://tunnelblick.net/) is a free, open-source OpenVPN GUI for macOS. Install it (minimum in the table above), double-click the `.ovpn` file to import it, then pick "Connect" for the configuration from the menu bar icon. Tunnelblick doesn't support OAuth2/SSO or stunnel, so use it for direct UDP/TCP connections with a certificate.
 
 ```bash
 # Command line, via Homebrew
@@ -355,14 +360,14 @@ sudo /opt/homebrew/sbin/openvpn --config alice-https-split.ovpn
 
 ### Windows: OpenVPN Connect or OpenVPN GUI
 
-OpenVPN Connect (<https://openvpn.net/client/>, minimum 3.4.0) supports OAuth2/SSO:
+OpenVPN Connect (<https://openvpn.net/client/>) supports OAuth2/SSO:
 
 1. Download and install OpenVPN Connect
 2. Open the app and click **Import Profile** -> **FILE**
 3. Select your `.ovpn` file
 4. Click **Connect**
 
-OpenVPN GUI (<https://openvpn.net/community-downloads/>, minimum 2.6.0) supports OAuth2/SSO as well:
+OpenVPN GUI (<https://openvpn.net/community-downloads/>) supports OAuth2/SSO as well:
 
 1. Download and install OpenVPN (includes GUI)
 2. Copy `.ovpn` file to `C:\Users\<username>\OpenVPN\config\`
@@ -427,7 +432,7 @@ WireGuard:
 - "Handshake did not complete": check that the server is reachable on port 51820 (or 4443 for the HTTPS tunnel)
 - DNS not working: check DNS settings in the `.conf` file
 - Connected but no internet: try the split tunnel config instead of full tunnel
-- wstunnel connection refused: WireGuard over HTTPS must be enabled on the server (`CULVERT_WG_HTTPS_TUNNEL_ENABLED=true`)
+- wstunnel reports "connection refused": WireGuard over HTTPS must be enabled on the server (`CULVERT_WG_HTTPS_TUNNEL_ENABLED=true`)
 - wstunnel upgrade rejected: the server's path prefix changed, so reissue the config
 
 ## WireGuard in a container: handshake succeeds but nothing flows
@@ -468,7 +473,7 @@ Split against full tunnel:
 ## Security Notes and Support
 
 - Keep `.ovpn` and `.conf` files secure - they contain your VPN credentials or keys
-- OpenVPN uses TLS 1.3 with AES-256-GCM encryption and hybrid ML-KEM key exchange
+- OpenVPN uses TLS 1.3 with AES-256-GCM encryption, and hybrid ML-KEM key exchange with clients that support it
 - tls-crypt-v2 provides metadata protection and DoS mitigation
 - HTTPS tunnel adds an additional layer of TLS 1.3 encryption
 - WireGuard uses ChaCha20-Poly1305 encryption with Curve25519 key exchange

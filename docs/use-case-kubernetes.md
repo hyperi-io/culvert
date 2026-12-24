@@ -7,7 +7,7 @@ version, so chart `X.Y.Z` deploys image `vX.Y.Z`. Nothing is cloned to
 install it. The `tests/k8s` tier installs these values on a live cluster, run by
 hand rather than in CI.
 
-The chart runs one replica by default, and the PKI volume makes its rollout Recreate. So an upgrade disconnects every client until the new pod is up. OpenVPN on external PKI can [run several pods](#8-several-pods).
+The chart runs one replica by default, and the PKI volume makes its rollout Recreate. So an upgrade disconnects every client until the new pod is up. OpenVPN on external PKI can [run several pods](#8-several-pods), and so can [WireGuard](#9-wireguard-on-several-pods) with a shared key.
 
 ## 1. A namespace the pod is allowed in
 
@@ -26,6 +26,9 @@ kubectl label namespace vpn pod-security.kubernetes.io/enforce=privileged
 The chart renders the pod from culvert's contract and nothing more. The tun
 device, `ip_forward`, the config file and the opt-in listeners all come from
 values. Write this as `values.yaml`:
+
+<details>
+<summary>values.yaml for the install</summary>
 
 ```yaml
 # Mount `config` as the single file /etc/vpn/profiles/culvert.yaml, so the
@@ -80,6 +83,8 @@ extraPorts:
   - { name: client-download, port: 8443, protocol: TCP, public: true }
 ```
 
+</details>
+
 Then install the release you want. `helm show chart
 oci://ghcr.io/hyperi-io/charts/culvert` prints the newest:
 
@@ -102,7 +107,7 @@ Four notes on the values:
 On a kubelet started with `--allowed-unsafe-sysctls net.ipv4.ip_forward` you can
 drop the init container and set `podSecurityContext.sysctls` instead.
 
-## 3. The PKI volume
+### 3. The PKI volume
 
 The chart renders a `culvert-pki` PersistentVolumeClaim (1Gi, ReadWriteOnce)
 by default and mounts it at `/etc/vpn/pki`. It holds the CA, the CRL and the
@@ -149,14 +154,14 @@ that must agree: the `CULVERT_*` switch in `extraEnv`, and its `extraPorts`
 entry so the port reaches the Service.
 
 | Port name | Port | Switch | Notes |
-|-----------|------|--------|-------|
+|---|---|---|---|
 | `openvpn-tcp` | 1194/TCP | `CULVERT_TCP_ENABLED=true` | TCP fallback |
 | `openvpn-https` | 443/TCP | `CULVERT_HTTPS_ENABLED=true` | OpenVPN over HTTPS (stunnel) |
 | `wg-https` | 4443/TCP | `CULVERT_WG_HTTPS_TUNNEL_ENABLED=true` | WireGuard over HTTPS (wstunnel) |
 | `oauth2-udp` | 9000/TCP | `CULVERT_OAUTH2_ENABLED=true` | OIDC callback for the UDP listener |
 | `oauth2-https` | 9001/TCP | `CULVERT_OAUTH2_ENABLED=true` | OIDC callback for the HTTPS listener |
 | `oauth2-tcp` | 9002/TCP | `CULVERT_OAUTH2_ENABLED=true` | OIDC callback for the TCP listener |
-| `client-download` | 8443/TCP | `CULVERT_CLIENT_DOWNLOAD_ENABLED=true` | Needs `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and a bearer token |
+| `client-download` | 8443/TCP | `CULVERT_CLIENT_DOWNLOAD_ENABLED=true` | `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and a token |
 
 WireGuard is the exception. Set `config.protocol` to `wireguard` or `both` and
 the chart opens `51820/UDP` itself, with no `extraPorts` entry.
@@ -244,16 +249,16 @@ extraVolumeMounts:
     readOnly: true
 ```
 
-`ca.crt`, `server.crt` and `server.key` are required. `crl.pem` and `tc.key` are
-optional, so drop their paths if the Secret does not hold them. With no
-`tc.key` the server mints a tls-crypt-v2 key, and a client config works
+`ca.crt`, `server.crt` and `server.key` are required. OpenVPN needs `crl.pem` as
+well, because its server config names the file and it won't start without it.
+`tc.key` is optional, so drop its path if the Secret holds none. The server then mints a tls-crypt-v2 key, and a client config works
 against the server that issued it and no other.
 
 The fetched files are checked as one set before any is written: the server
 certificate must verify against `ca.crt` and be in date, `server.key` must be its
 key, `crl.pem` must be signed by `ca.crt`, and `tc.key` must be a tls-crypt-v2
 server key. If any check fails, nothing is written and the server starts on the
-files in its PKI volume.
+files in its PKI volume, or stops if it holds none.
 
 Detail is in [External PKI in the README](../README.md#configuration) and the
 External PKI section of [.env.example](../.env.example).
@@ -265,8 +270,8 @@ External PKI section of [.env.example](../.env.example).
   independent of the metrics toggle.
 - Metrics: the pod has `prometheus.io/scrape`, `prometheus.io/port` and
   `prometheus.io/path` annotations. `/metrics` serves when
-  `CULVERT_METRICS_ENABLED=true`, and the annotations stay with metrics off
-  ([#74](https://github.com/hyperi-io/culvert/issues/74)).
+  `CULVERT_METRICS_ENABLED=true`. The annotations stay on with metrics off, so
+  set `telemetry.prometheus.scrape: false` then.
 - Stop: on SIGTERM readiness drops and OpenVPN stops, which tells its UDP
   clients to reconnect. Every child gets 15 seconds to exit, inside a 30 second
   termination grace period. A `CULVERT_DRAIN_SECONDS` above 0 holds that back,
@@ -275,7 +280,7 @@ External PKI section of [.env.example](../.env.example).
 
 ## 8. Several pods
 
-Several pods can serve behind one address when they load one identity from the Secret in section 6. For OpenVPN it needs all five files, `tc.key` and `crl.pem` included. For WireGuard it needs two more, [below](#wireguard). Add this to `values.yaml`:
+Several pods can serve behind one address when they load one identity from the Secret in section 6. For OpenVPN it needs all five files, `tc.key` and `crl.pem` included. For WireGuard it needs two more, [in section 9](#9-wireguard-on-several-pods). Add this to `values.yaml`:
 
 ```yaml
 # Each pod reads its PKI from the Secret, so none needs the volume.
@@ -303,7 +308,7 @@ An OpenVPN pod's tunnel network is the same as every other pod's, so two clients
 
 To revoke an OpenVPN client, update `crl.pem` in the Secret. Kubernetes copies the change to each pod in about a minute, and each pod looks for it every `CULVERT_CRL_POLL_SECONDS` (60). A new revocation disconnects every OpenVPN client on the pod, and all but the revoked one reconnect.
 
-### WireGuard
+## 9. WireGuard on several pods
 
 Add the server key and the peers file to the Secret, as `wg.key` and `wg-peers.conf`, and name both under `extraEnv`. One without the other stops the pod at start:
 

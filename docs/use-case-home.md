@@ -33,7 +33,9 @@ no default image, so name the one to run. Pin it by digest, which
 `docker buildx imagetools inspect ghcr.io/hyperi-io/culvert:<version>` prints:
 
 ```bash
-CULVERT_IMAGE=ghcr.io/hyperi-io/culvert:<version>@sha256:<digest> docker compose up -d
+CULVERT_IMAGE=ghcr.io/hyperi-io/culvert:<version>@sha256:<digest> \
+  CULVERT_PROFILE=home CULVERT_SERVER_CN=vpn.yourdomain.example \
+  docker compose up -d
 ```
 
 ## 2. Open UDP 1194 to the host
@@ -108,9 +110,9 @@ the clients volume on port 8443, and each request needs the header
 takes `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and `-p 127.0.0.1:8443:8443/tcp`.
 It speaks plain HTTP unless `CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and
 `CULVERT_CLIENT_DOWNLOAD_TLS_KEY` are set, so put a TLS-terminating proxy in
-front before exposing it further. The repo's compose file does not pass the
-bind address or the TLS pair through, so add them to its `environment:` list
-first.
+front before exposing it further. The repo's compose file passes the bind
+address and the TLS pair through. Its commented `8443` port line publishes on
+every host interface, so prefix it with `127.0.0.1:` unless TLS is on.
 
 Related pages:
 

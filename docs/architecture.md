@@ -56,7 +56,7 @@ config:
 ---
 flowchart LR
     accTitle: L3 Components -- culvert
-    accDescr: VPN clients reach OpenVPN or WireGuard. The servers route client traffic to the site networks. OpenVPN can hand sign-in to openvpn-auth-oauth2 and an OIDC provider, an external PKI can supply certificates, and one listener serves health and metrics to a collector.
+    accDescr: VPN clients reach OpenVPN or WireGuard, directly or through stunnel and wstunnel. The servers route client traffic to the site networks. OpenVPN can hand sign-in to openvpn-auth-oauth2 and an OIDC provider, an external PKI can supply certificates, and one listener serves health and metrics to a collector.
     clients("<b>VPN clients</b>")
     subgraph servers["Culvert"]
         direction LR
@@ -64,6 +64,10 @@ flowchart LR
         oauth2("<b>openvpn-auth-oauth2</b><br/><span>OIDC sign-in, opt-in</span>")
         wireguard("<b>WireGuard wg0</b><br/><span>UDP 51820</span>")
         observability("<b>Health and metrics</b><br/><span>one listener, 9090</span>")
+        stunnel("<b>stunnel</b><br/><span>TLS 443, opt-in</span>")
+        wstunnel("<b>wstunnel</b><br/><span>TLS 4443, opt-in</span>")
+        stunnel -.-> openvpn
+        wstunnel -.-> wireguard
         openvpn -.-> oauth2
         wireguard ~~~ observability
     end
@@ -73,7 +77,7 @@ flowchart LR
     servers -->|routed traffic| networks
     servers -.->|certificates,<br/>sign-in, metrics| external
     class clients,networks,external ext
-    class openvpn,oauth2,wireguard,observability part
+    class openvpn,oauth2,wireguard,observability,stunnel,wstunnel part
   classDef ext fill:#F4F6F8,stroke:#94A3B8,stroke-width:1.5px,stroke-dasharray:5 4,color:#0F172A
   classDef ingest fill:#FFFFFF,stroke:#0E8A7D,stroke-width:3px,color:#0F172A
   classDef xform fill:#FFFFFF,stroke:#7B4FB0,stroke-width:3px,color:#0F172A
@@ -163,7 +167,7 @@ flowchart LR
         stunnel("<b>stunnel</b><br/><span>TLS in front of OpenVPN</span>")
         wstunnel("<b>wstunnel</b><br/><span>TLS in front of WireGuard</span>")
     end
-    openvpn("<b>OpenVPN</b><br/><span>UDP and TCP 1194</span>")
+    openvpn("<b>OpenVPN</b><br/><span>own listener, localhost 1195</span>")
     wireguard("<b>WireGuard wg0</b><br/><span>UDP 51820</span>")
     clients -.->|HTTPS-only egress| tls
     stunnel -.-> openvpn
@@ -190,25 +194,29 @@ flowchart LR
 
 ## Components
 
+Each part, its port and what starts it. OpenVPN listens on UDP while `CULVERT_UDP_ENABLED` is true (the default) and on TCP once `CULVERT_TCP_ENABLED=true`. openvpn-auth-oauth2 runs once for each enabled OpenVPN listener whose `CULVERT_OAUTH2_*_ENABLED` is true, and each of those defaults to `CULVERT_OAUTH2_ENABLED`.
+
 | Part | Port | Runs when | Its page |
 |---|---|---|---|
-| OpenVPN | `1194/udp`, `1194/tcp` | `CULVERT_PROTOCOL` is `openvpn` (the default) or `both`. UDP while `CULVERT_UDP_ENABLED` is true (the default), TCP once `CULVERT_TCP_ENABLED=true` | [Client setup](vpn-client-setup.md) |
+| OpenVPN | `1194/udp`, `1194/tcp` | `CULVERT_PROTOCOL` is `openvpn` (default) or `both` | [Client setup](vpn-client-setup.md) |
 | stunnel | `443/tcp` | OpenVPN runs and `CULVERT_HTTPS_ENABLED=true` | [Travel](use-case-travel.md) |
-| openvpn-auth-oauth2 | `9000-9002/tcp` | one per OpenVPN listener with its `CULVERT_OAUTH2_*_ENABLED` true, each defaulting to `CULVERT_OAUTH2_ENABLED` | [Corporate](use-case-corporate.md) |
+| openvpn-auth-oauth2 | `9000-9002/tcp` | OIDC is on for an OpenVPN listener | [Corporate](use-case-corporate.md) |
 | WireGuard wg0 | `51820/udp` | `CULVERT_PROTOCOL` is `wireguard` or `both` | [Client setup](vpn-client-setup.md) |
-| wstunnel | `4443/tcp` | WireGuard runs and `CULVERT_WG_HTTPS_TUNNEL_ENABLED=true` | [Travel](use-case-travel.md) |
-| Health and metrics | `9090/tcp` | always, with `/metrics` once `CULVERT_METRICS_ENABLED=true` | [Kubernetes](use-case-kubernetes.md) |
+| wstunnel | `4443/tcp` | WireGuard runs, `CULVERT_WG_HTTPS_TUNNEL_ENABLED=true` | [Travel](use-case-travel.md) |
+| Health and metrics | `9090/tcp` | always (`/metrics` with `CULVERT_METRICS_ENABLED=true`) | [Kubernetes](use-case-kubernetes.md) |
 
 ## External dependencies
+
+What culvert needs from outside the image. External PKI goes through scalo secrets. OTLP push needs `CULVERT_OTEL_ENABLED` and `CULVERT_OTEL_ENDPOINT`. The `ovpn` module is in Linux from 6.16, and ovpn-backports builds it on older kernels.
 
 | Dependency | Needed | Choices |
 |---|---|---|
 | A TUN device and `NET_ADMIN` | always | the host's |
 | Site networks | always | whatever the routes and `CULVERT_*` routing settings name |
-| PKI | always | local Easy-RSA, or external through scalo secrets: a file mount, OpenBao or AWS Secrets Manager |
+| PKI | always | local Easy-RSA, or a file mount, OpenBao or AWS |
 | OIDC provider | with `CULVERT_OAUTH2_ENABLED` | any OIDC provider |
-| Metrics collector | with metrics on | Prometheus scrape, or OTLP push with `CULVERT_OTEL_ENABLED` and `CULVERT_OTEL_ENDPOINT` |
-| `ovpn` kernel module | for DCO, optional | the host's: in Linux from 6.16, ovpn-backports on older kernels ([performance](performance.md)) |
+| Metrics collector | with metrics on | Prometheus scrape, or OTLP push |
+| `ovpn` kernel module | for DCO, optional | the host's ([performance](performance.md)) |
 
 The image keeps `wg` and `wg-quick` in `/usr/local/bin`, because a host's AppArmor profiles for the `/usr/bin` paths would deny them `/etc/vpn` in a container with no profile of its own.
 
@@ -221,13 +229,13 @@ The image keeps `wg` and `wg-quick` in `/usr/local/bin`, because a host's AppArm
 
 ## Design considerations
 
-**Security.** `CULVERT_GUARD` drops forwarded client traffic to link-local on every configuration, which on a cloud instance is the metadata service and its credentials. It guards `FORWARD` alone, so the server's own access to that service still works for external PKI on AWS. Routing control, client isolation and the egress allow-list are opt-in in `CULVERT_FWD`. The OpenVPN path ships CNSA 1.0 classical crypto with hybrid ML-KEM key exchange ([cryptography](cryptography.md)).
+**Security.** `CULVERT_GUARD` drops forwarded client traffic to link-local, which on a cloud instance is the metadata service and its credentials, unless `CULVERT_BLOCK_LINK_LOCAL=false`. It guards `FORWARD` alone, so the server's own access to that service still works for external PKI on AWS. Routing control, client isolation and the egress allow-list are opt-in in `CULVERT_FWD`. The OpenVPN path ships CNSA 1.0 classical crypto with hybrid ML-KEM key exchange ([cryptography](cryptography.md)).
 
-**Reliability.** A control the config asks for that fails to install stops the container. Serving clients while reporting a control that isn't there is the outcome being avoided. A CRL past its `nextUpdate` makes OpenVPN refuse every client, so the refresher reports remaining life on every cycle.
+**Reliability.** A control the config asks for that fails to install stops the container. Serving clients while reporting a control that isn't there is the outcome being avoided. A CRL past its `nextUpdate` makes OpenVPN refuse every client, so the refresher reports remaining life on every cycle. A restart in the same network namespace keeps one copy of each rule, and turning routing control or the link-local guard off removes its chain.
 
-**Operations.** Upgrading is a `docker pull`. Health and metrics share one port, so one published port covers the operator surface and none of it rides on a VPN listener.
+**Operations.** Upgrading is a new image and a recreated container. Health and metrics share one port, so one published port covers the operator surface and none of it rides on a VPN listener.
 
-**Performance.** AES-256-GCM is the default and ChaCha20 is offered. DCO moves the data path into the kernel where the host has the module ([performance](performance.md)).
+**Performance.** AES-256-GCM is the default, and the `mobile` profile puts ChaCha20-Poly1305 first. DCO moves the data path into the kernel where the host has the module ([performance](performance.md)).
 
 ## Why it's built this way
 
