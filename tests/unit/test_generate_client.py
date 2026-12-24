@@ -201,6 +201,15 @@ class TestOpenVpnConfigs:
         assert f"connect = {SERVER_CN}:443" in stunnel
         assert f"checkHost = {SERVER_CN}" in stunnel
 
+    def test_stunnel_takes_an_ipv6_server_without_brackets(self, run, monkeypatch):
+        """stunnel fails to resolve `[addr]:443`, and takes `addr:443`."""
+        monkeypatch.setenv("CULVERT_EXTERNAL_ENDPOINT", "[2001:db8::10]")
+
+        out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
+
+        stunnel = (out / f"{CLIENT}-stunnel.conf").read_text(encoding="utf-8")
+        assert "connect = 2001:db8::10:443\n" in stunnel
+
     def test_files_are_bundled_into_the_clients_zip(self, run):
         out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
         with zipfile.ZipFile(out / f"{CLIENT}.zip") as zf:

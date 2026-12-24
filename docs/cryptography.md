@@ -20,11 +20,16 @@ HTTPS-tunnelled listeners):
 - PKI defaults to EC P-384 certificates (`CULVERT_KEY_TYPE=ec`,
   `CULVERT_KEY_SIZE=secp384r1`), and RSA-4096 is available
   (`CULVERT_KEY_TYPE=rsa`, `CULVERT_KEY_SIZE=4096`)
+- The local CA signs certificates and CRLs with SHA-384
 - `tls-crypt-v2` wraps the TLS handshake in a pre-shared symmetric
   layer (metadata protection and DoS mitigation)
 
+## Limits
+
 The limits, for those cryptanalysis inclined:
 
+- A CA and server certificate made by an earlier release stay signed with
+  SHA-256. What that CA signs next uses SHA-384.
 - `X25519MLKEM768` stays because a client on default OpenSSL offers it and not
   `SecP384r1MLKEM1024`, and would otherwise fall back to classical P-384. To
   drop it, mount your own templates over `/etc/vpn/server/*.conf.template`.

@@ -271,7 +271,9 @@ protocolPassword = CHANGE_ME"""
 # protocolUsername = your-username
 # protocolPassword = your-password"""
         else:
-            stunnel_target = f"connect = {cfg.client_endpoint}:{cfg.https_port}"
+            # stunnel splits at the last colon, and can't resolve a bracketed IPv6.
+            host = cfg.client_endpoint.strip("[]")
+            stunnel_target = f"connect = {host}:{cfg.https_port}"
 
         # A full tunnel, asked for here or pushed by the server, would carry
         # stunnel's own connection into itself.

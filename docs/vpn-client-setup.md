@@ -138,7 +138,9 @@ on it where being wrong puts you at personal risk.
 
 The `*-https-*.ovpn` configs connect to stunnel on `127.0.0.1:1195`, and stunnel wraps the session in TLS to the server on port 443. No OpenVPN client starts stunnel for you: run it with the matching `*-stunnel.conf` first. The OpenVPN sections below show it per platform.
 
-A full tunnel would route stunnel's connection into the tunnel it carries, and the `.ovpn` files name no route for the server. Route the server's address through your gateway first, for example `sudo ip route add 203.0.113.10 via 192.168.1.1` on Linux.
+A full tunnel would route stunnel's connection into itself, so a full-tunnel HTTPS `.ovpn` names a route to the server. If yours has no `net_gateway` line, ask for a fresh set.
+
+That route is IPv4 only. For a server given as an IPv6 address, or a name that resolves to one (stunnel tries IPv6 first), add the route yourself, for example `sudo ip -6 route add 2001:db8::10 via fe80::1 dev eth0` on Linux.
 
 ### WireGuard over HTTPS: install wstunnel
 
