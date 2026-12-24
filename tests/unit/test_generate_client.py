@@ -276,6 +276,74 @@ class TestProxyMode:
         assert "protocol = connect" not in direct
 
 
+class TestRouteToTheServer:
+    """A full tunnel must not carry stunnel's own connection to the server."""
+
+    ROUTE = "255.255.255.255 net_gateway"
+
+    def _routes(self, out: Path, name: str) -> list[str]:
+        text = (out / name).read_text(encoding="utf-8")
+        return [line for line in text.splitlines() if line.endswith(self.ROUTE)]
+
+    @pytest.mark.parametrize(
+        ("env", "peer"),
+        [
+            pytest.param({}, SERVER_CN, id="name"),
+            pytest.param(
+                {"CULVERT_EXTERNAL_ENDPOINT": "203.0.113.10"},
+                "203.0.113.10",
+                id="address",
+            ),
+        ],
+    )
+    def test_an_https_full_tunnel_routes_the_server_outside(
+        self, run, monkeypatch, env, peer
+    ):
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
+
+        assert self._routes(out, f"{CLIENT}-https-full.ovpn") == [
+            f"route {peer} {self.ROUTE}"
+        ]
+        for config in ("https-split", "udp-full", "tcp-full"):
+            assert self._routes(out, f"{CLIENT}-{config}.ovpn") == [], config
+
+    def test_a_server_that_pushes_a_full_tunnel_covers_the_split_file(
+        self, run, monkeypatch
+    ):
+        monkeypatch.setenv("CULVERT_FULL_TUNNEL", "true")
+
+        out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
+
+        assert self._routes(out, f"{CLIENT}-https-split.ovpn") == [
+            f"route {SERVER_CN} {self.ROUTE}"
+        ]
+
+    def test_behind_a_proxy_the_proxy_is_routed_outside(self, run):
+        out = run(
+            "--protocol",
+            "openvpn",
+            "--config-only",
+            "--name",
+            CLIENT,
+            "--proxy",
+            "proxy.corp.example:8080",
+        )
+
+        assert self._routes(out, f"{CLIENT}-proxy-full.ovpn") == [
+            f"route proxy.corp.example {self.ROUTE}"
+        ]
+
+    def test_an_ipv6_server_gets_no_ipv4_route(self, run, monkeypatch):
+        monkeypatch.setenv("CULVERT_EXTERNAL_ENDPOINT", "[2001:db8::10]")
+
+        out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
+
+        assert self._routes(out, f"{CLIENT}-https-full.ovpn") == []
+
+
 @pytest.fixture
 def issue_client(pki, issue_cert):
     """Return a function that issues another named client's PKI material."""

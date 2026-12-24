@@ -598,7 +598,8 @@ class Config:
             external_endpoint=_as_text(s.get("external_endpoint", "")),
             ca_cn=s.get("ca_cn", ""),
             key_type=s.get("key_type", "ec"),
-            key_size=s.get("key_size", "secp384r1"),
+            # scalo types CULVERT_KEY_SIZE=4096 as an int, and Easy-RSA takes text.
+            key_size=str(s.get("key_size", "secp384r1")),
             data_ciphers=s.get("data_ciphers", "AES-256-GCM"),
             # PKI
             pki_mode=s.get("pki_mode", "local"),

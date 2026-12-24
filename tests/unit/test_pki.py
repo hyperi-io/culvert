@@ -397,6 +397,32 @@ class TestFetchExternalPki:
         with pytest.raises(SystemExit):
             init_pki(cfg)
 
+    @pytest.mark.parametrize(
+        ("crl_path", "warned"),
+        [
+            pytest.param("", 1, id="no-crl"),
+            pytest.param(None, 0, id="crl"),
+        ],
+    )
+    def test_a_missing_crl_is_warned_of_once(self, pki_env, crl_path, warned):
+        """Without a CRL a revoked certificate still connects, and the log says so."""
+        from lib.pki import init_pki
+        from scalo.logger import logger
+
+        cfg, pki, _ = pki_env
+        if crl_path is not None:
+            cfg.secrets_crl_path = crl_path
+        (pki / "tc.key").write_bytes(TC_SERVER_KEY)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="WARNING", format="{message}")
+        try:
+            init_pki(cfg)
+        finally:
+            logger.remove(sink)
+
+        said = [ln for ln in lines if "revoked client certificate still connects" in ln]
+        assert len(said) == warned
+
     def test_invalid_pem_not_written(self, pki_env):
         """Invalid PEM doesn't overwrite good local file."""
         from lib.pki import fetch_external_pki

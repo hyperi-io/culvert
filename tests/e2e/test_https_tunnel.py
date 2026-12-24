@@ -19,11 +19,14 @@ passing result would prove nothing - the traffic could simply have taken the
 plain path.
 """
 
+import time
+
 import pytest
 from conftest import CLIENT_NAME
 from helpers import (
     CLIENT_CONTAINER,
     SERVER_CONTAINER,
+    SERVER_IP,
     TARGET_RESPONSE,
     assert_tunnel_mode,
     block_plain_vpn_ports,
@@ -44,6 +47,34 @@ from helpers import (
 )
 
 pytestmark = pytest.mark.usefixtures("compose_stack")
+
+# An address on the server that no route names, so only the default route reaches it.
+ROUTED_IP = "203.0.113.10"
+ROUTED_NAME = "vpn.routed.test"
+
+
+@pytest.fixture(params=[ROUTED_IP, ROUTED_NAME], ids=["address", "name"])
+def routed_server(request, compose_stack):
+    """Issue a client for a server reached only through the default route."""
+    name = f"routed{request.param_index}"
+    gateway = docker_exec(CLIENT_CONTAINER, "ip route show default").stdout.split()[2]
+    docker_exec(SERVER_CONTAINER, f"ip addr replace {ROUTED_IP}/32 dev lo")
+    docker_exec(
+        CLIENT_CONTAINER,
+        f"cp /etc/hosts /tmp/hosts && echo '{ROUTED_IP} {ROUTED_NAME}' >> /etc/hosts",
+    )
+    docker_exec(CLIENT_CONTAINER, f"ip route replace default via {SERVER_IP}")
+    try:
+        docker_exec(
+            SERVER_CONTAINER,
+            f"CULVERT_EXTERNAL_ENDPOINT={request.param}"
+            f" generate-client --protocol openvpn --name {name}",
+        )
+        yield name
+    finally:
+        docker_exec(CLIENT_CONTAINER, f"ip route replace default via {gateway}")
+        docker_exec(CLIENT_CONTAINER, "cat /tmp/hosts > /etc/hosts")
+        docker_exec(SERVER_CONTAINER, f"ip addr del {ROUTED_IP}/32 dev lo", check=False)
 
 
 @pytest.fixture
@@ -145,6 +176,29 @@ class TestOpenVPNOverHTTPS:
                 "No established connection to port 443 while the tunnel was up."
                 f" ss said:\n{result.stdout}\n{result.stderr}"
             )
+        finally:
+            disconnect_openvpn_https()
+
+    def test_full_tunnel_leaves_stunnels_own_connection_outside_it(
+        self, plain_ports_blocked, routed_server
+    ):
+        """A full tunnel over stunnel must not route the server into itself."""
+        connect_openvpn_https(
+            f"{routed_server}-https-full.ovpn",
+            f"{routed_server}-stunnel.conf",
+        )
+        try:
+            deadline = time.monotonic() + 40
+            while "Initialization Sequence Completed" not in get_openvpn_log():
+                assert time.monotonic() < deadline, get_openvpn_log()
+                time.sleep(1)
+
+            to_server = docker_exec(CLIENT_CONTAINER, f"ip route get {ROUTED_IP}")
+            assert "dev tun0" not in to_server.stdout, (
+                f"the server is routed into the tunnel:\n{to_server.stdout}"
+            )
+            assert_tunnel_mode("tun0", "full")
+            assert curl_target() == TARGET_RESPONSE, get_openvpn_log()
         finally:
             disconnect_openvpn_https()
 

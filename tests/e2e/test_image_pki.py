@@ -1,0 +1,160 @@
+#  Project:      culvert
+#  File:         test_image_pki.py
+#  Purpose:      The PKI the image's Easy-RSA signs, and OpenVPN started on it
+#  Language:     Python
+#
+#  License:      Apache-2.0
+#  Copyright:    (c) 2026 HYPERI PTY LIMITED
+
+"""Signature algorithms read back with openssl, in culvert's own image."""
+
+import re
+
+import pytest
+from kernel import NET, python, shell
+
+pytestmark = pytest.mark.e2e
+
+PKI = "/etc/vpn/pki"
+SERVER = {"CULVERT_SERVER_CN": "vpn.example.test"}
+INIT = "from lib.pki import init_pki\ninit_pki(cfg)"
+
+# A PKI as an earlier release left it, every signature SHA-256.
+SHA256_PKI = f"""
+set -e
+mkdir -p {PKI}/issued {PKI}/private {PKI}/reqs
+cd /usr/share/easy-rsa
+export EASYRSA_PKI={PKI} EASYRSA_BATCH=1 EASYRSA_DIGEST=sha256
+export EASYRSA_ALGO=ec EASYRSA_CURVE=secp384r1
+EASYRSA_REQ_CN="Old CA" ./easyrsa build-ca nopass
+EASYRSA_REQ_CN=vpn.example.test ./easyrsa gen-req server nopass
+./easyrsa sign-req server server
+./easyrsa gen-crl
+openvpn --genkey tls-crypt-v2-server {PKI}/tc.key
+"""
+
+# A P-384 CA and server certificate held outside culvert, with no CRL.
+EXTERNAL_PKI = """
+set -e
+mkdir -p /tmp/ext && cd /tmp/ext
+ec="-newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -sha384 -days 2"
+openssl req -x509 $ec -subj /CN=ca -keyout ca.key -out ca.crt \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=keyCertSign,cRLSign
+openssl req -x509 $ec -subj /CN=vpn.example.test -keyout server.key -out server.crt \
+    -CA ca.crt -CAkey ca.key -addext extendedKeyUsage=serverAuth \
+    -addext keyUsage=digitalSignature
+"""
+EXTERNAL = {
+    **SERVER,
+    "CULVERT_PKI_MODE": "external",
+    "CULVERT_SECRETS_PROVIDER": "file",
+    "CULVERT_SECRETS_CA_CERT_PATH": "/tmp/ext/ca.crt",
+    "CULVERT_SECRETS_SERVER_CERT_PATH": "/tmp/ext/server.crt",
+    "CULVERT_SECRETS_SERVER_KEY_PATH": "/tmp/ext/server.key",
+    "CULVERT_TCP_ENABLED": "true",
+    "CULVERT_HTTPS_ENABLED": "true",
+}
+RENDER = """
+from lib.openvpn import (
+    configure_server_https,
+    configure_server_tcp,
+    configure_server_udp,
+)
+from lib.pki import init_pki
+
+init_pki(cfg)
+configure_server_udp(cfg)
+configure_server_https(cfg)
+configure_server_tcp(cfg)
+"""
+
+
+def _algorithm(kind: str, path: str) -> str:
+    text = shell(NET, f"openssl {kind} -in {path} -noout -text").stdout
+    found = re.search(r"Signature Algorithm: (\S+)", text)
+    assert found, text
+    return found[1]
+
+
+def _certificate(name: str) -> str:
+    return _algorithm("x509", f"{PKI}/{name}")
+
+
+def _crl() -> str:
+    return _algorithm("crl", f"{PKI}/crl.pem")
+
+
+def _issue(name: str) -> str:
+    shell(NET, f"generate-client --protocol openvpn --name {name}", env=SERVER)
+    return _certificate(f"issued/{name}.crt")
+
+
+@pytest.mark.usefixtures("kernel")
+class TestSignatureDigest:
+    """SHA-384 signs what the CA signs, whichever command asks."""
+
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            pytest.param({}, "ecdsa-with-SHA384", id="p384"),
+            pytest.param(
+                {"CULVERT_KEY_TYPE": "rsa", "CULVERT_KEY_SIZE": "2048"},
+                "sha384WithRSAEncryption",
+                id="rsa",
+            ),
+        ],
+    )
+    def test_a_new_pki_is_signed_with_sha384(self, key, expected):
+        python(INIT, {**SERVER, **key})
+        signed = {
+            "ca": _certificate("ca.crt"),
+            "server": _certificate("issued/server.crt"),
+            "crl at start": _crl(),
+        }
+        shell(
+            NET,
+            "generate-client --protocol openvpn --name alice",
+            env={**SERVER, **key},
+        )
+        signed["client"] = _certificate("issued/alice.crt")
+        shell(NET, "revoke-client alice", env={**SERVER, **key})
+        signed["crl after revoke"] = _crl()
+        shell(NET, "update-crl", env={**SERVER, **key})
+        signed["crl after update"] = _crl()
+
+        assert signed == dict.fromkeys(signed, expected)
+
+    def test_an_older_ca_stays_and_signs_with_sha384_from_now(self):
+        shell(NET, SHA256_PKI)
+        kept = f"sha256sum {PKI}/ca.crt {PKI}/issued/server.crt"
+        before = shell(NET, kept).stdout
+
+        python(INIT, SERVER)
+        client = _issue("alice")
+        shell(NET, f"openssl verify -CAfile {PKI}/ca.crt {PKI}/issued/alice.crt")
+        shell(NET, "revoke-client alice", env=SERVER)
+
+        assert shell(NET, kept).stdout == before
+        assert _certificate("ca.crt") == "ecdsa-with-SHA256"
+        assert client == "ecdsa-with-SHA384"
+        assert _crl() == "ecdsa-with-SHA384"
+
+
+@pytest.mark.usefixtures("kernel")
+class TestExternalPkiWithoutACrl:
+    """A CA that publishes no CRL still gets a server that starts."""
+
+    def test_every_listener_starts(self):
+        shell(NET, EXTERNAL_PKI)
+        python(RENDER, EXTERNAL)
+        shell(NET, "mkdir -p /run/vpn /var/log/vpn")
+
+        for config in ("server.conf", "server-tcp.conf", "server-https.conf"):
+            log = shell(
+                NET,
+                "rm -f /var/log/vpn/openvpn*.log;"
+                f" timeout 8 openvpn --config /etc/vpn/server/{config};"
+                " cat /var/log/vpn/openvpn*.log",
+                check=False,
+            ).stdout
+            assert "Initialization Sequence Completed" in log, f"{config}:\n{log}"
