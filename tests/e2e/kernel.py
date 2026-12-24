@@ -10,7 +10,7 @@
 
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 NET = "culvert-test-e2e-kernel-net"
@@ -119,7 +119,7 @@ def _mark(log: str, address: str) -> None:
 
 
 @contextmanager
-def watching() -> Iterator[list[str]]:
+def watching() -> Generator[list[str]]:
     """Collect the rule changes the kernel reports while the block runs, in order."""
     changes: list[str] = []
     log = shell(NET, "mktemp").stdout.strip()
