@@ -1,0 +1,24 @@
+# Culvert's own image with its entrypoint replaced by a sleep, so a test can call
+# the shipped functions against this container's network namespace.
+
+x-culvert: &culvert
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  image: culvert:dev
+  entrypoint: ["sleep", "infinity"]
+  init: true
+  network_mode: bridge
+  healthcheck:
+    disable: true
+
+services:
+  net:
+    <<: *culvert
+    container_name: culvert-test-e2e-kernel-net
+    cap_add:
+      - NET_ADMIN
+
+  noadmin:
+    <<: *culvert
+    container_name: culvert-test-e2e-kernel-noadmin

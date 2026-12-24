@@ -6,20 +6,14 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-"""Revocation must never report a client revoked while it still has access.
+"""revoke-client's files, CRL and refusals.
 
-Two ways that can happen, both covered here:
-
-- the live peer removal failing was caught alongside "wg is not installed" and
-  logged as an inactive interface, after which the function returned True;
-- the regenerated server config was written under the PKI directory rather than
-  the path the server reads, so a restart brought the revoked peer back.
+Revoking against a running wg0: tests/e2e/test_kernel_wireguard.py.
 """
 
 import importlib.util
 import json
 import stat
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -55,127 +49,17 @@ def _add_peer(revoke, name: str = "alice") -> Path:
     return path
 
 
-class TestLivePeerRemoval:
-    """The kernel holds the peer list, so this is what ends a live tunnel."""
+class TestNothingLiveToRemove:
+    """The removal from a running wg0: tests/e2e/test_kernel_wireguard.py."""
 
     def test_missing_peer_returns_false(self, revoke):
         assert revoke.revoke_wireguard_client("nobody") is False
 
-    def test_absent_interface_is_not_a_failure(self, revoke, monkeypatch):
-        """No wg0 means nothing live to remove - revocation still proceeds."""
-        _add_peer(revoke)
-        monkeypatch.setattr(revoke, "_wg_interface_up", lambda: False)
-        assert revoke.revoke_wireguard_client("alice") is True
-
-    def test_refused_removal_raises_instead_of_reporting_success(
-        self, revoke, monkeypatch
-    ):
-        """A live interface that refuses the removal must abort.
-
-        This is the fail-open case: the client's tunnel is still up, so
-        reporting it revoked tells the operator access is gone when it is not.
-        """
-        _add_peer(revoke)
-        monkeypatch.setattr(revoke, "_wg_interface_up", lambda: True)
-        monkeypatch.setattr(
-            revoke.subprocess,
-            "run",
-            lambda *a, **kw: subprocess.CompletedProcess(
-                a[0] if a else [], 1, "", "Unable to modify interface: Access denied"
-            ),
-        )
-        with pytest.raises(revoke.RevocationError, match="still live"):
-            revoke.revoke_wireguard_client("alice")
-
-    def test_peer_file_survives_a_refused_removal(self, revoke, monkeypatch):
-        """Aborting must not leave the PKI half-dismantled.
-
-        Deleting the peer file while the live peer remains would make the client
-        invisible to a retry while its tunnel kept working.
-        """
-        peer = _add_peer(revoke)
-        monkeypatch.setattr(revoke, "_wg_interface_up", lambda: True)
-        monkeypatch.setattr(
-            revoke.subprocess,
-            "run",
-            lambda *a, **kw: subprocess.CompletedProcess([], 1, "", "denied"),
-        )
-        with pytest.raises(revoke.RevocationError):
-            revoke.revoke_wireguard_client("alice")
-        assert peer.exists(), (
-            "the peer key was deleted despite the live removal failing, so a"
-            " retry can no longer find the client it needs to revoke"
-        )
-
-
-class TestRevocationPersists:
-    """A revocation that a restart undoes is not a revocation."""
-
-    def test_server_config_is_written_where_the_server_reads_it(
+    def test_missing_wg_binary_reads_as_no_interface(
         self, revoke, tmp_path, monkeypatch
     ):
-        """The regenerated config must land on cfg.wg_conf.
-
-        Writing it under the PKI directory instead left the revoked peer in the
-        file the server loads, so the peer came back on the next restart -
-        silently, because the revoke itself reported success.
-        """
-        import lib.config
-
-        _add_peer(revoke)
-        monkeypatch.setattr(revoke, "_wg_interface_up", lambda: False)
-
-        wg_dir = revoke.PKI_DIR / "wireguard"
-        (wg_dir / "server_private.key").write_text("privkey=\n", encoding="utf-8")
-
-        server_conf_path = tmp_path / "server" / "wg0.conf"
-        server_conf_path.parent.mkdir()
-        real_from_settings = lib.config.Config.from_settings
-
-        def fake_from_settings(*args, **kwargs):
-            cfg = real_from_settings(*args, **kwargs)
-            cfg.wg_conf = server_conf_path
-            return cfg
-
-        monkeypatch.setattr(
-            lib.config.Config, "from_settings", staticmethod(fake_from_settings)
-        )
-
-        assert revoke.revoke_wireguard_client("alice") is True
-        assert server_conf_path.exists(), (
-            "the server config the running server reads was not rewritten, so a"
-            " restart restores the revoked peer"
-        )
-        assert not (wg_dir / "wg0.conf").exists(), (
-            "the config was written under the PKI directory, which nothing reads"
-        )
-
-
-class TestInterfaceDetection:
-    """ "wg is not installed" and "wg0 refused the change" are different faults."""
-
-    def test_missing_wg_binary_reads_as_no_interface(self, revoke, monkeypatch):
-        def boom(*a, **kw):
-            raise FileNotFoundError("wg")
-
-        monkeypatch.setattr(revoke.subprocess, "run", boom)
+        monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
         assert revoke._wg_interface_up() is False
-
-    def test_nonzero_wg_show_reads_as_no_interface(self, revoke, monkeypatch):
-        monkeypatch.setattr(
-            revoke.subprocess,
-            "run",
-            lambda *a, **kw: subprocess.CompletedProcess([], 1),
-        )
-        assert revoke._wg_interface_up() is False
-
-    def test_zero_wg_show_reads_as_up(self, revoke, monkeypatch):
-        monkeypatch.setattr(
-            revoke.subprocess,
-            "run",
-            lambda *a, **kw: subprocess.CompletedProcess([], 0),
-        )
-        assert revoke._wg_interface_up() is True
 
 
 class TestClientNameValidation:
@@ -296,19 +180,6 @@ class TestMainRefusals:
         assert exc_info.value.code == 1
         assert peer.exists()
         assert not cli.server_conf.exists()
-
-    def test_refused_live_removal_exits_non_zero(self, cli, revoke, monkeypatch):
-        """The operator must learn the client still has access."""
-        _add_peer(revoke)
-        monkeypatch.setattr(revoke, "_wg_interface_up", lambda: True)
-        monkeypatch.setattr(
-            revoke.subprocess,
-            "run",
-            lambda *a, **kw: subprocess.CompletedProcess([], 1, "", "denied"),
-        )
-        with pytest.raises(SystemExit) as exc_info:
-            cli("--protocol", "wireguard", "alice")
-        assert exc_info.value.code == 1
 
 
 class TestWireGuardRevocationScope:

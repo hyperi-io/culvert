@@ -1,48 +1,41 @@
 #  Project:      culvert
 #  File:         test_wireguard_keys.py
-#  Purpose:      Unit tests for WireGuard key management and IP allocation
+#  Purpose:      Tests for WireGuard IP allocation and the shared peers file
 #  Language:     Python
 #
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
+"""The parts of the WireGuard modules that need no `wg`.
+
+Keys, config sync and wg0 itself: tests/e2e/test_kernel_wireguard.py.
+"""
+
 import base64
 import json
 import stat
+import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
-
 from lib.config import Config
 from lib.wg_shared import (
     Peer,
     PeersFileError,
-    cached_peer_names,
     load_shared_identity,
     parse_peers,
     parse_server_key,
-    refresh_peers,
-    setup_shared_wireguard,
 )
 from lib.wireguard import (
-    WireGuardSyncError,
     allocate_peer_ip,
     deallocate_peer_ip,
     generate_server_config,
-    generate_server_keys,
-    load_or_generate_client_keys,
     sync_running_interface,
     validate_subnets_no_overlap,
 )
 
-FAKE_PRIVATE = "cFakePrivateKeyBase64EncodedValue000000000000="
-FAKE_PUBLIC = "cFakePublicKeyBase64EncodedValueX000000000000="
-FAKE_PRIVATE_2 = "cSecondPrivateKeyBase64EncodedValue000000000="
-FAKE_PUBLIC_2 = "cSecondPublicKeyBase64EncodedValueX0000000000="
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
 @pytest.fixture()
@@ -51,134 +44,6 @@ def pki_dir(tmp_path: Path) -> Path:
     pki = tmp_path / "pki"
     pki.mkdir()
     return pki
-
-
-class TestGenerateServerKeys:
-    """Tests for generate_server_keys."""
-
-    def test_creates_keys_when_missing(self, pki_dir: Path) -> None:
-        """Keys are generated and written to disk with correct permissions."""
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.side_effect = [
-                FAKE_PRIVATE.encode(),
-                FAKE_PUBLIC.encode(),
-            ]
-            private, public = generate_server_keys(pki_dir)
-
-        assert private == FAKE_PRIVATE
-        assert public == FAKE_PUBLIC
-
-        priv_path = pki_dir / "wireguard" / "server_private.key"
-        pub_path = pki_dir / "wireguard" / "server_public.key"
-        assert priv_path.exists()
-        assert pub_path.exists()
-        assert priv_path.read_text().strip() == FAKE_PRIVATE
-        assert pub_path.read_text().strip() == FAKE_PUBLIC
-
-        # Private key should have 0600 permissions
-        mode = priv_path.stat().st_mode
-        assert stat.S_IMODE(mode) == 0o600
-
-    def test_creates_peers_directory(self, pki_dir: Path) -> None:
-        """Peers subdirectory is created alongside keys."""
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.side_effect = [
-                FAKE_PRIVATE.encode(),
-                FAKE_PUBLIC.encode(),
-            ]
-            generate_server_keys(pki_dir)
-
-        peers_dir = pki_dir / "wireguard" / "peers"
-        assert peers_dir.is_dir()
-
-    def test_reuses_existing_keys(self, pki_dir: Path) -> None:
-        """Existing keys are read from disk, not regenerated."""
-        wg_dir = pki_dir / "wireguard"
-        wg_dir.mkdir(parents=True)
-        (wg_dir / "server_private.key").write_text(FAKE_PRIVATE + "\n")
-        (wg_dir / "server_public.key").write_text(FAKE_PUBLIC + "\n")
-
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            private, public = generate_server_keys(pki_dir)
-            mock_co.assert_not_called()
-
-        assert private == FAKE_PRIVATE
-        assert public == FAKE_PUBLIC
-
-
-class TestLoadOrGenerateClientKeys:
-    """Tests for load_or_generate_client_keys (idempotent client identity)."""
-
-    def _peers(self, pki_dir: Path) -> Path:
-        return pki_dir / "wireguard" / "peers"
-
-    def test_generates_and_persists_when_missing(self, pki_dir: Path) -> None:
-        """First call mints a keypair and persists the private key at 0600."""
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.side_effect = [FAKE_PRIVATE.encode(), FAKE_PUBLIC.encode()]
-            private, public = load_or_generate_client_keys(pki_dir, "alice")
-
-        assert (private, public) == (FAKE_PRIVATE, FAKE_PUBLIC)
-        key_path = self._peers(pki_dir) / "alice.key"
-        pub_path = self._peers(pki_dir) / "alice.pub"
-        assert key_path.read_text().strip() == FAKE_PRIVATE
-        assert pub_path.read_text().strip() == FAKE_PUBLIC
-        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
-
-    def test_reuses_existing_key_without_regenerating(self, pki_dir: Path) -> None:
-        """A stored key is reused. No new keypair is minted (identity retained)."""
-        peers = self._peers(pki_dir)
-        peers.mkdir(parents=True)
-        (peers / "alice.key").write_text(FAKE_PRIVATE + "\n")
-
-        # Only the derive-public call (wg pubkey) should run. Never wg genkey.
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.return_value = FAKE_PUBLIC.encode()
-            private, public = load_or_generate_client_keys(pki_dir, "alice")
-            assert mock_co.call_count == 1
-            assert mock_co.call_args.args[0] == ["wg", "pubkey"]
-
-        assert private == FAKE_PRIVATE
-        assert public == FAKE_PUBLIC
-
-    def test_reuse_self_heals_missing_public(self, pki_dir: Path) -> None:
-        """Reuse rewrites the .pub from the private key if it went missing."""
-        peers = self._peers(pki_dir)
-        peers.mkdir(parents=True)
-        (peers / "alice.key").write_text(FAKE_PRIVATE + "\n")
-
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.return_value = FAKE_PUBLIC.encode()
-            load_or_generate_client_keys(pki_dir, "alice")
-
-        assert (peers / "alice.pub").read_text().strip() == FAKE_PUBLIC
-
-    def test_rotate_replaces_the_stored_key(self, pki_dir: Path) -> None:
-        """rotate=True mints a fresh keypair even when one exists."""
-        peers = self._peers(pki_dir)
-        peers.mkdir(parents=True)
-        (peers / "alice.key").write_text(FAKE_PRIVATE + "\n")
-
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.side_effect = [FAKE_PRIVATE_2.encode(), FAKE_PUBLIC_2.encode()]
-            private, public = load_or_generate_client_keys(
-                pki_dir, "alice", rotate=True
-            )
-
-        assert (private, public) == (FAKE_PRIVATE_2, FAKE_PUBLIC_2)
-        assert (peers / "alice.key").read_text().strip() == FAKE_PRIVATE_2
-
-    def test_reuse_survives_across_repeated_calls(self, pki_dir: Path) -> None:
-        """Repeated default calls return the same identity (restart-safe)."""
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.side_effect = [FAKE_PRIVATE.encode(), FAKE_PUBLIC.encode()]
-            first = load_or_generate_client_keys(pki_dir, "alice")
-
-        with patch("lib.wireguard.subprocess.check_output") as mock_co:
-            mock_co.return_value = FAKE_PUBLIC.encode()
-            second = load_or_generate_client_keys(pki_dir, "alice")
-
-        assert first == second
 
 
 class TestAllocatePeerIp:
@@ -240,35 +105,49 @@ class TestAllocatePeerIp:
     @pytest.mark.parametrize(
         "change",
         [
-            pytest.param(
-                lambda pki: allocate_peer_ip(pki, "10.8.0.0/24", "bob"), id="allocate"
-            ),
-            pytest.param(lambda pki: deallocate_peer_ip(pki, "alice"), id="deallocate"),
+            pytest.param("allocate_peer_ip(pki, '10.8.0.0/24', 'carol')", id="issue"),
+            pytest.param("deallocate_peer_ip(pki, 'alice')", id="revoke"),
         ],
     )
     def test_a_failed_write_keeps_the_previous_allocations(
-        self, pki_dir: Path, monkeypatch, change
+        self, pki_dir: Path, change: str
     ) -> None:
         """A write that dies part way must not leave a truncated allocations.json.
 
         Every later issue, revoke and server start parses it, so a half-written
         file stops WireGuard for every client.
         """
-        import os
-
         wg_dir = pki_dir / "wireguard"
         wg_dir.mkdir(parents=True)
         allocate_peer_ip(pki_dir, "10.8.0.0/24", "alice")
+        allocate_peer_ip(pki_dir, "10.8.0.0/24", "bob")
         alloc_file = wg_dir / "allocations.json"
         before = alloc_file.read_text()
+        # The kernel stops the write at 8 bytes. The limit is per process, so a
+        # child takes it.
+        script = f"""
+import resource, sys
+from pathlib import Path
+from lib.wireguard import allocate_peer_ip, deallocate_peer_ip
 
-        def disk_full(fd):
-            raise OSError(28, "No space left on device")
+pki = Path(sys.argv[1])
+hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+resource.setrlimit(resource.RLIMIT_FSIZE, (8, hard))
+{change}
+"""
+        done = subprocess.run(
+            [sys.executable, "-c", script, str(pki_dir)],
+            cwd=SCRIPTS,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=60,
+        )
 
-        monkeypatch.setattr(os, "fsync", disk_full)
-        with pytest.raises(OSError, match="No space left"):
-            change(pki_dir)
-
+        assert done.returncode != 0
+        assert "File too large" in done.stderr, done.stderr
         assert alloc_file.read_text() == before
         assert sorted(p.name for p in wg_dir.iterdir()) == [
             "allocations.json",
@@ -536,7 +415,7 @@ class TestSharedIdentity:
     """Key and peers from the file provider, with the last good copy kept."""
 
     @pytest.fixture
-    def shared(self, tmp_path, pki_dir, clean_env, monkeypatch, wg_tools):
+    def shared(self, tmp_path, pki_dir, clean_env, monkeypatch):
         source = tmp_path / "source"
         source.mkdir()
         (source / "key").write_text(SERVER_KEY + "\n", encoding="utf-8")
@@ -545,14 +424,13 @@ class TestSharedIdentity:
         monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "file")
         monkeypatch.setenv("CULVERT_SECRETS_WG_SERVER_KEY_PATH", str(source / "key"))
         monkeypatch.setenv("CULVERT_SECRETS_WG_PEERS_PATH", str(source / "peers"))
-        monkeypatch.setenv("FAKE_WG_SYNCED", str(tmp_path / "synced"))
         cfg = Config.from_settings()
         cfg.pki_dir = pki_dir
         cfg.wg_conf = tmp_path / "wg0.conf"
-        return cfg, source, tmp_path / "synced"
+        return cfg, source
 
     def test_loads_and_keeps_a_private_copy(self, shared) -> None:
-        cfg, _, _ = shared
+        cfg, _ = shared
         live, peers = load_shared_identity(cfg)
         assert (live.private_key, peers) == (
             SERVER_KEY,
@@ -565,7 +443,7 @@ class TestSharedIdentity:
 
     @pytest.mark.parametrize("broken", [None, "PostUp = x\n"], ids=["gone", "bad"])
     def test_a_start_falls_back_to_the_last_good_copy(self, shared, broken) -> None:
-        cfg, source, _ = shared
+        cfg, source = shared
         load_shared_identity(cfg)
         if broken is None:
             (source / "key").unlink()
@@ -579,75 +457,8 @@ class TestSharedIdentity:
 
     @pytest.mark.parametrize("missing", ["key", "peers"])
     def test_a_start_with_nothing_usable_exits(self, shared, missing) -> None:
-        cfg, source, _ = shared
+        cfg, source = shared
         (source / missing).unlink()
         with pytest.raises(SystemExit):
             load_shared_identity(cfg)
         assert not (cfg.pki_dir / "wireguard" / "server_private.key").exists()
-
-    def test_a_removed_peer_leaves_the_interface(self, shared) -> None:
-        cfg, source, synced = shared
-        live = setup_shared_wireguard(cfg)
-        (source / "peers").write_text(_peer(KEY_B, "10.8.3.3/32", "bob"))
-        refresh_peers(cfg, live)
-        applied = synced.read_text(encoding="utf-8")
-        assert KEY_B in applied
-        assert KEY_A not in applied
-        assert KEY_A not in cfg.wg_conf.read_text(encoding="utf-8")
-        assert cached_peer_names(cfg) == {KEY_B: "bob"}
-        assert not list(cfg.wg_conf.parent.glob("*.syncconf"))
-
-    def test_every_instance_on_one_pki_dir_applies_a_change(
-        self, shared, tmp_path, monkeypatch
-    ) -> None:
-        """The first instance to apply a file must not hide it from the second."""
-        first, source, _ = shared
-        second = Config.from_settings()
-        second.pki_dir = first.pki_dir
-        second.wg_conf = tmp_path / "second-wg0.conf"
-        first_live = setup_shared_wireguard(first)
-        second_live = setup_shared_wireguard(second)
-        (source / "peers").write_text(_peer(KEY_B, "10.8.3.3/32", "bob"))
-        refresh_peers(first, first_live)
-        synced = tmp_path / "second-synced"
-        monkeypatch.setenv("FAKE_WG_SYNCED", str(synced))
-        refresh_peers(second, second_live)
-        assert KEY_A not in second.wg_conf.read_text(encoding="utf-8")
-        assert KEY_A not in synced.read_text(encoding="utf-8")
-
-    def test_an_unchanged_file_is_not_applied_again(self, shared) -> None:
-        cfg, _, synced = shared
-        live = setup_shared_wireguard(cfg)
-        refresh_peers(cfg, live)
-        assert not synced.exists()
-
-    @pytest.mark.parametrize(
-        "change",
-        [None, _peer() + "PostUp = x\n", "", " \n\n"],
-        ids=["gone", "bad", "empty", "blank"],
-    )
-    def test_a_bad_or_missing_file_keeps_the_last_list(self, shared, change) -> None:
-        cfg, source, synced = shared
-        live = setup_shared_wireguard(cfg)
-        if change is None:
-            (source / "peers").unlink()
-        else:
-            (source / "peers").write_text(change, encoding="utf-8")
-        for _ in range(2):
-            refresh_peers(cfg, live)
-            assert live.rejected == (None if change is None else change.encode())
-        assert live.applied == _peer().encode()
-        assert not synced.exists()
-        assert cached_peer_names(cfg) == {KEY_A: "alice"}
-
-    def test_a_refused_sync_is_tried_again(self, shared, monkeypatch) -> None:
-        cfg, source, synced = shared
-        live = setup_shared_wireguard(cfg)
-        (source / "peers").write_text("# nobody\n", encoding="utf-8")
-        monkeypatch.setenv("FAKE_WG_SYNC_FAIL", "1")
-        with pytest.raises(WireGuardSyncError):
-            refresh_peers(cfg, live)
-        monkeypatch.delenv("FAKE_WG_SYNC_FAIL")
-        refresh_peers(cfg, live)
-        assert "[Peer]" not in synced.read_text(encoding="utf-8")
-        assert cached_peer_names(cfg) == {}

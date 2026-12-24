@@ -106,7 +106,7 @@ retired, so older references to that repo are stale.
 
 `hyperi-ci check` locally, `tests/run-all.sh` for the tiers.
 
-A passing CI run covers the unit tier, with coverage of `scripts/` held to hyperi-ci's default 80% floor, and on a pull request the WireGuard fleet and server start tests from `tests/e2e/`. `.hyperi-ci.yaml` disables integration, e2e and k8s and leaves `ty` non-blocking. Run the rest yourself:
+A passing CI run covers the unit tier, with coverage of `scripts/` held to hyperi-ci's default 80% floor, and on a pull request the kernel rule, WireGuard fleet, server start and OIDC sign-in tests from `tests/e2e/`. `.hyperi-ci.yaml` disables integration, e2e and k8s and leaves `ty` non-blocking. Run the rest yourself:
 
 ```bash
 pytest tests/e2e/ -m e2e -v     # needs Docker and TUN

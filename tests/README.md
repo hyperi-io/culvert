@@ -55,6 +55,12 @@ Test full VPN connectivity against a self-contained docker-compose stack
 `test_wireguard_fleet.py` brings up its own two WireGuard servers on one key and
 one peers file.
 
+`test_kernel_firewall.py` and `test_kernel_wireguard.py` call the shipped
+functions inside culvert's own image and read the result back with
+`iptables-save`, `ip route` and `wg show`. They are the tests of every rule
+`lib/network.py` installs and of the live `wg` sync. They need Docker and the
+`wireguard` kernel module on the Docker host.
+
 - Framework: pytest + docker-compose
 - Purpose: Validate VPN connections (OpenVPN UDP/TCP/HTTPS,
   WireGuard, WireGuard over HTTPS via wstunnel) from client to target
@@ -93,6 +99,7 @@ created it, so you can tell at a glance what a stray object belongs to:
 | Tier | Names |
 |------|-------|
 | docker e2e connectivity | `culvert-test-e2e-server`, `-client`, `-target` |
+| docker e2e kernel | `culvert-test-e2e-kernel-net`, `-noadmin` |
 | docker e2e routing control | `culvert-test-e2e-routing-server`, `-receiver`, `-client-a`, `-client-b`, `-admin`, `-admin-unrouted`, `-nonadmin` |
 | docker e2e OIDC sign-in | `culvert-test-e2e-oidc-server`, `-dex`, `-client` |
 | integration (BATS) | `culvert-test-integration-<test file>`, one per test file |
