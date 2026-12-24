@@ -122,6 +122,30 @@ def validate_oauth2_tls_cert(cert_path: str, server_cn: str) -> None:
     logger.info(f"  TLS certificate validated for {server_cn}")
 
 
+def _groups(cfg) -> list[str]:
+    """Return the groups a login must be in one of, where none means any login."""
+    # A bare `oauth2_validate_groups:` in a settings file reads as None.
+    names = (cfg.oauth2_validate_groups or "").split(",")
+    return [name.strip() for name in names if name.strip()]
+
+
+def _report_login_gates(cfg) -> None:
+    """Log the login rule, and warn for each gate that is off."""
+    if not _groups(cfg):
+        logger.warning(
+            "OIDC group gate is off (oauth2_validate_groups is empty): any user"
+            f" {cfg.oauth2_issuer} signs in can connect with a valid client"
+            " certificate"
+        )
+    if cfg.oauth2_validate_expression.strip():
+        logger.info(f"  Login rule: {cfg.oauth2_validate_expression.strip()}")
+    else:
+        logger.warning(
+            "OIDC login rule is off (oauth2_validate_expression is empty): a"
+            " signed-in user can connect with another user's client certificate"
+        )
+
+
 def setup_oauth2(cfg) -> None:
     """Configure OAuth2/OIDC authentication."""
     any_oauth2 = (
@@ -150,13 +174,7 @@ def setup_oauth2(cfg) -> None:
     logger.info(f"  Issuer: {cfg.oauth2_issuer}")
     logger.info(f"  Client ID: {cfg.oauth2_client_id[:8]}...")
     logger.info(f"  TLS Cert: {cfg.oauth2_tls_cert}")
-    if cfg.oauth2_validate_expression.strip():
-        logger.info(f"  Login rule: {cfg.oauth2_validate_expression.strip()}")
-    else:
-        logger.warning(
-            "No CULVERT_OAUTH2_VALIDATE_EXPRESSION: any IdP user in the allowed"
-            " groups can sign in with any valid client certificate"
-        )
+    _report_login_gates(cfg)
 
     mgmt_password = secrets.token_hex(16)
     write_secret("/etc/vpn/management.pwd", mgmt_password)
@@ -260,10 +278,8 @@ def _oauth2_config(
         "scopes": [s.strip() for s in cfg.oauth2_scopes.split(",") if s.strip()],
     }
     validate: dict = {}
-    if cfg.oauth2_validate_groups:
-        validate["groups"] = [
-            g.strip() for g in cfg.oauth2_validate_groups.split(",") if g.strip()
-        ]
+    if groups := _groups(cfg):
+        validate["groups"] = groups
     if cfg.oauth2_validate_expression.strip():
         validate["expression"] = cfg.oauth2_validate_expression.strip()
     if validate:

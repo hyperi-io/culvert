@@ -61,9 +61,17 @@ Restrict access to members of an IdP group:
 ```
 
 Use your IdP's group identifier - GUIDs for Entra ID, names for most
-others. The profile gates on `vpn-users`, so allowing any authenticated user
-takes the variable set and empty (`CULVERT_OAUTH2_VALIDATE_GROUPS=`). A user outside
-the group cannot connect even with a valid certificate.
+others. A user outside the group can't connect even with a valid certificate.
+
+The profile gates on `vpn-users`, and an empty `CULVERT_OAUTH2_VALIDATE_GROUPS=`
+counts as unset, so the gate stays. To let any authenticated user in, mount a
+file beside the profile, at `/etc/vpn/profiles/corporate.local.yaml`:
+
+```yaml
+oauth2_validate_groups: ""
+```
+
+The server warns at startup while the gate is off.
 
 Some IdPs, Dex among them, send the groups claim only when the `groups` scope is
 asked for. Without it every member is rejected. Set
@@ -114,8 +122,10 @@ sign-in bound, so it skips the comparison.
 - `CULVERT_OAUTH2_CHECK_IPADDR=true` also refuses a login from a browser on a
   different IP from the VPN client. It is off by default, because a phone that
   signs in over IPv6 and tunnels over IPv4 fails it.
-- `CULVERT_OAUTH2_VALIDATE_EXPRESSION=` (set and empty) drops the rule, so any
-  user in the group can sign in with any valid certificate.
+- To drop the rule, put `oauth2_validate_expression: ""` in the same
+  `corporate.local.yaml` (an empty `CULVERT_OAUTH2_VALIDATE_EXPRESSION=` counts
+  as unset). Any user in the group can then sign in with any valid certificate,
+  and the server warns at startup.
 
 `revoke-client` revokes the certificate, regenerates the CRL, sends `kill`
 for the client on each listener's management socket, and removes the client's

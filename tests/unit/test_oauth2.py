@@ -174,6 +174,38 @@ class TestOAuth2ConfigSchema:
         assert config["http"].get("check") == check
 
 
+class TestLoginGateWarnings:
+    """A gate that is off is reported at startup."""
+
+    RULE = "openvpn.commonName == user.username"
+
+    @pytest.mark.parametrize(
+        ("groups", "expression", "off"),
+        [
+            pytest.param("vpn-users", RULE, [], id="both-on"),
+            pytest.param("", RULE, ["group gate"], id="no-groups"),
+            pytest.param(None, RULE, ["group gate"], id="bare-yaml-key"),
+            pytest.param(" , ", RULE, ["group gate"], id="only-separators"),
+            pytest.param("vpn-users", "  ", ["login rule"], id="blank-rule"),
+            pytest.param("", "", ["group gate", "login rule"], id="both-off"),
+        ],
+    )
+    def test_each_gate_that_is_off_is_warned_of(self, groups, expression, off):
+        cfg = Config()
+        cfg.oauth2_validate_groups = groups
+        cfg.oauth2_validate_expression = expression
+        lines: list[str] = []
+        sink = oauth2.logger.add(lines.append, level="WARNING", format="{message}")
+        try:
+            oauth2._report_login_gates(cfg)
+        finally:
+            oauth2.logger.remove(sink)
+
+        assert [line.split(" is off")[0] for line in lines] == [
+            f"OIDC {gate}" for gate in off
+        ]
+
+
 def _capture(monkeypatch, level: str) -> list[str]:
     """Collect lib.oauth2's log lines at one level. Loguru does not reach caplog."""
     captured: list[str] = []
