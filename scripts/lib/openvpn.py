@@ -22,7 +22,7 @@ from scalo.logger import logger
 
 from lib.management import SERIALS_DIR
 from lib.oauth2 import start_oauth2
-from lib.pki import migrate_client_tc_keys
+from lib.pki import checks_crl, migrate_client_tc_keys
 from lib.process import run, write_file_atomic
 
 # Each listener's template names its own log file (openvpn.log, openvpn-tcp.log,
@@ -58,6 +58,16 @@ def _duplicate_cn_directive(cfg) -> str:
     return "# duplicate-cn omitted: CULVERT_ALLOW_SHARED_CLIENTS=false"
 
 
+def _crl_verify_directive(cfg) -> str:
+    """Render the crl-verify line, or a marker saying why it is absent.
+
+    OpenVPN refuses to start when the file it names is missing.
+    """
+    if checks_crl(cfg):
+        return f"crl-verify {cfg.pki_dir}/crl.pem"
+    return "# crl-verify omitted: external PKI supplied no CRL"
+
+
 def _common_variables(cfg) -> dict:
     """Build common template variables from config."""
     return {
@@ -72,6 +82,7 @@ def _common_variables(cfg) -> dict:
         "OPENVPN_DNS2": cfg.dns2,
         "OPENVPN_MAX_CLIENTS": cfg.max_clients,
         "OPENVPN_DUPLICATE_CN": _duplicate_cn_directive(cfg),
+        "OPENVPN_CRL_VERIFY": _crl_verify_directive(cfg),
         "OPENVPN_RENEG_SEC": cfg.reneg_sec,
         "OPENVPN_VERB": cfg.verb,
         "OPENVPN_MUTE": cfg.mute,

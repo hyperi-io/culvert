@@ -480,6 +480,12 @@ class TestProfileLoader:
         cfg = Config.from_settings()
         assert cfg.server_cn == "vpn.rel.example"
 
+    def test_an_rsa_key_size_from_the_env_stays_text(self, clean_env, monkeypatch):
+        """Easy-RSA takes its settings from the environment, which holds only text."""
+        monkeypatch.setenv("CULVERT_KEY_TYPE", "rsa")
+        monkeypatch.setenv("CULVERT_KEY_SIZE", "4096")
+        assert Config.from_settings().key_size == "4096"
+
 
 class TestShippedProfiles:
     """Regression lock: every shipped opinionated profile loads + validates."""

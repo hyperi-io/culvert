@@ -363,6 +363,33 @@ class TestShippedListenerRender:
         rendered = self._render(listener, self._cfg(server_dir))
         assert "${" not in rendered
 
+    @pytest.mark.parametrize("listener", sorted(LISTENERS))
+    @pytest.mark.parametrize(
+        ("mode", "configured", "on_disk", "checked"),
+        [
+            pytest.param("local", "", False, True, id="local"),
+            pytest.param("external", "", False, False, id="no-crl-supplied"),
+            pytest.param("external", "/mnt/crl.pem", False, True, id="not-yet-here"),
+            pytest.param("external", "", True, True, id="mounted"),
+        ],
+    )
+    def test_crl_verify_is_left_out_only_with_no_crl(
+        self, server_dir, tmp_path, listener, mode, configured, on_disk, checked
+    ):
+        """OpenVPN refuses to start on a crl-verify file that does not exist."""
+        pki = tmp_path / "pki"
+        pki.mkdir()
+        if on_disk:
+            (pki / "crl.pem").write_text("crl", encoding="utf-8")
+        cfg = self._cfg(
+            server_dir, pki_mode=mode, secrets_crl_path=configured, pki_dir=pki
+        )
+
+        rendered = self._render(listener, cfg)
+
+        lines = [ln for ln in rendered.splitlines() if ln.startswith("crl-verify ")]
+        assert bool(lines) is checked, lines
+
     def test_each_listener_binds_its_own_port(self, server_dir):
         cfg = self._cfg(
             server_dir, udp_port=11940, tcp_port=11941, https_internal_port=11942

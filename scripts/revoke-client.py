@@ -53,6 +53,7 @@ from lib.management import (  # noqa: E402
 from lib.pki import (  # noqa: E402
     EASYRSA_DIR,
     client_tc_key_path,
+    easyrsa_env,
     is_tc_client_key,
     legacy_client_tc_key_path,
     regenerate_local_crl,
@@ -142,13 +143,7 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
 
     # Set up environment for easy-rsa
     env = os.environ.copy()
-    env.update(
-        {
-            "EASYRSA": str(EASYRSA_DIR),
-            "EASYRSA_PKI": str(PKI_DIR),
-            "EASYRSA_BATCH": "1",
-        }
-    )
+    env.update(easyrsa_env(PKI_DIR))
 
     # Revoke certificate
     logger.debug("Revoking certificate...")

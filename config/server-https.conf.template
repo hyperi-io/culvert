@@ -32,7 +32,7 @@ ca /etc/vpn/pki/ca.crt
 cert /etc/vpn/pki/issued/server.crt
 key /etc/vpn/pki/private/server.key
 dh none
-crl-verify /etc/vpn/pki/crl.pem
+${OPENVPN_CRL_VERIFY}
 
 sndbuf ${OPENVPN_SNDBUF}
 rcvbuf ${OPENVPN_RCVBUF}
