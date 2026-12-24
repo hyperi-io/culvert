@@ -38,7 +38,7 @@ from scalo.logger import logger  # noqa: E402
 
 PKI_DIR = Path("/etc/vpn/pki")
 
-# The container's PID 1 is the server, whose SIGHUP handler reloads OpenVPN.
+# The container's PID 1 is the server, whose SIGHUP handler re-checks the CRL.
 SERVER_PID = 1
 
 
@@ -72,8 +72,8 @@ def reload_server(pid: int | None = None, proc: Path = Path("/proc")) -> bool:
     """SIGHUP the culvert server at pid, so sessions on newly revoked certs end.
 
     OpenVPN checks the CRL at the next handshake, so a session already up runs
-    on until it renegotiates. The reload drops every connected client, as the
-    background refresh does. Returns False when pid is not the culvert server.
+    on until it renegotiates. The server ends those on a revoked certificate and
+    leaves the rest up. Returns False when pid is not the culvert server.
     """
     pid = SERVER_PID if pid is None else pid
     try:
@@ -107,12 +107,12 @@ def update_crl(cfg) -> None:
     if newly:
         if reload_server():
             logger.info(
-                "CRL revokes new certificates, reloaded the server", count=len(newly)
+                "CRL revokes new certificates, told the server", count=len(newly)
             )
         else:
             logger.warning(
                 "CRL revokes new certificates, and no culvert server is PID 1 to"
-                " reload. Their sessions last until they renegotiate.",
+                " tell. Their sessions last until they renegotiate.",
                 count=len(newly),
             )
 

@@ -579,10 +579,10 @@ class TestCrlRefresh:
         start_crl_refresh(cfg, SimpleNamespace(shutdown_requested=True))
         assert any("CRL has expired" in e for e in errors), errors
 
-    def test_a_refreshed_crl_makes_openvpn_reread_it(
+    def test_a_refreshed_crl_checks_the_live_sessions(
         self, crl_env, material, write_crl
     ):
-        """OpenVPN reads the CRL at startup, so a new file needs a reload."""
+        """OpenVPN reads the CRL at a handshake, so a session already up runs on."""
         from lib.pki import start_crl_refresh
 
         cfg, pki, src = crl_env
@@ -590,14 +590,14 @@ class TestCrlRefresh:
         write_crl(src / "crl.pem", next_update, issuer=material.ca, revoked=[4242])
 
         class OneCycle:
-            """Stands in for ProcessManager: stops the loop after its first reload."""
+            """Stands in for ProcessManager: stops the loop after its first check."""
 
             shutdown_requested = False
 
             def __init__(self):
                 self.reloaded = threading.Event()
 
-            def _reload_handler(self, signum, frame):
+            def end_revoked(self):
                 self.shutdown_requested = True
                 self.reloaded.set()
 
@@ -605,50 +605,8 @@ class TestCrlRefresh:
         # About one second between passes.
         start_crl_refresh(cfg, manager, interval_hours=0.0003)
 
-        assert manager.reloaded.wait(timeout=30), "the refreshed CRL was not reloaded"
+        assert manager.reloaded.wait(timeout=30), "the sessions were never checked"
         assert (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
-
-    def test_a_refresh_that_revokes_nothing_new_does_not_reload(
-        self, crl_env, material, write_crl
-    ):
-        """A reload restarts every listener and drops every connected client.
-
-        OpenVPN re-reads the CRL on each handshake, so a CRL whose only change is
-        a later nextUpdate needs nothing from the running server.
-        """
-        from lib.pki import start_crl_refresh
-
-        cfg, pki, src = crl_env
-        next_update = datetime.now(UTC) + timedelta(days=30)
-        write_crl(pki / "crl.pem", next_update, issuer=material.ca, revoked=[4242])
-        later = next_update + timedelta(days=30)
-        write_crl(src / "crl.pem", later, issuer=material.ca, revoked=[4242])
-        refreshed = (src / "crl.pem").read_bytes()
-
-        class TwoChecks:
-            """Stands in for ProcessManager: stops the loop at its second check."""
-
-            def __init__(self):
-                self.checks = 0
-                self.second_check = threading.Event()
-                self.reloads = 0
-
-            @property
-            def shutdown_requested(self):
-                self.checks += 1
-                if self.checks >= 2:
-                    self.second_check.set()
-                return self.checks >= 2
-
-            def _reload_handler(self, signum, frame):
-                self.reloads += 1
-
-        manager = TwoChecks()
-        start_crl_refresh(cfg, manager, interval_hours=0.0003)
-
-        assert manager.second_check.wait(timeout=30), "the refresh loop never cycled"
-        assert (pki / "crl.pem").read_bytes() == refreshed
-        assert manager.reloads == 0
 
     class PolledServer:
         """Stands in for ProcessManager, and counts the loop's looks at the CRL."""
@@ -666,7 +624,7 @@ class TestCrlRefresh:
                 self.finished.set()
             return self.checks > self.stop_after
 
-        def _reload_handler(self, signum, frame):
+        def end_revoked(self):
             self.reloads += 1
 
     @pytest.mark.parametrize(

@@ -64,20 +64,19 @@ class TestShippedServerTemplates:
         assert not pushes, f"{name} pushes a Windows-only option: {pushes}"
 
     @pytest.mark.parametrize("name", SERVER_TEMPLATES)
-    def test_external_scripts_are_not_permitted(self, name):
-        """script-security 2 lets OpenVPN run scripts, and nothing here needs it.
-
-        Culvert ships no client-connect hooks, so enabling it by default only
-        widens what the server process is allowed to execute. An operator who
-        mounts their own hooks uncomments it along with the hook lines.
-        """
+    def test_the_serial_hook_is_the_only_script_run(self, name):
+        """A revocation ends one session by the serial this hook records."""
         text = (REPO_ROOT / "config" / name).read_text(encoding="utf-8")
+        hooks = ("script-security", "learn-address", "client-connect", "tls-verify")
         active = [
             line
             for line in text.splitlines()
-            if line.strip().startswith("script-security")
+            if line.startswith((*hooks, "client-disconnect"))
         ]
-        assert not active, f"{name} enables external scripts: {active}"
+        assert active == [
+            "script-security 2",
+            "learn-address /usr/local/bin/record-serial",
+        ]
 
     @pytest.mark.parametrize("name", SERVER_TEMPLATES)
     def test_status_file_is_the_format_metrics_reads(self, name):
@@ -458,6 +457,7 @@ class TestStartServerReadiness:
         )
         monkeypatch.setattr(openvpn_mod.signal, "pause", pause)
         monkeypatch.setattr(Path, "mkdir", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(openvpn_mod, "SERIALS_DIR", tmp_path)
         health.set_started(False)
         health.set_ready(False)
         cfg = SimpleNamespace(

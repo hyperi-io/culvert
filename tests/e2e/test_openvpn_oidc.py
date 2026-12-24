@@ -183,6 +183,26 @@ class TestOidcSignIn:
 
         _assert_tunnel()
 
+    def test_a_signed_in_session_is_ended_through_the_passthrough(self):
+        """openvpn-auth-oauth2 holds the one management connection OpenVPN serves."""
+        _sign_in(MEMBER)
+        _assert_tunnel()
+        certificate = f"/etc/vpn/pki/issued/{MEMBER}.crt"
+        shown = docker_exec(SERVER, f"openssl x509 -in {certificate} -noout -serial")
+        serial = shown.stdout.strip().partition("=")[2]
+
+        def end(revoked: str) -> str:
+            script = (
+                "from lib.management import end_revoked_sessions;"
+                f" end_revoked_sessions('udp', {{0x{revoked}}})"
+            )
+            done = docker_exec(SERVER, f'python3 -c "{script}"')
+            return done.stdout + done.stderr
+
+        # The session's serial is on record, so revoking another leaves it up.
+        assert "Ending" not in end("1")
+        assert "certificate revoked: SUCCESS" in end(serial)
+
     def test_a_user_outside_the_group_is_refused(self):
         """The certificate and login are good, and the group alone differs."""
         _sign_in(OUTSIDER)

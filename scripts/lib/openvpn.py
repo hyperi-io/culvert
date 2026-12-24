@@ -20,6 +20,7 @@ from pathlib import Path
 
 from scalo.logger import logger
 
+from lib.management import SERIALS_DIR
 from lib.oauth2 import start_oauth2
 from lib.pki import migrate_client_tc_keys
 from lib.process import run, write_file_atomic
@@ -304,6 +305,9 @@ def start_server(cfg, proc_manager) -> None:
 
     # Create run directory
     Path("/run/vpn").mkdir(exist_ok=True)
+    # record-serial runs as nobody: it may create files here and not list them.
+    SERIALS_DIR.mkdir(exist_ok=True)
+    SERIALS_DIR.chmod(0o1733)
 
     # Start HTTPS listener (with stunnel for TLS termination)
     if cfg.https_enabled:

@@ -9,20 +9,23 @@
 """OpenVPN management interface client, for ending a client's live sessions.
 
 A revoked certificate is refused at the next TLS handshake, which for a session
-already up is the next renegotiation. Sending `kill <cn>` on each listener's
+already up is the next renegotiation. Ending the session on its listener's
 management socket ends it now.
 """
 
 import socket
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 from scalo.logger import logger
 
-from lib.pki import validate_client_name
+from lib.pki import revoked_serials, validate_client_name
 
 RUN_DIR = Path("/run/vpn")
 PASSWORD_FILE = Path("/etc/vpn/management.pwd")
+# Written by scripts/record-serial.sh: one file a tunnel address, "serial time".
+SERIALS_DIR = Path("/run/culvert-serials")
 TIMEOUT_SECONDS = 5.0
 
 _PASSWORD_PROMPT = b"ENTER PASSWORD:"
@@ -57,27 +60,153 @@ def _lines(sock: socket.socket) -> Iterator[str]:
             )
 
 
-def _kill_on(socket_path: Path, client_name: str, password: str, timeout: float) -> str:
-    """Send `kill <client_name>` on one management socket and return the reply."""
+def _ask(socket_path: Path, command: str, password: str, timeout: float) -> list[str]:
+    """Send one command on a management socket and return the reply's lines.
+
+    The last line is the `SUCCESS:`, `ERROR:` or `END` that closed the reply.
+    """
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
         sock.connect(str(socket_path))
         asked = False
+        reply: list[str] = []
         for line in _lines(sock):
             if line == _PASSWORD_PROMPT.decode():
                 if not password:
                     raise ManagementError("it wants a password and none is available")
                 sock.sendall(password.encode() + b"\n")
-            elif line.startswith(">INFO") and not asked:
-                sock.sendall(f"kill {client_name}\n".encode())
-                asked = True
-            elif line.startswith(("SUCCESS:", "ERROR:")):
+            elif line.startswith(">"):
+                if line.startswith(">INFO") and not asked:
+                    sock.sendall(f"{command}\n".encode())
+                    asked = True
+            elif line == "END" or line.startswith(("SUCCESS:", "ERROR:")):
                 if asked:
                     sock.sendall(b"quit\n")
-                    return line
+                    return [*reply, line]
                 if line.startswith("ERROR:"):
                     raise ManagementError("it refused the password")
+            elif asked:
+                reply.append(line)
         raise ManagementError("it closed the connection without a reply")
+
+
+def _password(password_file: Path) -> str:
+    """The management password, or "" where the sockets ask for none."""
+    if not password_file.exists():
+        return ""
+    return password_file.read_text(encoding="utf-8").strip()
+
+
+def management_socket(run_dir: Path, listener: str) -> Path:
+    """Return the socket that reaches a listener's management interface.
+
+    OpenVPN serves one management client at a time, and in OAuth2 mode that is
+    openvpn-auth-oauth2, so the way in is the pass-through socket it opens.
+    """
+    relay = run_dir / f"passthrough-{listener}.sock"
+    return relay if relay.exists() else run_dir / f"management-{listener}.sock"
+
+
+def _recorded_serial(serials_dir: Path, session: dict[str, str]) -> int | None:
+    """Return the session's certificate serial, or None when it wasn't recorded.
+
+    The record's connect time must match the session's, because a tunnel address
+    passes to the next client.
+    """
+    try:
+        record = serials_dir / session["Virtual Address"]
+        serial, since = record.read_text(encoding="utf-8").split()
+        if since != session["Connected Since (time_t)"]:
+            return None
+        return int(serial.replace(":", ""), 16)
+    except KeyError, OSError, ValueError:
+        return None
+
+
+def end_revoked_sessions(
+    listener: str,
+    revoked: set[int],
+    run_dir: Path = RUN_DIR,
+    password_file: Path = PASSWORD_FILE,
+    serials_dir: Path = SERIALS_DIR,
+    timeout: float = TIMEOUT_SECONDS,
+) -> None:
+    """End the listener's sessions on a revoked certificate, and any it can't match.
+
+    A session with no recorded serial may be on a revoked certificate, so it is
+    ended too: a good client reconnects and a revoked one is refused.
+
+    Raises:
+        OSError: The socket can't be reached or stops answering.
+        ManagementError: It answered without a client list.
+
+    """
+    socket_path = management_socket(run_dir, listener)
+    password = _password(password_file)
+    columns: list[str] = []
+    for line in _ask(socket_path, "status 3", password, timeout):
+        fields = line.split("\t")
+        if fields[:2] == ["HEADER", "CLIENT_LIST"]:
+            columns = fields[2:]
+        if fields[0] != "CLIENT_LIST":
+            continue
+        session = dict(zip(columns, fields[1:], strict=False))
+        serial = _recorded_serial(serials_dir, session)
+        if serial is not None and serial not in revoked:
+            continue
+        why = "no record of its serial" if serial is None else "certificate revoked"
+        # client-kill tells the client to reconnect at once. `kill <name>` leaves
+        # it waiting out its ping-restart, a minute by default.
+        reply = _ask(
+            socket_path, f"client-kill {session.get('Client ID')}", password, timeout
+        )
+        logger.info(
+            f"Ending {session.get('Common Name')}'s session on {listener},"
+            f" {why}: {reply[-1]}"
+        )
+    if not columns:
+        raise ManagementError("its status reply held no client list")
+
+
+class RevocationCheck:
+    """End the sessions a changed CRL revokes, and leave every other one up."""
+
+    def __init__(
+        self,
+        cfg,
+        proc_manager,
+        run_dir: Path = RUN_DIR,
+        password_file: Path = PASSWORD_FILE,
+        serials_dir: Path = SERIALS_DIR,
+    ) -> None:
+        """Take the revocations in the CRL on disk as already dealt with."""
+        self._pki_dir = cfg.pki_dir
+        self._proc_manager = proc_manager
+        self._paths = (run_dir, password_file, serials_dir)
+        self._seen = revoked_serials(cfg.pki_dir)
+        self._lock = threading.Lock()
+
+    def __call__(self) -> None:
+        """Read the CRL, and act when it revokes a certificate it didn't before."""
+        with self._lock:
+            revoked = revoked_serials(self._pki_dir)
+            if not (newly := revoked - self._seen):
+                return
+            logger.info("CRL revokes new certificates", count=len(newly))
+            serials = {int(serial, 16) for serial in revoked}
+            for name, proc in list(self._proc_manager.processes.items()):
+                if not name.startswith("openvpn-") or proc.poll() is not None:
+                    continue
+                listener = name.removeprefix("openvpn-")
+                try:
+                    end_revoked_sessions(listener, serials, *self._paths)
+                except (OSError, ManagementError) as exc:
+                    logger.warning(
+                        f"Cannot end sessions on {name} one by one: {exc}. Restarting"
+                        " it, so every client on it reconnects through the new CRL."
+                    )
+                    self._proc_manager.end_all_sessions(name)
+            self._seen |= revoked
 
 
 def kill_client_sessions(
@@ -95,14 +224,14 @@ def kill_client_sessions(
     if not validate_client_name(client_name):
         raise ValueError(f"not a client name: {client_name!r}")
 
-    password = ""
-    if password_file.exists():
-        password = password_file.read_text(encoding="utf-8").strip()
+    password = _password(password_file)
 
     killed = 0
-    for socket_path in sorted(run_dir.glob("management-*.sock")):
+    for direct in sorted(run_dir.glob("management-*.sock")):
+        listener = direct.stem.removeprefix("management-")
+        socket_path = management_socket(run_dir, listener)
         try:
-            reply = _kill_on(socket_path, client_name, password, timeout)
+            reply = _ask(socket_path, f"kill {client_name}", password, timeout)[-1]
         except (OSError, ManagementError) as exc:
             logger.warning(
                 f"Could not end live sessions on {socket_path.name}: {exc}."

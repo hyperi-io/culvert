@@ -28,6 +28,7 @@ import scalo.logger
 from lib.config import Config
 from lib.download import start_client_download_server
 from lib.health import mark_serving, set_children, set_protocol, start_observability
+from lib.management import RevocationCheck
 from lib.metrics import init_metrics
 from lib.network import (
     setup_forward_guards,
@@ -114,6 +115,10 @@ def run_server(cfg: Config) -> None:
             pki_dir=str(cfg.pki_dir),
         )
     start_observability(cfg.metrics_addr, metrics)
+
+    # Set whether or not the refresh runs: a SIGHUP from update-crl asks too.
+    if cfg.protocol in ("openvpn", "both"):
+        proc_manager.end_revoked = RevocationCheck(cfg, proc_manager)
 
     # Both PKI modes need this. External mode re-fetches rather than
     # regenerating, since the CA key that signs a CRL lives upstream.

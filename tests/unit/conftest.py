@@ -95,10 +95,19 @@ class FakeManagement:
     >INFO banner, then one reply per `kill` until `quit`.
     """
 
-    def __init__(self, path, mode="plain", password="", on_kill=None):
+    COLUMNS = (
+        "Common Name",
+        "Virtual Address",
+        "Connected Since (time_t)",
+        "Client ID",
+    )
+
+    def __init__(self, path, mode="plain", password="", on_kill=None, sessions=None):
         import socket
         import threading
 
+        # What `status 3` lists, as tuples in COLUMNS order. None lists nothing.
+        self.sessions = sessions
         self.commands: list[str] = []
         self.passwords: list[str] = []
         self.mode = mode
@@ -145,6 +154,12 @@ class FakeManagement:
             self.commands.append(command)
             if command == "quit":
                 return
+            if command == "status 3" and self.sessions is not None:
+                rows = [("HEADER", "CLIENT_LIST", *self.COLUMNS)]
+                rows += [("CLIENT_LIST", *session) for session in self.sessions]
+                reply = "".join("\t".join(row) + "\r\n" for row in rows)
+                conn.sendall(f"{reply}END\r\n".encode())
+                continue
             if self.on_kill:
                 self.on_kill()
             if self.mode == "not-found":

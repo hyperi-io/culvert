@@ -156,6 +156,7 @@ COPY scripts/entrypoint.py /entrypoint.py
 COPY scripts/generate-client.py /usr/local/bin/generate-client
 COPY scripts/revoke-client.py /usr/local/bin/revoke-client
 COPY scripts/update-crl.py /usr/local/bin/update-crl
+COPY scripts/record-serial.sh /usr/local/bin/record-serial
 
 COPY scripts/lib/ /etc/vpn/scripts/lib/
 
@@ -166,7 +167,7 @@ COPY oauth2-assets/ /etc/openvpn-auth-oauth2/assets/
 COPY docs/vpn-client-setup.md /etc/vpn/docs/vpn-client-setup.md
 
 RUN chmod +x /entrypoint.py /usr/local/bin/generate-client \
-    /usr/local/bin/revoke-client /usr/local/bin/update-crl
+    /usr/local/bin/revoke-client /usr/local/bin/update-crl /usr/local/bin/record-serial
 
 # PYTHONPATH for lib/ module imports (entrypoint is at / but lib/ is under scripts/)
 ENV PYTHONPATH="/etc/vpn/scripts"

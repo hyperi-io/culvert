@@ -243,6 +243,11 @@ def setup_oauth2(cfg) -> None:
         )
 
 
+def _relay(socket: str) -> str:
+    """The pass-through socket beside a listener's management socket."""
+    return socket.replace("management-", "passthrough-")
+
+
 def _oauth2_config(
     cfg,
     port: int,
@@ -288,7 +293,18 @@ def _oauth2_config(
     return {
         "http": http_section,
         "oauth2": oauth2_section,
-        "openvpn": {"addr": f"unix://{socket}", "password": mgmt_password},
+        # The helper holds the only management connection OpenVPN serves, so
+        # culvert ends a revoked session through this pass-through.
+        "openvpn": {
+            "addr": f"unix://{socket}",
+            "password": mgmt_password,
+            "pass-through": {
+                "enabled": True,
+                "address": f"unix://{_relay(socket)}",
+                "password": mgmt_password,
+                "socket-mode": "0600",
+            },
+        },
         "log": {"level": "info"},
     }
 
@@ -344,6 +360,7 @@ auth-user-pass-optional
         conf_path.write_text(content)
         # An earlier run's socket would pass for the one OpenVPN is about to make.
         Path(socket).unlink(missing_ok=True)
+        Path(_relay(socket)).unlink(missing_ok=True)
 
     if cfg.udp_enabled and cfg.oauth2_udp_enabled:
         update_config(cfg.server_conf, "/run/vpn/management-udp.sock")

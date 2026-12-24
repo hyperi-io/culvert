@@ -32,8 +32,7 @@ from scalo.logger import logger
 CHILD_STOP_SECONDS = 15
 DRAIN_POLL_SECONDS = 1.0
 
-# Children with a SIGHUP reload. Any other child (wstunnel) dies of the signal.
-RELOADS_ON_SIGHUP_PREFIX = "openvpn-"
+# Children with a SIGHUP reload. Any other child dies of the signal.
 RELOADS_ON_SIGHUP = frozenset({"stunnel"})
 
 
@@ -224,8 +223,8 @@ def start_log_rotation(
 def setup_scripts(cfg) -> None:
     """Make operator-supplied client-connect hooks executable.
 
-    Culvert ships no hook scripts. This exists for the operator who mounts their
-    own at the documented paths, so they do not have to get the mode right in
+    Culvert ships no client-connect hooks. This exists for the operator who mounts
+    their own at the documented paths, so they do not have to get the mode right in
     their image or volume as well as uncommenting the server config lines.
     """
     scripts = [
@@ -279,6 +278,8 @@ class ProcessManager:
         self.failed_starts: dict[str, str] = {}
         self.config = None
         self.stop_timeout = CHILD_STOP_SECONDS
+        # The server sets it to end the sessions a changed CRL revokes.
+        self.end_revoked: Callable[[], None] | None = None
         self._daemon_logs: dict[str, BinaryIO] = {}
         self._setup_signal_handlers()
 
@@ -340,15 +341,25 @@ class ProcessManager:
         return True
 
     def _reload_handler(self, signum: int, frame) -> None:  # noqa: V107 - signal.signal passes the frame
-        """Handle SIGHUP for config reload."""
-        logger.info("Received SIGHUP, signaling OpenVPN processes to reload...")
+        """Check the CRL for new revocations on SIGHUP, and reload stunnel.
+
+        OpenVPN is never sent it: running as nobody it can't reopen its config,
+        so a SIGHUP ends it.
+        """
+        logger.info("Received SIGHUP, checking the CRL for new revocations")
+        if self.end_revoked:
+            # Off the main thread, which is the one waiting on the server.
+            threading.Thread(target=self.end_revoked, daemon=True).start()
         for name, proc in self.processes.items():
-            if name not in RELOADS_ON_SIGHUP and not name.startswith(
-                RELOADS_ON_SIGHUP_PREFIX
-            ):
-                continue
-            if proc.poll() is None:
+            if name in RELOADS_ON_SIGHUP and proc.poll() is None:
                 self._send(name, proc, signal.SIGHUP)
+
+    def end_all_sessions(self, name: str) -> None:
+        """Soft-restart an OpenVPN listener, so each of its clients reconnects.
+
+        SIGUSR1 keeps the config it holds, and re-reads the CRL.
+        """
+        self._send(name, self.processes[name], signal.SIGUSR1)
 
     def start(
         self,

@@ -168,7 +168,7 @@ class TestExternalPki:
     def test_no_new_revocation_leaves_the_server_running(
         self, update_crl, monkeypatch, external, server, easyrsa
     ):
-        """A reload drops every client, so it happens only for a new revocation."""
+        """The server is told only of a new revocation."""
         proc, marker = server
         monkeypatch.setattr(update_crl, "SERVER_PID", proc.pid)
         update_crl.main()

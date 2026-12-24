@@ -74,8 +74,11 @@ remote-cert-tls client
 # Disable compression (VORACLE attack vulnerability)
 allow-compression no
 
-# Not shipped: mount your own hooks and uncomment all three lines together.
-# script-security 2
+# Notes each session's certificate serial, so a revocation ends that session alone.
+script-security 2
+learn-address /usr/local/bin/record-serial
+
+# Not shipped: mount your own hooks and uncomment both lines together.
 # client-connect /etc/vpn/scripts/client-connect.sh
 # client-disconnect /etc/vpn/scripts/client-disconnect.sh
 

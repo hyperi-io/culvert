@@ -32,6 +32,7 @@ ROUTING_PROJECT = "culvert-test-e2e-routing"
 OIDC_PROJECT = "culvert-test-e2e-oidc"
 FLEET_PROJECT = "culvert-test-e2e-wg-fleet"
 KERNEL_PROJECT = "culvert-test-e2e-kernel"
+REVOCATION_PROJECT = "culvert-test-e2e-revocation"
 
 # Projects these stacks used to run under. Swept too, so a stray left by a run
 # from before the rename is cleared once rather than lingering forever.
@@ -43,6 +44,7 @@ COMPOSE_FILES = {
     ROUTING_PROJECT: COMPOSE_DIR / "docker-compose.routing.yml",
     FLEET_PROJECT: COMPOSE_DIR / "docker-compose.wireguard-fleet.yml",
     KERNEL_PROJECT: COMPOSE_DIR / "docker-compose.kernel.yml",
+    REVOCATION_PROJECT: COMPOSE_DIR / "docker-compose.revocation.yml",
 }
 
 

@@ -10,6 +10,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
@@ -364,8 +365,9 @@ class TestShutdown:
     @pytest.mark.parametrize(
         ("name", "receives"),
         [
-            ("openvpn-udp", True),
-            ("openvpn-https", True),
+            # As nobody it can't reopen its config, so a SIGHUP ends it.
+            ("openvpn-udp", False),
+            ("openvpn-https", False),
             ("stunnel", True),
             # No SIGHUP handler: the signal kills it and nothing restarts it.
             ("wstunnel", False),
@@ -373,7 +375,6 @@ class TestShutdown:
         ],
     )
     def test_sighup_reaches_only_children_that_reload(self, manager, name, receives):
-        """OpenVPN re-reads its CRL on SIGHUP, and a child without a handler dies."""
         proc = manager.start(name, ["sleep", "30"])
         manager._reload_handler(signal.SIGHUP, None)
         if receives:
@@ -381,6 +382,14 @@ class TestShutdown:
         else:
             with pytest.raises(subprocess.TimeoutExpired):
                 proc.wait(timeout=1)
+
+    def test_sighup_checks_for_new_revocations(self, manager):
+        checked = threading.Event()
+        manager.end_revoked = checked.set
+
+        manager._reload_handler(signal.SIGHUP, None)
+
+        assert checked.wait(timeout=10)
 
 
 class TestDrain:

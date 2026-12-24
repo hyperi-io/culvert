@@ -675,7 +675,7 @@ def start_crl_refresh(
 
     Args:
         cfg: The server's Config.
-        proc_manager: Reloaded when a refresh revokes a new certificate.
+        proc_manager: Asked after each refresh to end the revoked sessions.
         interval_hours: Time between refreshes.
         poll_seconds: Time between looks at a mounted CRL file, which is
             refreshed as soon as it changes. 0 leaves it to interval_hours.
@@ -718,15 +718,12 @@ def start_crl_refresh(
                 due = _time.monotonic() + interval_seconds
             logger.info("Refreshing CRL...")
             try:
-                before = revoked_serials(cfg.pki_dir)
                 if refresh(cfg):
                     logger.info("CRL refreshed successfully")
-                    # OpenVPN re-reads the CRL per handshake, so a reload only
-                    # ends a newly revoked session early, and drops all others.
-                    newly = revoked_serials(cfg.pki_dir) - before
-                    if newly:
-                        logger.info("CRL revokes new certificates", count=len(newly))
-                        proc_manager._reload_handler(None, None)
+                    # OpenVPN re-reads the CRL at each handshake, so this is
+                    # only for the sessions already up.
+                    if proc_manager.end_revoked:
+                        proc_manager.end_revoked()
                 else:
                     logger.warning(
                         "CRL was not updated this cycle - the CRL on disk is"
