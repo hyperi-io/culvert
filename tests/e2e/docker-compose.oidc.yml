@@ -35,6 +35,8 @@ services:
     volumes:
       - clients:/etc/vpn/clients
       - tls:/tls:ro
+      # Laid over the corporate profile, so a test can turn one gate off.
+      - ${CULVERT_E2E_CORPORATE_LOCAL:-/dev/null}:/etc/vpn/profiles/corporate.local.yaml:ro
     environment:
       CULVERT_PROFILE: corporate
       CULVERT_SERVER_CN: vpn.example.test

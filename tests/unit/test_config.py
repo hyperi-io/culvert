@@ -557,6 +557,28 @@ class TestShippedProfiles:
         )
         assert cfg.oauth2_check_ipaddr is False
 
+    @pytest.mark.parametrize(
+        ("key", "shipped"),
+        [
+            ("oauth2_validate_groups", "vpn-users"),
+            ("oauth2_validate_expression", "auth.mode"),
+        ],
+    )
+    def test_a_local_file_empties_a_corporate_gate_and_an_empty_env_var_does_not(
+        self, clean_env, monkeypatch, tmp_path, key, shipped
+    ):
+        """scalo reads an empty env var as unset, so the profile's value stays."""
+        profile = tmp_path / "corporate.yaml"
+        source = Path(__file__).resolve().parents[2] / "profiles" / "corporate.yaml"
+        profile.write_bytes(source.read_bytes())
+        monkeypatch.setenv("CULVERT_PROFILE", str(profile))
+        monkeypatch.setenv(f"CULVERT_{key.upper()}", "")
+        assert getattr(Config.from_settings(), key).startswith(shipped)
+
+        local = tmp_path / "corporate.local.yaml"
+        local.write_text(f'{key}: ""\n', encoding="utf-8")
+        assert getattr(Config.from_settings(), key) == ""
+
     def test_travel(self, clean_env, monkeypatch):
         cfg = self._load(
             monkeypatch,

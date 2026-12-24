@@ -13,6 +13,7 @@ the shipped ones. curl plays the user's browser.
 """
 
 import html
+import os
 import re
 import shlex
 import subprocess
@@ -35,14 +36,18 @@ SERVER_TUNNEL_IP = "10.8.0.1"
 PASSWORD = "culvert-e2e"
 MEMBER = "alice"
 OUTSIDER = "mallory"
+# A certificate whose name no IdP user has.
+OTHER_CERT = "bob"
 
 BROWSER = "curl -sS -L --cacert /tls/cert.pem -c /tmp/{user}.jar -b /tmp/{user}.jar"
 
 
-def _up(*services: str) -> None:
+def _up(*services: str, local: str = os.devnull) -> None:
+    """Start services, with `local` laid over the server's corporate profile."""
     command = ["docker", "compose", "-f", str(COMPOSE_FILE), "-p", OIDC_PROJECT]
     up = [*command, "up", "--build", "--wait", "-d", *services]
-    if subprocess.run(up, timeout=420).returncode != 0:
+    env = {**os.environ, "CULVERT_E2E_CORPORATE_LOCAL": local}
+    if subprocess.run(up, timeout=420, env=env).returncode != 0:
         # The teardown removes the containers, so their logs are printed first.
         subprocess.run([*command, "logs", "--tail", "60"], timeout=60)
         # openvpn-auth-oauth2 writes to files, not to the container log.
@@ -68,8 +73,8 @@ def stack():
             " -keyout /tls/key.pem -out /tls/cert.pem",
         )
         _up("dex", "server")
-        for user in (MEMBER, OUTSIDER):
-            docker_exec(SERVER, f"generate-client --protocol openvpn --name {user}")
+        for name in (MEMBER, OUTSIDER, OTHER_CERT):
+            docker_exec(SERVER, f"generate-client --protocol openvpn --name {name}")
         yield
     finally:
         tidy_stack(OIDC_PROJECT)
@@ -83,9 +88,9 @@ def _until[T](found: Callable[[], T | None], what: str, seconds: int = 30) -> T:
     return result
 
 
-def _logs() -> str:
+def _logs(tail: str = "60") -> str:
     done = subprocess.run(
-        ["docker", "logs", "--tail", "60", SERVER],
+        ["docker", "logs", "--tail", tail, SERVER],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -104,19 +109,20 @@ def _client_log(user: str) -> str:
     return docker_exec(CLIENT, f"cat /tmp/{user}.log", check=False).stdout
 
 
-def _sign_in(user: str) -> str:
-    """Connect with the user's certificate, then log that user in at the IdP.
+def _sign_in(user: str, cert: str = "") -> str:
+    """Connect with a certificate, the user's own by default, then log the user in.
 
     Returns the page the callback ended on.
     """
+    cert = cert or user
     docker_exec(
         CLIENT,
         f"rm -f /tmp/{user}.jar && openvpn"
-        f" --config /etc/vpn/clients/{user}-udp-split.ovpn"
-        f" --setenv IV_SSO webauth --daemon --log /tmp/{user}.log",
+        f" --config /etc/vpn/clients/{cert}-udp-split.ovpn"
+        f" --setenv IV_SSO webauth --daemon --log /tmp/{cert}.log",
     )
     start = _until(
-        lambda: re.search(r"WEB_AUTH::(https://[^\s',]+)", _client_log(user)),
+        lambda: re.search(r"WEB_AUTH::(https://[^\s',]+)", _client_log(cert)),
         "the server sends the client a sign-in URL",
     )[1]
     browser = BROWSER.format(user=user)
@@ -134,10 +140,38 @@ def _sign_in(user: str) -> str:
     ).stdout
 
 
+def _assert_tunnel() -> None:
+    wait_for_tunnel("tun0", container=CLIENT)
+    ping = f"ping -c 1 -W 5 {SERVER_TUNNEL_IP}"
+    assert docker_exec(CLIENT, ping, check=False).returncode == 0
+
+
+def _assert_refused(cert: str) -> None:
+    _until(
+        lambda: "AUTH_FAILED" in _client_log(cert),
+        "the server refuses the client",
+    )
+    address = docker_exec(CLIENT, "ip -4 addr show dev tun0", check=False)
+    assert "inet " not in address.stdout
+
+
 @pytest.fixture
 def disconnect(stack):
     yield
     disconnect_openvpn(container=CLIENT)
+
+
+@pytest.fixture
+def gate_off(stack, tmp_path):
+    """Recreate the server with one gate emptied beside the corporate profile."""
+
+    def turn_off(key: str) -> None:
+        local = tmp_path / "corporate.local.yaml"
+        local.write_text(f'{key}: ""\n', encoding="utf-8")
+        _up("server", local=str(local))
+
+    yield turn_off
+    _up("server")
 
 
 @pytest.mark.usefixtures("disconnect")
@@ -147,18 +181,34 @@ class TestOidcSignIn:
     def test_a_group_member_gets_a_tunnel(self):
         _sign_in(MEMBER)
 
-        wait_for_tunnel("tun0", container=CLIENT)
-        ping = f"ping -c 1 -W 5 {SERVER_TUNNEL_IP}"
-        assert docker_exec(CLIENT, ping, check=False).returncode == 0
+        _assert_tunnel()
 
     def test_a_user_outside_the_group_is_refused(self):
         """The certificate and login are good, and the group alone differs."""
         _sign_in(OUTSIDER)
 
-        _until(
-            lambda: "AUTH_FAILED" in _client_log(OUTSIDER),
-            "the server refuses the client",
-        )
-        address = docker_exec(CLIENT, "ip -4 addr show dev tun0", check=False)
-        assert "inet " not in address.stdout
+        _assert_refused(OUTSIDER)
         assert "missing required group" in _sign_in_log()
+        assert "gate is off" not in _logs("all")
+
+    def test_a_member_on_another_certificate_is_refused(self):
+        """The group is good, and the certificate belongs to someone else."""
+        _sign_in(MEMBER, cert=OTHER_CERT)
+
+        _assert_refused(OTHER_CERT)
+
+    def test_with_the_group_gate_off_an_outsider_gets_a_tunnel(self, gate_off):
+        gate_off("oauth2_validate_groups")
+        assert "OIDC group gate is off" in _logs("all")
+
+        _sign_in(OUTSIDER)
+
+        _assert_tunnel()
+
+    def test_with_the_login_rule_off_another_certificate_connects(self, gate_off):
+        gate_off("oauth2_validate_expression")
+        assert "OIDC login rule is off" in _logs("all")
+
+        _sign_in(MEMBER, cert=OTHER_CERT)
+
+        _assert_tunnel()
