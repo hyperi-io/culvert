@@ -281,9 +281,10 @@ class TestRebuildOrder:
 class TestRestart:
     """A second start in the same network namespace."""
 
-    def test_one_jump_each_with_the_guard_first_and_one_handshake_rule(self):
+    def test_every_rule_is_held_once_with_the_guard_first(self):
         env = {**ROUTING, **SHARED_KEY, "CULVERT_DOWNSTREAM_ADMIN_CIDRS": ADMIN}
         start = (
+            "network.setup_network(cfg)\n"
             "network.setup_routing_control(cfg)\n"
             "network.setup_forward_guards(cfg)\n"
             "network.setup_handshake_guard(cfg)\n"
@@ -300,7 +301,37 @@ class TestRestart:
         assert first and rules("filter", "CULVERT_FWD") == first
         assert len(rules("filter", "CULVERT_GUARD")) == 1
         assert rules("filter", "OUTPUT") == [HANDSHAKE]
-        assert rules("nat", "POSTROUTING") == [NAT_RETURN, _nat(ADMIN, "wg0")]
+        assert rules("nat", "POSTROUTING") == [
+            NAT_RETURN,
+            _nat("10.8.0.0/24"),
+            _nat("10.8.3.0/24"),
+            _nat(ADMIN, "wg0"),
+        ]
+        assert len(rules("mangle", "FORWARD")) == 1
+
+    @pytest.mark.parametrize(
+        ("function", "on", "off", "chain"),
+        [
+            pytest.param(
+                "setup_routing_control", ROUTING, {}, "CULVERT_FWD", id="routing"
+            ),
+            pytest.param(
+                "setup_forward_guards",
+                {},
+                {"CULVERT_BLOCK_LINK_LOCAL": "false"},
+                "CULVERT_GUARD",
+                id="guard",
+            ),
+        ],
+    )
+    def test_a_control_switched_off_leaves_no_chain(self, function, on, off, chain):
+        python(f"network.{function}(cfg)", on)
+        assert chain in chains("filter")
+
+        python(f"network.{function}(cfg)", off)
+
+        assert chain not in chains("filter")
+        assert rules("filter", "FORWARD") == []
 
 
 class TestHandshakeGuard:

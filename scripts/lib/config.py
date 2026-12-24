@@ -22,7 +22,7 @@ import ipaddress
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -570,6 +570,7 @@ class Config:
         An unset, empty or 'auto' max_clients is None, sized in __post_init__.
         """
         s = _get_settings()
+        _reject_valueless(s, [setting.name for setting in fields(cls)])
 
         raw_max = s.get("max_clients", None)
         if raw_max is None or str(raw_max).strip().lower() in ("", "auto"):
@@ -1173,6 +1174,21 @@ def _reject_setting(key: str, value: object, expected: str) -> NoReturn:
     """Stop startup on a setting that is not `expected`, instead of guessing."""
     logger.error(f"CULVERT_{key.upper()}={value!r} is not {expected}")
     sys.exit(1)
+
+
+def _reject_valueless(s, keys: list[str]) -> None:
+    """Stop startup on a YAML key with no value after its colon.
+
+    It loads as None, and None read as False turns off client isolation, the
+    link-local guard or a sign-in gate.
+    """
+    for key in keys:
+        if s.get(key, "") is None:
+            logger.error(
+                f"{key} has no value in a config file. Give it one, or take the"
+                " line out"
+            )
+            sys.exit(1)
 
 
 def _settings_bool(s, key: str, default: bool) -> bool:

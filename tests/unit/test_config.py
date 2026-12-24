@@ -579,6 +579,20 @@ class TestShippedProfiles:
         local.write_text(f'{key}: ""\n', encoding="utf-8")
         assert getattr(Config.from_settings(), key) == ""
 
+    @pytest.mark.parametrize(
+        "key",
+        ["client_isolation", "block_link_local", "oauth2_validate_groups", "udp_port"],
+    )
+    def test_a_key_with_no_value_stops_the_start(
+        self, clean_env, monkeypatch, tmp_path, key
+    ):
+        """YAML reads it as null, which would read as False."""
+        profile = tmp_path / "site.yaml"
+        profile.write_text(f"{key}:\n", encoding="utf-8")
+        monkeypatch.setenv("CULVERT_PROFILE", str(profile))
+        with pytest.raises(SystemExit):
+            Config.from_settings()
+
     def test_travel(self, clean_env, monkeypatch):
         cfg = self._load(
             monkeypatch,
