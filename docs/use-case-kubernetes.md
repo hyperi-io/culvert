@@ -249,10 +249,16 @@ extraVolumeMounts:
     readOnly: true
 ```
 
-`ca.crt`, `server.crt` and `server.key` are required. OpenVPN needs `crl.pem` as
-well, because its server config names the file and it won't start without it.
-`tc.key` is optional, so drop its path if the Secret holds none. The server then mints a tls-crypt-v2 key, and a client config works
+`ca.crt`, `server.crt` and `server.key` are required. `crl.pem` and `tc.key` are
+optional, so drop the path of one the Secret doesn't hold.
+
+Without `tc.key` the server mints a tls-crypt-v2 key, and a client config works
 against the server that issued it and no other.
+
+With no CRL at start, OpenVPN checks none, so a revoked certificate still
+connects. That lasts until you set `CULVERT_SECRETS_CRL_PATH` and restart,
+because the choice is made when the server config is written. With the path set
+and no file at it, OpenVPN won't start.
 
 The fetched files are checked as one set before any is written: the server
 certificate must verify against `ca.crt` and be in date, `server.key` must be its
@@ -280,7 +286,7 @@ External PKI section of [.env.example](../.env.example).
 
 ## 8. Several pods
 
-Several pods can serve behind one address when they load one identity from the Secret in section 6. For OpenVPN it needs all five files, `tc.key` and `crl.pem` included. For WireGuard it needs two more, [in section 9](#9-wireguard-on-several-pods). Add this to `values.yaml`:
+Several pods can serve behind one address when they load one identity from the Secret in section 6. For OpenVPN it needs `ca.crt`, `server.crt`, `server.key` and `tc.key`, plus `crl.pem` to revoke a client. For WireGuard it needs two more, [in section 9](#9-wireguard-on-several-pods). Add this to `values.yaml`:
 
 ```yaml
 # Each pod reads its PKI from the Secret, so none needs the volume.

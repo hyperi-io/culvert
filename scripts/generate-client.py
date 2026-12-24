@@ -52,7 +52,12 @@ from lib.clients import (  # noqa: E402
     client_files,
     collides_with_proxy_stunnel,
 )
-from lib.pki import EASYRSA_DIR, client_tc_key_path, validate_client_name  # noqa: E402
+from lib.pki import (  # noqa: E402
+    EASYRSA_DIR,
+    client_tc_key_path,
+    easyrsa_env,
+    validate_client_name,
+)
 from lib.process import restore_files, snapshot_files, write_secret  # noqa: E402
 from scalo.logger import logger  # noqa: E402
 
@@ -153,11 +158,9 @@ def generate_certificate(
     logger.debug("Generating client certificate...", client=client_name, days=cert_days)
 
     env = os.environ.copy()
+    env.update(easyrsa_env(pki_dir))
     env.update(
         {
-            "EASYRSA": str(EASYRSA_DIR),
-            "EASYRSA_PKI": str(pki_dir),
-            "EASYRSA_BATCH": "1",
             "EASYRSA_CERT_EXPIRE": str(cert_days),
             "EASYRSA_REQ_CN": client_name,
         }
@@ -226,6 +229,7 @@ def generate_ovpn_config(
 ) -> None:
     """Generate a single .ovpn configuration file."""
     # Determine remote line based on protocol
+    server_route = ""
     stunnel_config = None
     if protocol == "udp":
         remote_line = f"remote {cfg.client_endpoint} {cfg.udp_port} udp"
@@ -267,7 +271,24 @@ protocolPassword = CHANGE_ME"""
 # protocolUsername = your-username
 # protocolPassword = your-password"""
         else:
-            stunnel_target = f"connect = {cfg.client_endpoint}:{cfg.https_port}"
+            # stunnel splits at the last colon, and can't resolve a bracketed IPv6.
+            host = cfg.client_endpoint.strip("[]")
+            stunnel_target = f"connect = {host}:{cfg.https_port}"
+
+        # A full tunnel, asked for here or pushed by the server, would carry
+        # stunnel's own connection into itself.
+        if tunnel_mode == "full" or cfg.full_tunnel:
+            peer = proxy_host if proxy_server else cfg.client_endpoint
+            if peer.startswith("["):
+                logger.warning(
+                    f"No route written for the IPv6 server {peer}: add one before"
+                    " a full tunnel over HTTPS"
+                )
+            else:
+                server_route = (
+                    "# stunnel's own connection stays off the tunnel.\n"
+                    f"route {peer} 255.255.255.255 net_gateway\n"
+                )
 
         stunnel_name = (
             f"{client_name}-proxy-stunnel.conf"
@@ -395,7 +416,7 @@ dev tun
 # Server Connection
 #===============================================================================
 {remote_line}
-{proxy_section}
+{server_route}{proxy_section}
 
 #===============================================================================
 # Connection Settings

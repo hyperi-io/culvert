@@ -18,6 +18,8 @@ services:
     container_name: culvert-test-e2e-kernel-net
     cap_add:
       - NET_ADMIN
+    devices:
+      - /dev/net/tun
 
   noadmin:
     <<: *culvert

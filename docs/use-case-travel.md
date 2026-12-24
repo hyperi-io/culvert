@@ -72,7 +72,7 @@ WireGuard (the profile runs both protocols) it emits
 
 ## 4. Connect through the tunnel
 
-This profile runs a full tunnel, which would pull stunnel's own connection into itself, so route the server outside it first, for either `.ovpn`.
+This profile runs a full tunnel, so the connection to the server has to stay outside it. The OpenVPN `.ovpn` files name that route for [an IPv4 server](vpn-client-setup.md#openvpn-over-https-stunnel). For WireGuard you add it yourself.
 
 For OpenVPN, start stunnel, then connect the HTTPS profile through it:
 
@@ -80,8 +80,7 @@ For OpenVPN, start stunnel, then connect the HTTPS profile through it:
 # terminal 1: keep this running
 stunnel laptop-stunnel.conf
 
-# terminal 2 (Linux shown for the route)
-sudo ip route add <server address> via <your gateway>
+# terminal 2
 sudo openvpn --config laptop-https-full.ovpn
 ```
 

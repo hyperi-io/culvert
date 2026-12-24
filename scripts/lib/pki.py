@@ -34,6 +34,31 @@ from lib.process import run, write_file_atomic
 # Easy-RSA is not on PATH, so it is run from its install directory.
 EASYRSA_DIR = Path("/usr/share/easy-rsa")
 
+# Signs every request, certificate and CRL. SHA-384 matches P-384, the default key.
+EASYRSA_DIGEST = "sha384"
+
+
+def easyrsa_env(pki_dir) -> dict[str, str]:
+    """Return the Easy-RSA settings every call shares."""
+    return {
+        "EASYRSA": str(EASYRSA_DIR),
+        "EASYRSA_PKI": str(pki_dir),
+        "EASYRSA_BATCH": "1",
+        "EASYRSA_DIGEST": EASYRSA_DIGEST,
+    }
+
+
+def checks_crl(cfg) -> bool:
+    """Return True when OpenVPN is to check client certificates against a CRL.
+
+    Only external PKI can be without one. A configured CRL that hasn't arrived
+    still counts, so OpenVPN refuses to start rather than admit a revoked client.
+    """
+    if cfg.pki_mode != "external" or cfg.secrets_crl_path:
+        return True
+    return (cfg.pki_dir / "crl.pem").exists()
+
+
 # ---------------------------------------------------------------------------
 # Client name validation
 # ---------------------------------------------------------------------------
@@ -395,6 +420,13 @@ def init_pki(cfg) -> None:
             )
             sys.exit(1)
 
+        if not checks_crl(cfg):
+            logger.warning(
+                "No CRL was supplied, so OpenVPN checks none: a revoked client"
+                " certificate still connects until one is supplied. Set"
+                " CULVERT_SECRETS_CRL_PATH and restart."
+            )
+
         # Mint a tls-crypt-v2 key only when none is configured. A locally minted
         # key is fine for a single server and wrong for several: a client's key
         # derives from it, so siblings reject each other's clients.
@@ -443,10 +475,8 @@ def init_pki_local(cfg) -> None:
 
     # Set Easy-RSA environment
     env_vars = {
-        "EASYRSA": str(easyrsa),
-        "EASYRSA_PKI": str(cfg.pki_dir),
+        **easyrsa_env(cfg.pki_dir),
         "EASYRSA_REQ_CN": cfg.ca_cn,
-        "EASYRSA_BATCH": "1",
         "EASYRSA_CA_EXPIRE": str(cfg.ca_expire_days),
         "EASYRSA_CERT_EXPIRE": str(cfg.cert_expire_days),
         "EASYRSA_CRL_DAYS": str(cfg.crl_days),
@@ -596,9 +626,7 @@ def regenerate_local_crl(cfg) -> bool:
     """
     env = {
         **os.environ,
-        "EASYRSA": str(EASYRSA_DIR),
-        "EASYRSA_PKI": str(cfg.pki_dir),
-        "EASYRSA_BATCH": "1",
+        **easyrsa_env(cfg.pki_dir),
         # Passed on every run: a process that did not initialise the PKI has no
         # EASYRSA_CRL_DAYS, and Easy-RSA then falls back to its own 180 days.
         "EASYRSA_CRL_DAYS": str(cfg.crl_days),
