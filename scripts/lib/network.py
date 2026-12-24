@@ -52,6 +52,20 @@ def _add_rule(rule: list[str], purpose: str) -> None:
         ) from exc
 
 
+def _append_once(table: str, chain: str, rule: list[str], purpose: str) -> None:
+    """Append a rule unless an earlier start left it in this network namespace."""
+    held = run(["iptables", "-t", table, "-C", chain, *rule], check=False, capture=True)
+    if held.returncode != 0:
+        _add_rule(["-t", table, "-A", chain, *rule], purpose)
+
+
+def _remove_chain(chain: str) -> None:
+    """Take out a FORWARD chain an earlier start left behind."""
+    _iptables("-D", "FORWARD", "-j", chain, check=False, quiet=True)
+    _iptables("-F", chain, check=False, quiet=True)
+    _iptables("-X", chain, check=False, quiet=True)
+
+
 # One allowed_destinations entry: a CIDR, optionally narrowed to PORT/PROTO.
 _DESTINATION = re.compile(
     r"(?P<cidr>[^:/\s]+(?:/\d{1,2})?)(?::(?P<port>\d{1,5})/(?P<protocol>tcp|udp))?"
@@ -155,9 +169,10 @@ def setup_network(cfg) -> None:
         if not enabled:
             continue
         prefix = _prefixlen(network, netmask)
-        _add_rule(
-            ["-t", "nat", "-A", "POSTROUTING", "-s", f"{network}/{prefix}"]
-            + ["-o", iface, "-j", "MASQUERADE"],
+        _append_once(
+            "nat",
+            "POSTROUTING",
+            ["-s", f"{network}/{prefix}", "-o", iface, "-j", "MASQUERADE"],
             f"NAT for the {name} tunnel subnet",
         )
         logger.info(f"{name} NAT rule added")
@@ -167,9 +182,10 @@ def setup_network(cfg) -> None:
     # this a WireGuard client completes its handshake and then reaches nothing
     # off the server, which looks like a client problem and is not.
     if cfg.protocol in ("wireguard", "both"):
-        _add_rule(
-            ["-t", "nat", "-A", "POSTROUTING", "-s", cfg.wg_network]
-            + ["-o", iface, "-j", "MASQUERADE"],
+        _append_once(
+            "nat",
+            "POSTROUTING",
+            ["-s", cfg.wg_network, "-o", iface, "-j", "MASQUERADE"],
             "NAT for the WireGuard subnet",
         )
         logger.info("WireGuard NAT rule added")
@@ -178,9 +194,11 @@ def setup_network(cfg) -> None:
     # a peer deriving its MSS from its own link advertises more than the tunnel
     # can carry. Oversized segments are dropped rather than fragmented, so the
     # connection establishes and then stalls on its first full-size packet.
-    _add_rule(
-        ["-t", "mangle", "-A", "FORWARD", "-p", "tcp", "--tcp-flags", "SYN,RST"]
-        + ["SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"],
+    _append_once(
+        "mangle",
+        "FORWARD",
+        ["-p", "tcp", "--tcp-flags", "SYN,RST", "SYN"]
+        + ["-j", "TCPMSS", "--clamp-mss-to-pmtu"],
         "MSS clamping so forwarded TCP fits the tunnel MTU",
     )
     logger.info("TCP MSS clamping rule added")
@@ -227,9 +245,10 @@ def setup_routing_control(cfg) -> None:
       those CIDRs, or to the one port an entry names on its CIDR.
 
     All rules live in a dedicated chain rebuilt on each start, so
-    restarts do not stack duplicates.
+    restarts do not stack duplicates. Switched off, the chain is removed.
     """
     if not cfg.routing_control_enabled:
+        _remove_chain("CULVERT_FWD")
         return
 
     logger.info("Configuring routing control (FORWARD filtering)...")
@@ -365,6 +384,7 @@ def setup_forward_guards(cfg) -> None:
             f" {LINK_LOCAL}, which on a cloud instance includes the metadata"
             " service and this host's credentials"
         )
+        _remove_chain("CULVERT_GUARD")
         return
 
     ifaces = _vpn_interfaces(cfg)
