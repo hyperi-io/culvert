@@ -35,6 +35,9 @@ DRAIN_POLL_SECONDS = 1.0
 # Children with a SIGHUP reload. Any other child dies of the signal.
 RELOADS_ON_SIGHUP = frozenset({"stunnel"})
 
+# What a secret argument reads as in a log line.
+MASK = "[CREDENTIAL_FIELD_REDACTED]"
+
 
 def run(
     cmd: list[str],
@@ -382,9 +385,9 @@ class ProcessManager:
         Daemon output goes to an append-mode log file, never a PIPE: an
         unread PIPE fills its 64K buffer and then blocks the child on
         write (a busy oauth2/wstunnel daemon would stall mid-connection).
-        Arguments listed in ``secrets`` are logged as ``***``.
+        Arguments listed in ``secrets`` are masked in the log.
         """
-        logged = ["***" if arg in secrets else arg for arg in cmd]
+        logged = [MASK if arg in secrets else arg for arg in cmd]
         logger.info(f"Starting {name}...", command=" ".join(logged))
         stdout = stderr = None
         if daemon:
