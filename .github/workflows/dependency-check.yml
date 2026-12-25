@@ -47,6 +47,8 @@ jobs:
       ASSET: ${{ matrix.asset }}
       FILES: ${{ matrix.files }}
       CHECK: ${{ matrix.check }}
+      # Days a release waits before it is proposed. Renovate's cooldown doesn't reach these pins.
+      HOLD_DAYS: 7
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,19 +64,27 @@ jobs:
           echo "version=${CURRENT}" >> "$GITHUB_OUTPUT"
           echo "Current version: ${CURRENT}"
 
-      - name: Get latest release from GitHub
+      - name: Get the newest release past the hold
         id: latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST=$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' | sed 's/^v//')
+          # Stable releases that have waited HOLD_DAYS, the last published first.
+          TAGS=$(gh api "repos/${REPO}/releases?per_page=100" --jq '
+            map(select((.draft or .prerelease) | not)
+              | select((.published_at | fromdateiso8601) <= now - (env.HOLD_DAYS | tonumber) * 86400))
+            | sort_by(.published_at) | reverse | .[].tag_name' | sed 's/^v//')
           # The upstream tag reaches a shell, a branch name and a URL, so only plain semver passes.
-          if ! printf '%s' "${LATEST}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::upstream tag '${LATEST}' is not a plain semver, refusing to use it"
+          SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
+          LAST=$(head -n 1 <<< "${TAGS}")
+          if ! grep -qE "${SEMVER}" <<< "${LAST}"; then
+            echo "::error::the last ${REPO} release past the hold is '${LAST}', not a plain semver"
             exit 1
           fi
+          # The highest version, so a backport to an older line doesn't win.
+          LATEST=$(grep -E "${SEMVER}" <<< "${TAGS}" | sort -V | tail -n 1)
           echo "version=${LATEST}" >> "$GITHUB_OUTPUT"
-          echo "Latest version: ${LATEST}"
+          echo "Newest release past ${HOLD_DAYS} days: ${LATEST}"
 
       - name: Compare versions
         id: compare
@@ -82,12 +92,14 @@ jobs:
           CURRENT: ${{ steps.current.outputs.version }}
           LATEST: ${{ steps.latest.outputs.version }}
         run: |
-          if [ "${CURRENT}" != "${LATEST}" ]; then
+          # A pin taken inside the hold, for a security fix, is ahead of LATEST and stays.
+          HIGHEST=$(printf '%s\n%s\n' "${CURRENT}" "${LATEST}" | sort -V | tail -n 1)
+          if [ "${CURRENT}" != "${LATEST}" ] && [ "${HIGHEST}" = "${LATEST}" ]; then
             echo "update_available=true" >> "$GITHUB_OUTPUT"
             echo "New version available: ${LATEST}"
           else
             echo "update_available=false" >> "$GITHUB_OUTPUT"
-            echo "Already on latest version"
+            echo "Nothing newer than ${CURRENT} to propose"
           fi
 
       - name: Check for a pending bump

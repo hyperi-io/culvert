@@ -20,7 +20,7 @@ An unpinned apt tool is whatever the archive serves for the base image's release
 [openvpn]: https://build.openvpn.net
 [pbs]: https://github.com/astral-sh/python-build-standalone
 
-External dependencies track the latest stable release that is at least 7 days old: the `minimumReleaseAge` cooldown in the org Renovate preset, a buffer against fresh-release regressions and the supply-chain attack window. A security fix skips the wait. HyperI's packages (`scalo`) are exempt from the cooldown and track latest. `openvpn-auth-oauth2` and `wstunnel` move through `dependency-check.yml`, which proposes the latest release and both checksums as a PR.
+External dependencies track the latest stable release that is at least 7 days old: the `minimumReleaseAge` cooldown in the org Renovate preset, a buffer against fresh-release regressions and the supply-chain attack window. A security fix skips the wait. HyperI's packages (`scalo`) are exempt from the cooldown and track latest. `openvpn-auth-oauth2` and `wstunnel` move through `dependency-check.yml`, which proposes a release and both checksums as a PR once the release has waited 7 days.
 
 Published images are multi-arch manifests for `linux/amd64` and `linux/arm64`, set in `.hyperi-ci.yaml`. No private registries or mirrors are used for the public image. In an air-gapped environment, fork and add a registry mirror.
 
