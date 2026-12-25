@@ -177,17 +177,6 @@ class TestClientDownloadHandler:
         assert "user2-udp.ovpn" in body
         conn.close()
 
-    def test_list_clients_path(self, test_server):
-        """GET /clients/ returns HTML file listing."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/clients/")
-        response = conn.getresponse()
-
-        assert response.status == 200
-        body = response.read().decode()
-        assert "user1-udp.ovpn" in body
-        conn.close()
-
     def test_download_client_file(self, test_server):
         """GET /clients/user1-udp.ovpn downloads the file."""
         conn = http.client.HTTPConnection("127.0.0.1", test_server)
@@ -251,10 +240,10 @@ class TestClientDownloadHandler:
             disposition = response.getheader("Content-Disposition") or ""
             assert name.rsplit("/", 1)[-1] in disposition
 
-    def test_download_nonexistent_file(self, test_server):
-        """GET /clients/nonexistent.ovpn returns 404."""
+    @pytest.mark.parametrize("path", ["/clients/nonexistent.ovpn", "/unknown"])
+    def test_missing_target_is_404(self, test_server, path):
         conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/clients/nonexistent.ovpn")
+        conn.request("GET", path)
         response = conn.getresponse()
 
         assert response.status == 404
@@ -270,15 +259,6 @@ class TestClientDownloadHandler:
         assert response.getheader("Content-Type") == "application/json"
         body = response.read().decode()
         assert '"status": "ok"' in body
-        conn.close()
-
-    def test_404_unknown_path(self, test_server):
-        """GET /unknown returns 404."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/unknown")
-        response = conn.getresponse()
-
-        assert response.status == 404
         conn.close()
 
     def test_path_traversal_dotdot(self, test_server):
@@ -328,43 +308,32 @@ class TestClientDownloadAuth:
         # Reset class attr so other test classes run in no-auth mode.
         ClientDownloadHandler.auth_token = ""
 
-    def test_listing_requires_token(self, test_server):
-        """GET / without a token is rejected with 401."""
+    @pytest.mark.parametrize(
+        ("path", "authorization", "status"),
+        [
+            pytest.param("/", None, 401, id="listing-without-token"),
+            pytest.param(
+                "/clients/alice-udp-split.ovpn",
+                None,
+                401,
+                id="download-without-token",
+            ),
+            pytest.param(
+                "/clients/alice-udp-split.ovpn",
+                f"Bearer {TOKEN}",
+                200,
+                id="download-with-token",
+            ),
+            pytest.param("/", "Bearer nope", 401, id="wrong-token"),
+            # Liveness probes carry no token.
+            pytest.param("/health", None, 200, id="health-without-token"),
+        ],
+    )
+    def test_bearer_token(self, test_server, path, authorization, status):
+        headers = {"Authorization": authorization} if authorization else {}
         conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/")
-        assert conn.getresponse().status == 401
-        conn.close()
-
-    def test_download_requires_token(self, test_server):
-        """Downloading a config without a token is rejected with 401."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/clients/alice-udp-split.ovpn")
-        assert conn.getresponse().status == 401
-        conn.close()
-
-    def test_valid_token_allows_download(self, test_server):
-        """A correct Bearer token grants access."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request(
-            "GET",
-            "/clients/alice-udp-split.ovpn",
-            headers={"Authorization": f"Bearer {self.TOKEN}"},
-        )
-        assert conn.getresponse().status == 200
-        conn.close()
-
-    def test_wrong_token_rejected(self, test_server):
-        """A wrong Bearer token is rejected with 401."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/", headers={"Authorization": "Bearer nope"})
-        assert conn.getresponse().status == 401
-        conn.close()
-
-    def test_health_skips_auth(self, test_server):
-        """/health stays reachable without a token (liveness probes)."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/health")
-        assert conn.getresponse().status == 200
+        conn.request("GET", path, headers=headers)
+        assert conn.getresponse().status == status
         conn.close()
 
 
@@ -473,67 +442,39 @@ class TestStartedServerEdges:
         assert self._get(port, "/", authorization) == status
 
 
-class TestClientDownloadHandlerEmptyDir:
-    """Tests for ClientDownloadHandler with empty clients directory."""
+class TestListingPage:
+    """The listing page for each state of the clients directory."""
 
-    @pytest.fixture
-    def empty_clients_dir(self, temp_dir):
-        """Create an empty clients directory."""
+    @pytest.mark.parametrize(
+        ("files", "path", "status", "expected"),
+        [
+            pytest.param(
+                ("user1-udp.ovpn",), "/clients/", 200, "user1-udp.ovpn", id="listed"
+            ),
+            pytest.param((), "/", 200, "No client configs available", id="empty-dir"),
+            pytest.param(None, "/", 503, "Clients directory not found", id="no-dir"),
+        ],
+    )
+    def test_listing_page(self, temp_dir, files, path, status, expected):
         clients = temp_dir / "clients"
-        clients.mkdir()
-        return clients
-
-    @pytest.fixture
-    def test_server(self, empty_clients_dir):
-        """Start ClientDownloadHandler with empty directory."""
-        ClientDownloadHandler.clients_dir = empty_clients_dir
-
+        if files is not None:
+            clients.mkdir()
+            for name in files:
+                (clients / name).write_text("client\n")
+        ClientDownloadHandler.clients_dir = clients
         server = HTTPServer(("127.0.0.1", 0), ClientDownloadHandler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever)
-        thread.daemon = True
-        thread.start()
-        yield port
-        server.shutdown()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1])
+            conn.request("GET", path)
+            response = conn.getresponse()
 
-    def test_empty_dir_message(self, test_server):
-        """Empty clients directory shows helpful message."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/")
-        response = conn.getresponse()
-
-        assert response.status == 200
-        body = response.read().decode()
-        assert "No client configs available" in body
-        conn.close()
-
-
-class TestClientDownloadHandlerMissingDir:
-    """Tests for ClientDownloadHandler with missing clients directory."""
-
-    @pytest.fixture
-    def test_server(self, temp_dir):
-        """Start ClientDownloadHandler pointing to nonexistent directory."""
-        ClientDownloadHandler.clients_dir = temp_dir / "nonexistent"
-
-        server = HTTPServer(("127.0.0.1", 0), ClientDownloadHandler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever)
-        thread.daemon = True
-        thread.start()
-        yield port
-        server.shutdown()
-
-    def test_missing_dir_error(self, test_server):
-        """Missing clients directory returns error."""
-        conn = http.client.HTTPConnection("127.0.0.1", test_server)
-        conn.request("GET", "/")
-        response = conn.getresponse()
-
-        assert response.status == 503
-        body = response.read().decode()
-        assert "Clients directory not found" in body
-        conn.close()
+            assert response.status == status
+            assert expected in response.read().decode()
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class TestDownloadServerTlsFloor:

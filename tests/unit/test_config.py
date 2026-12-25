@@ -360,67 +360,6 @@ class TestConfigMaxClients:
         assert cfg.max_clients >= 10
 
 
-class TestExternalPKIValidation:
-    """Tests for external PKI config validation."""
-
-    def test_external_mode_requires_provider(self, clean_env, monkeypatch):
-        """External PKI without secrets_provider fails."""
-        import pytest
-
-        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_external_mode_requires_cert_paths(self, clean_env, monkeypatch):
-        """External PKI without cert paths fails."""
-        import pytest
-
-        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
-        monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "file")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_external_mode_file_valid(self, clean_env, monkeypatch):
-        """External PKI with file provider and all paths passes."""
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "false")
-        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
-        monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "file")
-        monkeypatch.setenv("CULVERT_SECRETS_CA_CERT_PATH", "/certs/ca.crt")
-        monkeypatch.setenv("CULVERT_SECRETS_SERVER_CERT_PATH", "/certs/server.crt")
-        monkeypatch.setenv("CULVERT_SECRETS_SERVER_KEY_PATH", "/certs/server.key")
-        cfg = Config.from_settings()
-        cfg.validate()  # Should not raise
-
-    def test_external_openbao_requires_address(self, clean_env, monkeypatch):
-        """OpenBao provider without address fails."""
-        import pytest
-
-        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
-        monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "openbao")
-        monkeypatch.setenv("CULVERT_SECRETS_CA_CERT_PATH", "x")
-        monkeypatch.setenv("CULVERT_SECRETS_SERVER_CERT_PATH", "x")
-        monkeypatch.setenv("CULVERT_SECRETS_SERVER_KEY_PATH", "x")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_external_invalid_provider(self, clean_env, monkeypatch):
-        """Unknown provider value fails."""
-        import pytest
-
-        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
-        monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "gcp")
-        monkeypatch.setenv("CULVERT_SECRETS_CA_CERT_PATH", "x")
-        monkeypatch.setenv("CULVERT_SECRETS_SERVER_CERT_PATH", "x")
-        monkeypatch.setenv("CULVERT_SECRETS_SERVER_KEY_PATH", "x")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-
 class TestProfileLoader:
     """Tests for CULVERT_PROFILE loading."""
 
@@ -703,53 +642,6 @@ class TestComposeDefersToProfiles:
 class TestStunnelValidation:
     """HTTPS listener requires stunnel cert/key."""
 
-    def test_https_without_stunnel_fails(self, clean_env, monkeypatch):
-        import pytest
-
-        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_https_with_stunnel_passes(self, clean_env, monkeypatch):
-        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv(
-            "CULVERT_STUNNEL_CERT",
-            "/path/to/fullchain.pem",
-        )
-        monkeypatch.setenv("CULVERT_STUNNEL_KEY", "/path/to/server.key")
-        cfg = Config.from_settings()
-        cfg.validate()  # should not raise
-
-    def test_https_disabled_no_stunnel_ok(self, clean_env, monkeypatch):
-        """If HTTPS listener is disabled, empty stunnel paths OK."""
-        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "false")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        cfg.validate()  # should not raise
-
-    def test_wg_https_tunnel_without_stunnel_fails(self, clean_env, monkeypatch):
-        """wstunnel serves WSS with the stunnel cert pair - require it."""
-        import pytest
-
-        monkeypatch.setenv("CULVERT_PROTOCOL", "wireguard")
-        monkeypatch.setenv("CULVERT_WG_HTTPS_TUNNEL_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_wg_https_tunnel_with_stunnel_passes(self, clean_env, monkeypatch):
-        monkeypatch.setenv("CULVERT_PROTOCOL", "wireguard")
-        monkeypatch.setenv("CULVERT_WG_HTTPS_TUNNEL_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_STUNNEL_CERT", "/path/to/fullchain.pem")
-        monkeypatch.setenv("CULVERT_STUNNEL_KEY", "/path/to/server.key")
-        cfg = Config.from_settings()
-        cfg.validate()  # should not raise
-
     @pytest.mark.parametrize(
         ("value", "prefixes", "valid"),
         [
@@ -789,51 +681,9 @@ class TestStunnelValidation:
             with pytest.raises(SystemExit):
                 cfg.validate()
 
-    def test_wg_https_tunnel_openvpn_only_no_stunnel_ok(self, clean_env, monkeypatch):
-        """HTTPS-tunnel flag is inert when WireGuard is not running."""
-        monkeypatch.setenv("CULVERT_PROTOCOL", "openvpn")
-        monkeypatch.setenv("CULVERT_WG_HTTPS_TUNNEL_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        cfg.validate()  # should not raise
-
-    def test_wg_https_tunnel_protocol_both_without_stunnel_fails(
-        self, clean_env, monkeypatch
-    ):
-        """protocol=both with WireGuard over HTTPS still requires the cert pair."""
-        import pytest
-
-        monkeypatch.setenv("CULVERT_PROTOCOL", "both")
-        monkeypatch.setenv("CULVERT_WG_HTTPS_TUNNEL_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
 
 class TestClientDownloadValidation:
     """Client download server requires the bearer token at validate() time."""
-
-    def test_enabled_without_token_fails(self, clean_env, monkeypatch):
-        import pytest
-
-        monkeypatch.setenv("CULVERT_CLIENT_DOWNLOAD_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_enabled_with_token_passes(self, clean_env, monkeypatch):
-        monkeypatch.setenv("CULVERT_CLIENT_DOWNLOAD_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_CLIENT_DOWNLOAD_TOKEN", "e2e-token")
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        cfg.validate()  # should not raise
-
-    def test_disabled_without_token_ok(self, clean_env, monkeypatch):
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        cfg = Config.from_settings()
-        cfg.validate()  # should not raise
 
     @pytest.mark.parametrize(
         ("name", "value"),
@@ -938,15 +788,6 @@ class TestExternalEndpoint:
         cfg = Config.from_settings()
         cfg.validate()
 
-    def test_rejects_unbracketed_ipv6(self, clean_env, monkeypatch):
-        """A port is appended, so a bare v6 literal is ambiguous."""
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_EXTERNAL_ENDPOINT", "2001:db8::1")
-        cfg = Config.from_settings()
-
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
     @pytest.mark.parametrize(
         ("endpoint", "reason"),
         [
@@ -1000,87 +841,6 @@ class TestDnsDomainValidation:
         cfg = Config.from_settings()
         cfg.validate()
 
-    def test_rejects_a_malformed_zone(self, clean_env, monkeypatch):
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_DNS_DOMAIN", "not a domain!!")
-        cfg = Config.from_settings()
-
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-
-class TestProtocolAwareValidation:
-    """server_cn is required for OpenVPN but advisory for WireGuard-only."""
-
-    def test_wireguard_only_without_server_cn_is_valid(self, clean_env, monkeypatch):
-        """A WireGuard-only server does not require CULVERT_SERVER_CN."""
-        monkeypatch.setenv("CULVERT_PROTOCOL", "wireguard")
-        cfg = Config.from_settings()
-        cfg.validate()  # should not raise
-
-    def test_openvpn_without_server_cn_fails(self, clean_env, monkeypatch):
-        """OpenVPN still requires a valid server CN."""
-        import pytest
-
-        monkeypatch.setenv("CULVERT_PROTOCOL", "openvpn")
-        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "false")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_validate_detects_subnet_overlap(self, clean_env, monkeypatch):
-        """protocol=both with overlapping OpenVPN/WG subnets fails validation.
-
-        Also proves the lib.wireguard import in validate() resolves: an
-        ImportError there skips the overlap check with only a warning.
-        """
-        import pytest
-
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_PROTOCOL", "both")
-        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "false")
-        monkeypatch.setenv("CULVERT_TCP_ENABLED", "false")
-        monkeypatch.setenv("CULVERT_UDP_NETWORK", "192.168.50.0")
-        monkeypatch.setenv("CULVERT_WG_NETWORK", "192.168.50.0/24")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_all_listeners_enabled_no_collision(self, clean_env, monkeypatch):
-        """Opting into every listener at once passes with default subnets.
-
-        Guarantees the simple UDP-only default scales up cleanly: enabling
-        UDP + TCP + HTTPS + WireGuard + the WG bypass together must not
-        collide on the shipped default subnets.
-        """
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_PROTOCOL", "both")
-        monkeypatch.setenv("CULVERT_UDP_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_TCP_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_WG_HTTPS_TUNNEL_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_STUNNEL_CERT", "/etc/vpn/tls/fullchain.pem")
-        monkeypatch.setenv("CULVERT_STUNNEL_KEY", "/etc/vpn/tls/server.key")
-        cfg = Config.from_settings()
-        cfg.validate()  # default subnets are distinct -> no collision
-
-    def test_overlap_caught_without_wireguard(self, clean_env, monkeypatch):
-        """Overlapping OpenVPN listener subnets fail even when WG is off.
-
-        The overlap guard runs for any multi-listener combination, not only
-        protocol=both.
-        """
-        import pytest
-
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_PROTOCOL", "openvpn")
-        monkeypatch.setenv("CULVERT_TCP_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_UDP_NETWORK", "192.168.77.0")
-        monkeypatch.setenv("CULVERT_TCP_NETWORK", "192.168.77.0")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
 
 class TestValidatorErrorPrefix:
     """Validator error messages must use CULVERT_ prefix."""
@@ -1122,33 +882,6 @@ class TestRoutingControlConfig:
         assert cfg.allowed_destinations == ""
         assert cfg.downstream_admin_cidrs == ""
 
-    def test_invalid_admin_cidr_fails_validation(self, clean_env, monkeypatch):
-        import pytest
-
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_ROUTING_CONTROL_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_DOWNSTREAM_ADMIN_CIDRS", "10.0.0.0/33")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_invalid_allowed_destination_fails_validation(self, clean_env, monkeypatch):
-        import pytest
-
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_ROUTING_CONTROL_ENABLED", "true")
-        monkeypatch.setenv("CULVERT_ALLOWED_DESTINATIONS", "not-a-cidr")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_cidrs_without_switch_is_warning_not_error(self, clean_env, monkeypatch):
-        """Valid CIDRs with the switch off pass validation (warn only)."""
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_DOWNSTREAM_ADMIN_CIDRS", "10.10.0.0/16")
-        cfg = Config.from_settings()
-        cfg.validate()
-
     def test_valid_lists_pass(self, clean_env, monkeypatch):
         monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
         monkeypatch.setenv("CULVERT_ROUTING_CONTROL_ENABLED", "true")
@@ -1161,34 +894,6 @@ class TestRoutingControlConfig:
         cfg = Config.from_settings()
         cfg.validate()
         assert cfg.client_isolation is False
-
-
-class TestNetmaskValidation:
-    """Malformed netmasks fail validation, not iptables setup at runtime."""
-
-    def test_bad_netmask_fails(self, clean_env, monkeypatch):
-        import pytest
-
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_UDP_NETMASK", "255.255.0")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_noncontiguous_netmask_fails(self, clean_env, monkeypatch):
-        import pytest
-
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_UDP_NETMASK", "255.0.255.0")
-        cfg = Config.from_settings()
-        with pytest.raises(SystemExit):
-            cfg.validate()
-
-    def test_valid_netmask_passes(self, clean_env, monkeypatch):
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_UDP_NETMASK", "255.255.0.0")
-        cfg = Config.from_settings()
-        cfg.validate()
 
 
 def _validate_capturing(cfg: Config, level: str = "ERROR") -> tuple[bool, str]:
@@ -1208,6 +913,174 @@ def _validate_capturing(cfg: Config, level: str = "ERROR") -> tuple[bool, str]:
     finally:
         logger.remove(sink_id)
     return exited, sink.getvalue()
+
+
+# Every row names a server CN unless its absence is the case, so validate() can only
+# stop on the reason given.
+_CN = {"CULVERT_SERVER_CN": "vpn.example.com"}
+_EXTERNAL = {**_CN, "CULVERT_PKI_MODE": "external"}
+_EXTERNAL_PATHS = {
+    **_EXTERNAL,
+    "CULVERT_SECRETS_CA_CERT_PATH": "/certs/ca.crt",
+    "CULVERT_SECRETS_SERVER_CERT_PATH": "/certs/server.crt",
+    "CULVERT_SECRETS_SERVER_KEY_PATH": "/certs/server.key",
+}
+_STUNNEL_PAIR = {
+    "CULVERT_STUNNEL_CERT": "/path/to/fullchain.pem",
+    "CULVERT_STUNNEL_KEY": "/path/to/server.key",
+}
+_WG_HTTPS = {**_CN, "CULVERT_WG_HTTPS_TUNNEL_ENABLED": "true"}
+_ROUTING = {**_CN, "CULVERT_ROUTING_CONTROL_ENABLED": "true"}
+
+_REJECTED = {
+    "external-pki-without-provider": (
+        _EXTERNAL,
+        "CULVERT_SECRETS_PROVIDER is required",
+    ),
+    "external-pki-without-cert-paths": (
+        {**_EXTERNAL, "CULVERT_SECRETS_PROVIDER": "file"},
+        "CULVERT_SECRETS_CA_CERT_PATH is required",
+    ),
+    "openbao-without-address": (
+        {**_EXTERNAL_PATHS, "CULVERT_SECRETS_PROVIDER": "openbao"},
+        "CULVERT_SECRETS_OPENBAO_ADDRESS is required",
+    ),
+    "unknown-secrets-provider": (
+        {**_EXTERNAL_PATHS, "CULVERT_SECRETS_PROVIDER": "gcp"},
+        "CULVERT_SECRETS_PROVIDER='gcp' must be one of",
+    ),
+    "openvpn-without-server-cn": (
+        {"CULVERT_PROTOCOL": "openvpn", "CULVERT_HTTPS_ENABLED": "false"},
+        "CULVERT_SERVER_CN is required",
+    ),
+    "https-without-stunnel-pair": (
+        {**_CN, "CULVERT_HTTPS_ENABLED": "true"},
+        "CULVERT_STUNNEL_CERT is required when HTTPS listener enabled",
+    ),
+    # wstunnel serves WSS with the stunnel cert pair.
+    "wg-https-without-stunnel-pair": (
+        {**_WG_HTTPS, "CULVERT_PROTOCOL": "wireguard"},
+        "CULVERT_STUNNEL_CERT is required when WireGuard over HTTPS enabled",
+    ),
+    "wg-https-beside-openvpn-without-pair": (
+        {**_WG_HTTPS, "CULVERT_PROTOCOL": "both"},
+        "CULVERT_STUNNEL_CERT is required when WireGuard over HTTPS enabled",
+    ),
+    "download-server-without-token": (
+        {**_CN, "CULVERT_CLIENT_DOWNLOAD_ENABLED": "true"},
+        "CULVERT_CLIENT_DOWNLOAD_TOKEN is required",
+    ),
+    "admin-cidr-out-of-range": (
+        {**_ROUTING, "CULVERT_DOWNSTREAM_ADMIN_CIDRS": "10.0.0.0/33"},
+        "CULVERT_DOWNSTREAM_ADMIN_CIDRS contains invalid CIDR",
+    ),
+    "destination-not-a-cidr": (
+        {**_ROUTING, "CULVERT_ALLOWED_DESTINATIONS": "not-a-cidr"},
+        "does not start with an IPv4 CIDR",
+    ),
+    "netmask-short": (
+        {**_CN, "CULVERT_UDP_NETMASK": "255.255.0"},
+        "is not a valid subnet: 10.8.0.0/255.255.0",
+    ),
+    "netmask-noncontiguous": (
+        {**_CN, "CULVERT_UDP_NETMASK": "255.0.255.0"},
+        "is not a valid subnet: 10.8.0.0/255.0.255.0",
+    ),
+    # A port is appended, so a bare v6 literal is ambiguous.
+    "endpoint-unbracketed-ipv6": (
+        {**_CN, "CULVERT_EXTERNAL_ENDPOINT": "2001:db8::1"},
+        "must be bracketed",
+    ),
+    "dns-zone-malformed": (
+        {**_CN, "CULVERT_DNS_DOMAIN": "not a domain!!"},
+        "CULVERT_DNS_DOMAIN='not a domain!!' is not a valid hostname",
+    ),
+    # Also proves validate() can import lib.wireguard: without it the overlap check
+    # is skipped with only a warning.
+    "openvpn-overlaps-wireguard": (
+        {
+            **_CN,
+            "CULVERT_PROTOCOL": "both",
+            "CULVERT_HTTPS_ENABLED": "false",
+            "CULVERT_TCP_ENABLED": "false",
+            "CULVERT_UDP_NETWORK": "192.168.50.0",
+            "CULVERT_WG_NETWORK": "192.168.50.0/24",
+        },
+        "overlaps WireGuard",
+    ),
+    "udp-overlaps-tcp-without-wireguard": (
+        {
+            **_CN,
+            "CULVERT_PROTOCOL": "openvpn",
+            "CULVERT_TCP_ENABLED": "true",
+            "CULVERT_UDP_NETWORK": "192.168.77.0",
+            "CULVERT_TCP_NETWORK": "192.168.77.0",
+        },
+        "overlaps OpenVPN-TCP",
+    ),
+}
+
+_ACCEPTED = {
+    "external-pki-from-files": {
+        **_EXTERNAL_PATHS,
+        "CULVERT_HTTPS_ENABLED": "false",
+        "CULVERT_SECRETS_PROVIDER": "file",
+    },
+    "https-with-stunnel-pair": {
+        **_CN,
+        **_STUNNEL_PAIR,
+        "CULVERT_HTTPS_ENABLED": "true",
+    },
+    "https-off-needs-no-pair": {**_CN, "CULVERT_HTTPS_ENABLED": "false"},
+    "wg-https-with-stunnel-pair": {
+        **_WG_HTTPS,
+        **_STUNNEL_PAIR,
+        "CULVERT_PROTOCOL": "wireguard",
+    },
+    "wg-https-ignored-without-wireguard": {
+        **_WG_HTTPS,
+        "CULVERT_PROTOCOL": "openvpn",
+    },
+    "download-server-with-token": {
+        **_CN,
+        "CULVERT_CLIENT_DOWNLOAD_ENABLED": "true",
+        "CULVERT_CLIENT_DOWNLOAD_TOKEN": "e2e-token",
+    },
+    "download-server-off-without-token": _CN,
+    "wireguard-only-without-server-cn": {"CULVERT_PROTOCOL": "wireguard"},
+    # UDP, TCP, HTTPS, WireGuard and its HTTPS tunnel on the shipped subnets.
+    "every-listener-on-default-subnets": {
+        **_WG_HTTPS,
+        "CULVERT_PROTOCOL": "both",
+        "CULVERT_UDP_ENABLED": "true",
+        "CULVERT_TCP_ENABLED": "true",
+        "CULVERT_HTTPS_ENABLED": "true",
+        "CULVERT_STUNNEL_CERT": "/etc/vpn/tls/fullchain.pem",
+        "CULVERT_STUNNEL_KEY": "/etc/vpn/tls/server.key",
+    },
+    # A warning, not an error.
+    "cidrs-with-routing-control-off": {
+        **_CN,
+        "CULVERT_DOWNSTREAM_ADMIN_CIDRS": "10.10.0.0/16",
+    },
+    "netmask-wide": {**_CN, "CULVERT_UDP_NETMASK": "255.255.0.0"},
+}
+
+
+@pytest.mark.parametrize(("env", "reason"), _REJECTED.values(), ids=_REJECTED)
+def test_validate_stops_the_start(clean_env, monkeypatch, env, reason):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    exited, errors = _validate_capturing(Config.from_settings())
+    assert exited
+    assert reason in errors
+
+
+@pytest.mark.parametrize("env", _ACCEPTED.values(), ids=_ACCEPTED)
+def test_validate_accepts(clean_env, monkeypatch, env):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    Config.from_settings().validate()
 
 
 class TestOAuth2Validation:

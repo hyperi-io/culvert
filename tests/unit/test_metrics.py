@@ -797,4 +797,6 @@ class TestOtelEndpointSetting:
                     }
                 ]
             finally:
-                backend._provider.shutdown(timeout_millis=1000)
+                # Not _provider.shutdown(): scalo's atexit hook would repeat it
+                # and print a warning.
+                mgr.stop_auto_update()
