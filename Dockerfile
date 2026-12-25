@@ -100,7 +100,7 @@ RUN ARCH=$(dpkg --print-architecture) \
 
 # Ubuntu 26.04 packages Python 3.14 only, so uv installs the CPython 3.15 the
 # scripts' `#!/usr/bin/env python3` finds first on PATH.
-COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python
 RUN uv python install 3.15 \
     && ln -s "$(uv python find 3.15)" /usr/local/bin/python3 \
@@ -121,9 +121,9 @@ ENV ENV_PREFIX=CULVERT
 
 # wstunnel from a pinned, checksum-checked tarball: no apt repo, and the
 # upstream image's binary needs a newer glibc.
-ARG WSTUNNEL_VERSION="10.7.1"
-ARG WSTUNNEL_SHA256_AMD64="fa842ed53fbb14b1c69cd98829f9895d7f8a6b0d562c57c1175851a52cea9ea2"
-ARG WSTUNNEL_SHA256_ARM64="99f9506d01d1b4073254609600ec5056dab8dc58aec75c32f6eb0508335a8fd2"
+ARG WSTUNNEL_VERSION="11.1.0"
+ARG WSTUNNEL_SHA256_AMD64="512edf4e7bb64fc133522220123514868fae75b5bae4124b53e396787276aa23"
+ARG WSTUNNEL_SHA256_ARM64="148895f957a68be39e2b65d28c5f2065b9c58c4a0cfd48c560b2b3267f398464"
 RUN ARCH=$(dpkg --print-architecture) \
     && case "${ARCH}" in \
          amd64) WSTUNNEL_SHA256="${WSTUNNEL_SHA256_AMD64}" ;; \

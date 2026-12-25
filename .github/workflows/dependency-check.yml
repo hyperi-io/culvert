@@ -16,9 +16,37 @@ permissions:
   pull-requests: write
 
 jobs:
-  check-openvpn-auth-oauth2:
-    name: Check openvpn-auth-oauth2
+  check:
+    name: Check ${{ matrix.name }}
     runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['linux-x64'].light }}
+    # One entry for each release binary pinned by version and sha256, which Renovate doesn't see.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: openvpn-auth-oauth2
+            repo: jkroepke/openvpn-auth-oauth2
+            version_arg: OPENVPN_AUTH_OAUTH2_VERSION
+            sha_arg: OAUTH2_DEB_SHA256
+            asset: openvpn-auth-oauth2_VERSION_linux_ARCH.deb
+            files: Dockerfile
+            check: Test VPN connection with OAuth2
+          - name: wstunnel
+            repo: erebe/wstunnel
+            version_arg: WSTUNNEL_VERSION
+            sha_arg: WSTUNNEL_SHA256
+            asset: wstunnel_VERSION_linux_ARCH.tar.gz
+            files: Dockerfile tests/e2e/Dockerfile.client
+            check: Run tests/e2e/test_https_tunnel.py and test_wireguard_connect.py, which CI doesn't run
+    # Env, not ${{ }} in a script: an expression lands there as code, and "$VAR" stays data.
+    env:
+      NAME: ${{ matrix.name }}
+      REPO: ${{ matrix.repo }}
+      VERSION_ARG: ${{ matrix.version_arg }}
+      SHA_ARG: ${{ matrix.sha_arg }}
+      ASSET: ${{ matrix.asset }}
+      FILES: ${{ matrix.files }}
+      CHECK: ${{ matrix.check }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,7 +54,11 @@ jobs:
       - name: Get current version from Dockerfile
         id: current
         run: |
-          CURRENT=$(grep 'ARG OPENVPN_AUTH_OAUTH2_VERSION=' Dockerfile | cut -d'"' -f2)
+          CURRENT=$(grep "^ARG ${VERSION_ARG}=" Dockerfile | cut -d'"' -f2)
+          if [ -z "${CURRENT}" ]; then
+            echo "::error::no ARG ${VERSION_ARG} in Dockerfile"
+            exit 1
+          fi
           echo "version=${CURRENT}" >> "$GITHUB_OUTPUT"
           echo "Current version: ${CURRENT}"
 
@@ -35,7 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST=$(gh api repos/jkroepke/openvpn-auth-oauth2/releases/latest --jq '.tag_name' | sed 's/^v//')
+          LATEST=$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' | sed 's/^v//')
           # The upstream tag reaches a shell, a branch name and a URL, so only plain semver passes.
           if ! printf '%s' "${LATEST}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::upstream tag '${LATEST}' is not a plain semver, refusing to use it"
@@ -46,7 +78,6 @@ jobs:
 
       - name: Compare versions
         id: compare
-        # Env, not ${{ }}: an expression lands in the script as code, and "$VAR" stays data.
         env:
           CURRENT: ${{ steps.current.outputs.version }}
           LATEST: ${{ steps.latest.outputs.version }}
@@ -67,7 +98,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.latest.outputs.version }}
         run: |
-          BRANCH="deps/openvpn-auth-oauth2-${VERSION}"
+          BRANCH="deps/${NAME}-${VERSION}"
           echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
           # matching-refs is a prefix match, so the jq filter keeps only the exact ref.
           FOUND=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/heads/${BRANCH}" --jq "map(select(.ref == \"refs/heads/${BRANCH}\")) | length")
@@ -78,10 +109,49 @@ jobs:
           echo "exists=true" >> "$GITHUB_OUTPUT"
           PR=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')
           if [ -n "${PR}" ]; then
-            echo "::notice::openvpn-auth-oauth2 ${VERSION} is already proposed in #${PR}"
+            echo "::notice::${NAME} ${VERSION} is already proposed in #${PR}"
           else
             echo "::warning::branch ${BRANCH} exists with no open PR - delete it to propose ${VERSION} again"
           fi
+
+      - name: Update the version and checksums
+        if: steps.compare.outputs.update_available == 'true' && steps.pending.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+          CURRENT: ${{ steps.current.outputs.version }}
+        run: |
+          # The build verifies a SHA256 per architecture, so a version bump needs both.
+          BASE="https://github.com/${REPO}/releases/download/v${VERSION}"
+          for ARCH in amd64 arm64; do
+            FILE="${ASSET//VERSION/${VERSION}}"
+            curl --proto '=https' --tlsv1.2 -fsSL --max-time 120 \
+              "${BASE}/${FILE//ARCH/${ARCH}}" \
+              -o "${RUNNER_TEMP}/${ARCH}.asset"
+          done
+          SHA_AMD64=$(sha256sum "${RUNNER_TEMP}/amd64.asset" | cut -d' ' -f1)
+          SHA_ARM64=$(sha256sum "${RUNNER_TEMP}/arm64.asset" | cut -d' ' -f1)
+
+          # Cross-check against the release's own checksums.txt where it exists.
+          if curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
+               "${BASE}/checksums.txt" -o "${RUNNER_TEMP}/checksums.txt"; then
+            grep -q "${SHA_AMD64}" "${RUNNER_TEMP}/checksums.txt"
+            grep -q "${SHA_ARM64}" "${RUNNER_TEMP}/checksums.txt"
+            echo "Checksums match the upstream checksums.txt"
+          else
+            echo "::warning::no checksums.txt for v${VERSION} - SHAs are from the downloads alone"
+          fi
+
+          read -ra TARGETS <<< "${FILES}"
+          for TARGET in "${TARGETS[@]}"; do
+            sed -i "s/^ARG ${VERSION_ARG}=\"${CURRENT}\"/ARG ${VERSION_ARG}=\"${VERSION}\"/" "${TARGET}"
+            sed -i "s/^ARG ${SHA_ARG}_AMD64=.*/ARG ${SHA_ARG}_AMD64=\"${SHA_AMD64}\"/" "${TARGET}"
+            sed -i "s/^ARG ${SHA_ARG}_ARM64=.*/ARG ${SHA_ARG}_ARM64=\"${SHA_ARM64}\"/" "${TARGET}"
+
+            # Fail here, not in a later build, when a substitution missed.
+            grep -q "^ARG ${VERSION_ARG}=\"${VERSION}\"" "${TARGET}"
+            grep -q "${SHA_AMD64}" "${TARGET}"
+            grep -q "${SHA_ARM64}" "${TARGET}"
+          done
 
       - name: Generate GitHub App Token
         if: steps.compare.outputs.update_available == 'true' && steps.pending.outputs.exists == 'false'
@@ -102,56 +172,28 @@ jobs:
         run: |
           git checkout -b "${BRANCH}"
 
-          # The Dockerfile verifies a SHA256 per architecture, so a version bump needs both.
-          BASE="https://github.com/jkroepke/openvpn-auth-oauth2/releases/download/v${VERSION}"
-          for ARCH in amd64 arm64; do
-            curl --proto '=https' --tlsv1.2 -fsSL --max-time 120 \
-              "${BASE}/openvpn-auth-oauth2_${VERSION}_linux_${ARCH}.deb" \
-              -o "/tmp/oauth2-${ARCH}.deb"
-          done
-          SHA_AMD64=$(sha256sum /tmp/oauth2-amd64.deb | cut -d' ' -f1)
-          SHA_ARM64=$(sha256sum /tmp/oauth2-arm64.deb | cut -d' ' -f1)
-
-          # Cross-check against the release's own checksums.txt where it exists.
-          if curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
-               "${BASE}/checksums.txt" -o /tmp/oauth2-checksums.txt; then
-            grep -q "${SHA_AMD64}" /tmp/oauth2-checksums.txt
-            grep -q "${SHA_ARM64}" /tmp/oauth2-checksums.txt
-            echo "Checksums match the upstream checksums.txt"
-          else
-            echo "::warning::no checksums.txt for v${VERSION} - SHAs are from the downloads alone"
-          fi
-
-          sed -i "s/ARG OPENVPN_AUTH_OAUTH2_VERSION=\"${CURRENT}\"/ARG OPENVPN_AUTH_OAUTH2_VERSION=\"${VERSION}\"/" Dockerfile
-          sed -i "s/^ARG OAUTH2_DEB_SHA256_AMD64=.*/ARG OAUTH2_DEB_SHA256_AMD64=\"${SHA_AMD64}\"/" Dockerfile
-          sed -i "s/^ARG OAUTH2_DEB_SHA256_ARM64=.*/ARG OAUTH2_DEB_SHA256_ARM64=\"${SHA_ARM64}\"/" Dockerfile
-
-          # Fail here, not in a later build, when either substitution missed.
-          grep -q "${SHA_AMD64}" Dockerfile
-          grep -q "${SHA_ARM64}" Dockerfile
-
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "fix: update openvpn-auth-oauth2 to ${VERSION}"
+          git add -u
+          git commit -m "fix: update ${NAME} to ${VERSION}"
           git push origin "${BRANCH}"
 
           gh pr create \
-            --title "fix: update openvpn-auth-oauth2 to ${VERSION}" \
+            --title "fix: update ${NAME} to ${VERSION}" \
             --body "$(cat <<EOF
           ## Summary
 
-          Automated dependency update for openvpn-auth-oauth2.
+          Automated dependency update for ${NAME}.
 
           - **Current version:** ${CURRENT}
           - **New version:** ${VERSION}
-          - **Release notes:** https://github.com/jkroepke/openvpn-auth-oauth2/releases/tag/v${VERSION}
+          - **Release notes:** https://github.com/${REPO}/releases/tag/v${VERSION}
 
           ## Test Plan
 
           - [ ] Review release notes for breaking changes
           - [ ] CI build passes
-          - [ ] Test VPN connection with OAuth2
+          - [ ] ${CHECK}
           EOF
           )" \
             --base main
