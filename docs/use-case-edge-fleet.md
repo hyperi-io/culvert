@@ -162,8 +162,8 @@ filtering chain. With the `edge-fleet` profile it enforces:
 
 - Replies always pass: established and related flows are accepted, so an
   appliance reaching the receiver still gets its answers back.
-- Appliances can't reach each other: `CULVERT_CLIENT_ISOLATION` is on,
-  so client-to-client traffic is dropped.
+- Appliances can't reach each other: `CULVERT_CLIENT_ISOLATION` is on by
+  default, with or without routing control.
 - Appliances initiate to the receiver and nowhere else: `CULVERT_ALLOWED_DESTINATIONS`
   is the receiver CIDR, and clients may initiate to those destinations and no others.
   An entry can name one port as `CIDR:PORT/PROTO`, so `10.20.0.0/16:8080/tcp`

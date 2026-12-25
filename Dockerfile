@@ -166,7 +166,8 @@ COPY oauth2-assets/ /etc/openvpn-auth-oauth2/assets/
 
 COPY docs/vpn-client-setup.md /etc/vpn/docs/vpn-client-setup.md
 
-RUN chmod +x /entrypoint.py /usr/local/bin/generate-client \
+# The whole mode: record-serial runs as nobody, whatever umask made the checkout.
+RUN chmod 0755 /entrypoint.py /usr/local/bin/generate-client \
     /usr/local/bin/revoke-client /usr/local/bin/update-crl /usr/local/bin/record-serial
 
 # PYTHONPATH for lib/ module imports (entrypoint is at / but lib/ is under scripts/)

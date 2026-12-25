@@ -11,6 +11,7 @@
 import re
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 COMPOSE_DIR = Path(__file__).parent
@@ -44,17 +45,33 @@ PLAIN_VPN_PORTS = (("udp", 1194), ("tcp", 1194), ("udp", 51820))
 
 
 def docker_exec(
-    container: str, cmd: str, timeout: int = 30, check: bool = True
+    container: str,
+    cmd: str | list[str],
+    timeout: int = 30,
+    check: bool = True,
+    *,
+    env: dict[str, str] | None = None,
+    stdin: str | None = None,
+    privileged: bool = False,
 ) -> subprocess.CompletedProcess:
-    """Run a command inside a container via docker exec.
+    """Run a command inside a container via docker exec, a string under bash.
 
     On failure the container's own stderr is put in the exception message.
     CalledProcessError carries it on an attribute that pytest does not print, so
     without this a failing exec reports only the exit status and the command -
     which says nothing about why it failed.
     """
+    argv = ["docker", "exec"]
+    if stdin is not None:
+        argv.append("-i")
+    if privileged:
+        argv.append("--privileged")
+    for name, value in (env or {}).items():
+        argv += ["-e", f"{name}={value}"]
+    command = ["bash", "-c", cmd] if isinstance(cmd, str) else cmd
     result = subprocess.run(
-        ["docker", "exec", container, "bash", "-c", cmd],
+        [*argv, container, *command],
+        input=stdin,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -69,6 +86,37 @@ def docker_exec(
             f"  stdout: {result.stdout.strip()}\n"
             f"  stderr: {result.stderr.strip()}"
         )
+    return result
+
+
+def container_logs(container: str, tail: int | None = None) -> str:
+    """What the container wrote to stdout and stderr, or its last lines."""
+    last = [] if tail is None else ["--tail", str(tail)]
+    done = subprocess.run(
+        ["docker", "logs", *last, container],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=30,
+    )
+    return done.stdout + done.stderr
+
+
+def until[T](
+    found: Callable[[], T | None],
+    what: str,
+    seconds: int = 60,
+    context: Callable[[], str] | None = None,
+) -> T:
+    """Poll each second until found() is truthy, and return what it gave."""
+    deadline = time.monotonic() + seconds
+    while not (result := found()):
+        assert time.monotonic() < deadline, (
+            f"never happened: {what}\n{context() if context else ''}"
+        )
+        time.sleep(1)
     return result
 
 
@@ -139,14 +187,16 @@ def wait_for_tunnel(
     )
 
 
-def connect_openvpn(config_name: str, container: str = CLIENT_CONTAINER) -> None:
-    """Start OpenVPN in background inside a client container."""
+def connect_openvpn(
+    config_name: str, container: str = CLIENT_CONTAINER, options: str = ""
+) -> None:
+    """Start OpenVPN in background inside a client container, with extra options."""
     config_path = f"/etc/vpn/clients/{config_name}"
     docker_exec(
         container,
         f"openvpn --config {config_path}"
         " --daemon --log /tmp/openvpn.log"
-        " --connect-retry 1 --connect-retry-max 3",
+        f" --connect-retry 1 --connect-retry-max 3 {options}",
     )
 
 
@@ -160,8 +210,8 @@ def disconnect_openvpn(container: str = CLIENT_CONTAINER) -> None:
     time.sleep(2)
 
 
-def connect_openvpn_https(ovpn_name: str, stunnel_name: str) -> None:
-    """Start client-side stunnel + OpenVPN for HTTPS mode."""
+def connect_openvpn_https(ovpn_name: str, stunnel_name: str, options: str = "") -> None:
+    """Start client-side stunnel + OpenVPN for HTTPS mode, with extra options."""
     stunnel_path = f"/etc/vpn/clients/{stunnel_name}"
 
     # Patch stunnel config for e2e: disable cert verification (self-signed),
@@ -187,7 +237,7 @@ def connect_openvpn_https(ovpn_name: str, stunnel_name: str) -> None:
         CLIENT_CONTAINER,
         f"openvpn --config {ovpn_path}"
         " --daemon --log /tmp/openvpn.log"
-        " --connect-retry 1 --connect-retry-max 3",
+        f" --connect-retry 1 --connect-retry-max 3 {options}",
     )
 
 
@@ -231,12 +281,16 @@ def disconnect_wireguard(
     )
 
 
-def connect_wireguard_https_tunnel(config_name: str, server: str = "") -> None:
+def connect_wireguard_https_tunnel(
+    config_name: str, server: str = "", ca: str = "", prefix: str = ""
+) -> None:
     """Start wstunnel client + WireGuard for WireGuard-over-HTTPS mode.
 
     The HTTPS-tunnel client config points Endpoint at 127.0.0.1:51820 (local wstunnel).
     wstunnel client tunnels that UDP over WebSocket/TLS to the server. A given
-    server address replaces the endpoint the config dials.
+    server address replaces the endpoint the config dials, and a given prefix the
+    path prefix. With ca, a file in the client, the server's certificate is checked
+    against it.
     """
     src = f"/etc/vpn/clients/{config_name}"
     # Copy config, strip DNS line
@@ -245,16 +299,23 @@ def connect_wireguard_https_tunnel(config_name: str, server: str = "") -> None:
         f"mkdir -p /etc/wireguard && sed '/^DNS/d' {src} > /etc/wireguard/wg0.conf",
     )
 
-    # Run the wstunnel command the config itself documents. Certificate
-    # verification is dropped because the e2e server's certificate is
-    # self-signed. setsid daemonises it inside docker exec.
+    # Run the wstunnel command the config itself documents. Without a CA to trust
+    # the certificate check is dropped. setsid daemonises it inside docker exec.
     documented = docker_exec(
         CLIENT_CONTAINER, f"sed -n 's/^#   \\(wstunnel client .*\\)$/\\1/p' {src}"
     ).stdout.strip()
     assert documented, f"{config_name} documents no wstunnel command"
-    command = documented.replace(" --tls-verify-certificate", "")
+    command = documented
+    if ca:
+        assert " --tls-verify-certificate" in command, command
+        assert " --http-upgrade-path-prefix " in command, command
+        command = f"env SSL_CERT_FILE={ca} {command}"
+    else:
+        command = command.replace(" --tls-verify-certificate", "")
     if server:
         command = re.sub(r"wss://[^:]+:", f"wss://{server}:", command)
+    if prefix:
+        command = re.sub(r"(--http-upgrade-path-prefix) \S+", rf"\1 {prefix}", command)
     docker_exec(
         CLIENT_CONTAINER,
         f"setsid {command} </dev/null >/tmp/wstunnel.log 2>&1 &",
@@ -278,13 +339,13 @@ def disconnect_wireguard_https_tunnel(config_name: str) -> None:  # noqa: ARG001
     time.sleep(1)
 
 
-def has_wireguard_module() -> bool:
+def has_wireguard_module(container: str = CLIENT_CONTAINER) -> bool:
     """Check if WireGuard kernel module is available."""
     if Path("/sys/module/wireguard").exists():
         return True
-    # Try creating a wireguard interface inside the privileged client
+    # Try creating a wireguard interface in a running NET_ADMIN container
     result = docker_exec(
-        CLIENT_CONTAINER,
+        container,
         "ip link add wg-test type wireguard 2>/dev/null"
         " && ip link del wg-test 2>/dev/null"
         " && echo ok",

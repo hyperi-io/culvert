@@ -115,13 +115,11 @@ def run_server(cfg: Config) -> None:
         )
     start_observability(cfg.metrics_addr, metrics)
 
-    # Set whether or not the refresh runs: a SIGHUP from update-crl asks too.
     if cfg.protocol in ("openvpn", "both"):
+        # Set whether or not the loop runs: a SIGHUP from update-crl asks too.
         proc_manager.end_revoked = RevocationCheck(cfg, proc_manager)
-
-    # Both PKI modes need this. External mode re-fetches rather than
-    # regenerating, since the CA key that signs a CRL lives upstream.
-    if cfg.crl_refresh_hours > 0 and cfg.protocol in ("openvpn", "both"):
+        # Both PKI modes need this. External mode re-fetches rather than
+        # regenerating, since the CA key that signs a CRL lives upstream.
         start_crl_refresh(
             cfg, proc_manager, cfg.crl_refresh_hours, cfg.crl_poll_seconds
         )

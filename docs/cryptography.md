@@ -9,6 +9,8 @@ What the defaults give you (OpenVPN, both the plain and the
 HTTPS-tunnelled listeners):
 
 - TLS 1.3 only (`tls-version-min 1.3`), no downgrade
+- One TLS 1.3 suite, `TLS_AES_256_GCM_SHA384`, on the control channel and on
+  the stunnel wrapper of the HTTPS listener
 - Data channel AES-256-GCM only, SHA-384 control-channel auth. DCO needs an
   AEAD cipher rather than this one specifically. DCO itself needs the `ovpn`
   kernel module on the HOST (Linux 6.16+, or ovpn-backports). Without it
@@ -33,7 +35,7 @@ The limits, for those cryptanalysis inclined:
 - `X25519MLKEM768` stays because a client on default OpenSSL offers it and not
   `SecP384r1MLKEM1024`, and would otherwise fall back to classical P-384. To
   drop it, mount your own templates over `/etc/vpn/server/*.conf.template`.
-- ChaCha20-Poly1305 leaves the CNSA suite. Only the `mobile` profile adds it to OpenVPN. The stunnel wrapper on the HTTPS listener offers it, after AES-256-GCM, on every profile.
+- ChaCha20-Poly1305 leaves the CNSA suite. Only the `mobile` profile adds it, to the OpenVPN data channel.
 - WireGuard is outside CNSA by design. Its suite is fixed (Curve25519,
   ChaCha20-Poly1305, BLAKE2s) and not configurable, a property of the WireGuard
   protocol. Use the OpenVPN path where CNSA alignment matters.

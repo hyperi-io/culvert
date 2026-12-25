@@ -22,6 +22,7 @@ from pathlib import Path
 import yaml
 from scalo.logger import logger
 
+from lib.management import RUN_DIR, relay_socket
 from lib.process import run, write_secret
 
 # How long OpenVPN has to create a management socket after it is launched.
@@ -124,8 +125,7 @@ def validate_oauth2_tls_cert(cert_path: str, server_cn: str) -> None:
 
 def _groups(cfg) -> list[str]:
     """Return the groups a login must be in one of, where none means any login."""
-    # A bare `oauth2_validate_groups:` in a settings file reads as None.
-    names = (cfg.oauth2_validate_groups or "").split(",")
+    names = cfg.oauth2_validate_groups.split(",")
     return [name.strip() for name in names if name.strip()]
 
 
@@ -146,13 +146,16 @@ def _report_login_gates(cfg) -> None:
         )
 
 
-def setup_oauth2(cfg) -> None:
+def setup_oauth2(cfg, run_dir: Path = RUN_DIR) -> None:
     """Configure OAuth2/OIDC authentication."""
-    any_oauth2 = (
-        cfg.oauth2_udp_enabled or cfg.oauth2_tcp_enabled or cfg.oauth2_https_enabled
-    )
+    # An earlier run's socket would pass for one this run is about to make, and a
+    # pass-through left behind is preferred even with OIDC off.
+    for listener in ("udp", "https", "tcp"):
+        own = run_dir / f"management-{listener}.sock"
+        own.unlink(missing_ok=True)
+        relay_socket(own).unlink(missing_ok=True)
 
-    if not any_oauth2:
+    if not cfg.any_oauth2:
         logger.info(
             "OIDC SSO disabled on all listeners (certificate-only authentication)"
         )
@@ -243,11 +246,6 @@ def setup_oauth2(cfg) -> None:
         )
 
 
-def _relay(socket: str) -> str:
-    """Return the pass-through socket beside a listener's management socket."""
-    return socket.replace("management-", "passthrough-")
-
-
 def _oauth2_config(
     cfg,
     port: int,
@@ -300,7 +298,7 @@ def _oauth2_config(
             "password": mgmt_password,
             "pass-through": {
                 "enabled": True,
-                "address": f"unix://{_relay(socket)}",
+                "address": f"unix://{relay_socket(Path(socket))}",
                 "password": mgmt_password,
                 "socket-mode": "0600",
             },
@@ -358,9 +356,6 @@ auth-user-pass-optional
         content = "\n".join(lines)
         content += mgmt_block.format(socket=socket)
         conf_path.write_text(content)
-        # An earlier run's socket would pass for the one OpenVPN is about to make.
-        Path(socket).unlink(missing_ok=True)
-        Path(_relay(socket)).unlink(missing_ok=True)
 
     if cfg.udp_enabled and cfg.oauth2_udp_enabled:
         update_config(cfg.server_conf, "/run/vpn/management-udp.sock")
@@ -386,11 +381,7 @@ def start_oauth2(cfg, proc_manager) -> None:
     are launched: an instance dials its management socket once and exits when
     it is not there.
     """
-    any_oauth2 = (
-        cfg.oauth2_udp_enabled or cfg.oauth2_tcp_enabled or cfg.oauth2_https_enabled
-    )
-
-    if not any_oauth2:
+    if not cfg.any_oauth2:
         return
 
     logger.info("Starting openvpn-auth-oauth2 instances...")

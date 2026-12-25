@@ -14,6 +14,8 @@ and handles auto-generation of client configs.
 
 import ipaddress
 import re
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -305,10 +307,7 @@ def start_server(cfg, proc_manager) -> None:
         f" network {cfg.tcp_network}/{cfg.tcp_netmask})"
     )
 
-    any_oauth2 = (
-        cfg.oauth2_udp_enabled or cfg.oauth2_tcp_enabled or cfg.oauth2_https_enabled
-    )
-    if any_oauth2:
+    if cfg.any_oauth2:
         logger.info("  Authentication: Certificate + OIDC SSO")
     else:
         logger.info("  Authentication: Certificate only")
@@ -378,6 +377,14 @@ def start_server(cfg, proc_manager) -> None:
 CLIENTS_DIR = Path("/etc/vpn/clients")
 
 
+def _generate_client(args: list[str]) -> subprocess.CompletedProcess:
+    """Run generate-client, passing what it logged on to this server's log."""
+    command = ["/usr/local/bin/generate-client", *args]
+    result = run(command, check=False, capture=True)
+    sys.stderr.write(result.stderr or "")
+    return result
+
+
 def auto_generate_clients(cfg) -> None:
     """Generate client configs if clients directory is mounted."""
     clients_dir = CLIENTS_DIR
@@ -407,26 +414,12 @@ def auto_generate_clients(cfg) -> None:
         if cert_exists:
             generate_args.append("--config-only")
 
-        result = run(
-            ["/usr/local/bin/generate-client"] + generate_args,
-            check=False,
-            capture=True,
-        )
+        result = _generate_client(generate_args)
 
         if result.returncode != 0:
             if cert_exists:
                 logger.info("Config-only generation failed, trying full generation...")
-                result = run(
-                    [
-                        "/usr/local/bin/generate-client",
-                        "--output",
-                        str(temp_path),
-                        "--protocol",
-                        proto_arg,
-                    ],
-                    check=False,
-                    capture=True,
-                )
+                result = _generate_client(generate_args[:-1])
                 if result.returncode != 0:
                     logger.warning("Failed to generate client configs")
                     return

@@ -37,7 +37,7 @@ jobs:
             sha_arg: WSTUNNEL_SHA256
             asset: wstunnel_VERSION_linux_ARCH.tar.gz
             files: Dockerfile tests/e2e/Dockerfile.client
-            check: Run tests/e2e/test_https_tunnel.py and test_wireguard_connect.py, which CI doesn't run
+            check: The e2e job runs the HTTPS tunnel and WireGuard tests, so read its result
     # Env, not ${{ }} in a script: an expression lands there as code, and "$VAR" stays data.
     env:
       NAME: ${{ matrix.name }}

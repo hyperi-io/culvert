@@ -39,6 +39,7 @@ permissions:
 
 jobs:
   ci:
+    needs: e2e
     uses: hyperi-io/hyperi-ci/.github/workflows/python-ci.yml@main
     with:
       # Build the image on pull requests too, so a PR cannot pass with an image
@@ -49,32 +50,40 @@ jobs:
       bump: ${{ inputs.bump || 'auto' }}
     secrets: inherit
 
-  # The e2e tests that need only Docker and the wireguard module: the rest of the tier stays local.
+  # `ci` needs this job, so it must pass rather than skip on a non-release push.
   e2e:
     name: WireGuard e2e
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
+    env:
+      RUN_E2E: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, 'Release:') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_E2E == 'true'
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: env.RUN_E2E == 'true'
         with:
           version: "0.14.0"
       # The tests skip without the module, so a runner that lacks it fails here.
-      - run: sudo modprobe wireguard
+      - if: env.RUN_E2E == 'true'
+        run: sudo modprobe wireguard
       - name: Host AppArmor profiles for wg
+        if: env.RUN_E2E == 'true'
         run: find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f\n'
-      - run: >-
+      - if: env.RUN_E2E == 'true'
+        run: >-
           uv run --locked pytest -v -rs -o addopts= -m e2e
           tests/e2e/test_kernel_firewall.py
           tests/e2e/test_kernel_wireguard.py
           tests/e2e/test_image_pki.py
           tests/e2e/test_wireguard_fleet.py
           tests/e2e/test_revocation.py
+          tests/e2e/test_routing_control.py
+          tests/e2e/test_openvpn_connect.py::TestControlChannelSuite
           tests/e2e/test_openvpn_connect.py::TestStartsWithoutAnAppArmorProfile
           tests/e2e/test_https_tunnel.py
           tests/e2e/test_wireguard_connect.py

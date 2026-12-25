@@ -48,33 +48,16 @@ COMPOSE_FILES = {
 }
 
 
-def _compose_cmd(*args: str) -> list[str]:
-    """Build a docker compose command list."""
-    return [
-        "docker",
-        "compose",
-        "-f",
-        str(COMPOSE_FILES[PROJECT]),
-        "-p",
-        PROJECT,
-        *args,
-    ]
+def compose_cmd(project: str, *args: str) -> list[str]:
+    """A docker compose command on one of this tier's projects."""
+    file = str(COMPOSE_FILES[project])
+    return ["docker", "compose", "-f", file, "-p", project, *args]
 
 
 def compose_down(project: str) -> None:
     """Remove a stack's containers, volumes and networks. Safe to repeat."""
     subprocess.run(
-        [
-            "docker",
-            "compose",
-            "-f",
-            str(COMPOSE_FILES[project]),
-            "-p",
-            project,
-            "down",
-            "-v",
-            "--remove-orphans",
-        ],
+        compose_cmd(project, "down", "-v", "--remove-orphans"),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -153,10 +136,7 @@ def kernel_containers():
     tidy_stack(KERNEL_PROJECT)
     register_teardown(f"compose {KERNEL_PROJECT}", lambda: tidy_stack(KERNEL_PROJECT))
     subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILES[KERNEL_PROJECT])]
-        + ["-p", KERNEL_PROJECT, "up", "--build", "-d"],
-        check=True,
-        timeout=600,
+        compose_cmd(KERNEL_PROJECT, "up", "--build", "-d"), check=True, timeout=600
     )
 
 
@@ -181,7 +161,7 @@ def compose_stack():
 
     # Build and start
     subprocess.run(
-        _compose_cmd("up", "--build", "--wait", "-d"),
+        compose_cmd(PROJECT, "up", "--build", "--wait", "-d"),
         check=True,
         timeout=300,
     )

@@ -131,9 +131,9 @@ sign-in bound, so it skips the comparison.
 
 `revoke-client` revokes the certificate, regenerates the CRL, sends `kill`
 for the client on each listener's management socket, and removes the client's
-files. A socket it can't reach is a warning, not a failure, and a session on
-that listener lasts until its next renegotiation (`CULVERT_RENEG_SEC`, an hour
-by default), so read the output. The server enforces the CRL, so the revoked
+files. A socket it can't reach is a warning, not a failure: the server's own
+check, every `CULVERT_CRL_POLL_SECONDS` (60), ends that session or restarts
+the listener, so read the output. The server enforces the CRL, so the revoked
 device can't reconnect - independent of whether the person can still log in
 to the IdP. Each gate stands alone:
 revoke the cert to kill the device, disable the IdP account or drop the
@@ -148,7 +148,11 @@ server certificate, switch to external PKI: set
 [External PKI in the README](../README.md#configuration) and the PKI Mode
 section of [.env.example](../.env.example).
 
-In external mode the server holds no CA key, so `revoke-client` and `generate-client` can't revoke or sign an OpenVPN certificate. Issue and revoke at your CA, then run `generate-client --config-only --name jsmith` for the client files. A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`.
+In external mode the server holds no CA key, so `revoke-client` and `generate-client` can't revoke or sign an OpenVPN certificate. Issue and revoke at your CA. Place the issued pair at `pki/issued/jsmith.crt` and `pki/private/jsmith.key`, then run `generate-client --config-only --name jsmith` for the client files.
+
+A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`. A mounted file applies within `CULVERT_CRL_POLL_SECONDS` (60). OpenBao and AWS apply it at the next refresh, every `CULVERT_CRL_REFRESH_HOURS` (24), so run `update-crl` in the container to apply it at once.
+
+Connected clients can't reach each other, and `CULVERT_CLIENT_ISOLATION=false` lets them.
 
 Related pages:
 

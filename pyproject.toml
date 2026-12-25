@@ -24,8 +24,6 @@ dependencies = [
 [project.optional-dependencies]
 secrets-vault = ["scalo[secrets-vault]"]
 secrets-aws = ["scalo[secrets-aws]"]
-secrets-gcp = ["scalo[secrets-gcp]"]
-secrets-azure = ["scalo[secrets-azure]"]
 otel = ["scalo[opentelemetry]"]
 
 # A group, not an extra, so `uv run` syncs it by default.

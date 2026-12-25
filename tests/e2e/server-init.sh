@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Generate self-signed TLS cert for stunnel (OpenVPN over HTTPS)
-mkdir -p /etc/vpn/oauth2-tls
-if [ ! -f /etc/vpn/oauth2-tls/e2e-fullchain.pem ]; then
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-        -keyout /etc/vpn/oauth2-tls/e2e.key \
-        -out /etc/vpn/oauth2-tls/e2e-fullchain.pem \
-        -days 1 -nodes -subj '/CN=vpn-server' 2>/dev/null
+# A private CA and a server certificate for stunnel and wstunnel, which a client checks.
+tls=/etc/vpn/oauth2-tls
+mkdir -p "${tls}"
+if [ ! -f "${tls}/e2e-fullchain.pem" ]; then
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 \
+        -keyout "${tls}/e2e-ca.key" -out "${tls}/e2e-ca.crt" \
+        -days 1 -nodes -subj '/CN=culvert-e2e-ca' 2>/dev/null
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 \
+        -CA "${tls}/e2e-ca.crt" -CAkey "${tls}/e2e-ca.key" \
+        -keyout "${tls}/e2e.key" -out "${tls}/e2e.crt" \
+        -days 1 -nodes -subj '/CN=vpn-server' \
+        -addext 'subjectAltName=DNS:vpn-server' \
+        -addext 'basicConstraints=critical,CA:FALSE' \
+        -addext 'extendedKeyUsage=serverAuth' 2>/dev/null
+    cat "${tls}/e2e.crt" "${tls}/e2e-ca.crt" > "${tls}/e2e-fullchain.pem"
 fi
 
 # The entrypoint's setup_network only MASQUERADEs VPN subnets on the default

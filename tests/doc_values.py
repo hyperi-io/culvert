@@ -45,6 +45,11 @@ def install_values() -> dict:
     return _only([b for b in _blocks() if "configMount" in b], "install values block")
 
 
+def scaling_values() -> dict:
+    """The several-pods values: the one block that sets `keda`."""
+    return _only([b for b in _blocks() if "keda" in b], "scaling values block")
+
+
 def external_pki_values() -> dict:
     """The external PKI values: the one block that sets CULVERT_PKI_MODE."""
     return _only(

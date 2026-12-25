@@ -126,8 +126,9 @@ writablePaths:
       size: 1Gi
 ```
 
-`persistence.enabled: false` swaps the claim for an `emptyDir`. Every restart
-then mints a fresh CA. Use it for a throwaway test and nothing else.
+`persistence.enabled: false` swaps the claim for an `emptyDir`. With local PKI
+every restart then mints a fresh CA, so keep that to a throwaway test. With
+external PKI the pods can run that way, as in [section 8](#8-several-pods).
 
 ## 4. Expose and open listeners
 
@@ -140,7 +141,8 @@ ports marked `public: true`:
 - The metrics port is not public, so the LoadBalancer never publishes `/livez`,
   `/readyz` or `/metrics`.
 - `externalTrafficPolicy: Local` keeps the client's original source address, which
-  per-client routing rules and the connection log need.
+  the connection log, `CULVERT_OAUTH2_CHECK_IPADDR` and the WireGuard shared-key
+  warning need.
 
 Pin the addresses clients dial with `publicService.loadBalancerIP` (TCP) and
 `publicService.udpLoadBalancerIP` (UDP), and clamp who can reach them with
@@ -258,7 +260,8 @@ against the server that issued it and no other.
 With no CRL at start, OpenVPN checks none, so a revoked certificate still
 connects. That lasts until you set `CULVERT_SECRETS_CRL_PATH` and restart,
 because the choice is made when the server config is written. With the path set
-and no file at it, OpenVPN won't start.
+and no file at it, OpenVPN won't start, unless the PKI volume holds an earlier
+CRL. It then starts on that one and misses every later revocation.
 
 The fetched files are checked as one set before any is written: the server
 certificate must verify against `ca.crt` and be in date, `server.key` must be its
@@ -304,7 +307,7 @@ keda:
 
 A client stays on the pod it connected to. When that pod stops, the client reconnects through the Service to another one within a few seconds. With two pods or more the chart adds a disruption budget and starts a new pod before it stops an old one.
 
-These need one pod:
+These need one pod, and the chart renders more without complaint:
 
 - WireGuard without the shared key and peers file, because each pod mints its own server key.
 - Local PKI. Each pod would mint a different CA.

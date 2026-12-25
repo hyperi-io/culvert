@@ -26,6 +26,8 @@ from lib.wg_shared import (
     load_shared_identity,
     parse_peers,
     parse_server_key,
+    poll_peers,
+    refresh_peers,
 )
 from lib.wireguard import (
     allocate_peer_ip,
@@ -34,6 +36,7 @@ from lib.wireguard import (
     sync_running_interface,
     validate_subnets_no_overlap,
 )
+from scalo.logger import logger
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -343,6 +346,14 @@ class TestParsePeers:
                 id="no-name",
             ),
             pytest.param(_peer(name='a"} x{'), [None], id="unusable-name"),
+            # A comment inside a block names nothing, the next block included.
+            pytest.param(
+                f"# alice\n[Peer]\nPublicKey = {KEY_A}\n# by ops\n"
+                f"AllowedIPs = 10.8.3.2/32\n[Peer]\nPublicKey = {KEY_B}\n"
+                "AllowedIPs = 10.8.3.3/32\n",
+                ["alice", None],
+                id="comment-inside-a-block",
+            ),
             pytest.param(
                 _peer() + "\n" + _peer(KEY_B, "10.8.3.3/32", "bob"),
                 ["alice", "bob"],
@@ -354,40 +365,87 @@ class TestParsePeers:
         assert [peer.name for peer in parse_peers(text.encode(), NET)] == names
 
     @pytest.mark.parametrize(
-        "text",
+        ("text", "reason"),
         [
-            pytest.param(_peer() + "PostUp = touch /tmp/x\n", id="postup"),
-            pytest.param(_peer() + "Endpoint = 192.0.2.1:51820\n", id="endpoint"),
-            pytest.param(_peer() + f"PresharedKey = {KEY_B}\n", id="preshared"),
-            pytest.param(_peer() + "PersistentKeepalive = 5\n", id="keepalive"),
-            pytest.param("[Interface]\nListenPort = 1\n" + _peer(), id="interface"),
-            pytest.param(_peer() + "# x\u2028PostUp = x\n", id="unicode-newline"),
-            pytest.param(f"PublicKey = {KEY_A}\n" + _peer(KEY_B), id="before-peer"),
-            pytest.param(_peer() + f"PublicKey = {KEY_B}\n", id="second-key"),
-            pytest.param(_peer() + "AllowedIPs = 10.8.3.9/32\n", id="second-ips"),
-            pytest.param("[Peer]\nAllowedIPs = 10.8.3.2/32\n", id="no-key"),
-            pytest.param(f"[Peer]\nPublicKey = {KEY_A}\n", id="no-ips"),
-            pytest.param(_peer(key="not-a-key"), id="bad-key"),
-            pytest.param(_peer(key=KEY_A + " # alice"), id="trailing-comment"),
-            pytest.param(_peer(address="10.8.3.2"), id="no-prefix"),
-            pytest.param(_peer(address="10.8.3.0/24"), id="wide"),
-            pytest.param(_peer(address="10.8.3.2/32, 10.8.3.4/32"), id="two-ips"),
-            pytest.param(_peer(address="fd00::2/128"), id="ipv6"),
-            pytest.param(_peer(address="10.9.0.2/32"), id="outside"),
-            pytest.param(_peer(address="10.8.3.0/32"), id="network"),
-            pytest.param(_peer(address="10.8.3.255/32"), id="broadcast"),
-            pytest.param(_peer(address="10.8.3.1/32"), id="server"),
-            pytest.param(_peer() + _peer(address="10.8.3.3/32"), id="dup-key"),
-            pytest.param(_peer() + _peer(KEY_B), id="dup-address"),
+            pytest.param(_peer() + "PostUp = x\n", "only comments", id="postup"),
+            pytest.param(
+                _peer() + "Endpoint = 192.0.2.1:51820\n",
+                "only comments",
+                id="endpoint",
+            ),
+            pytest.param(
+                _peer() + f"PresharedKey = {KEY_B}\n", "only comments", id="preshared"
+            ),
+            pytest.param(
+                _peer() + "PersistentKeepalive = 5\n", "only comments", id="keepalive"
+            ),
+            pytest.param(
+                "[Interface]\nListenPort = 1\n" + _peer(),
+                "only comments",
+                id="interface",
+            ),
+            pytest.param(
+                _peer() + "# x\u2028PostUp = x\n",
+                "only comments",
+                id="unicode-newline",
+            ),
+            pytest.param(
+                _peer() + f"PublicKey = {KEY_B}\n",
+                "a second PublicKey",
+                id="second-key",
+            ),
+            pytest.param(
+                _peer() + "AllowedIPs = 10.8.3.9/32\n",
+                "a second AllowedIPs",
+                id="second-ips",
+            ),
+            pytest.param(
+                "[Peer]\nAllowedIPs = 10.8.3.2/32\n", "needs PublicKey", id="no-key"
+            ),
+            pytest.param(
+                f"[Peer]\nPublicKey = {KEY_A}\n", "needs PublicKey", id="no-ips"
+            ),
+            pytest.param(_peer(key="not-a-key"), "not a WireGuard key", id="bad-key"),
+            pytest.param(
+                _peer(key=KEY_A + " # alice"),
+                "not a WireGuard key",
+                id="trailing-comment",
+            ),
+            pytest.param(_peer(address="10.8.3.2"), "IPv4 /32", id="no-prefix"),
+            pytest.param(_peer(address="10.8.3.0/24"), "IPv4 /32", id="wide"),
+            pytest.param(
+                _peer(address="10.8.3.2/32, 10.8.3.4/32"), "IPv4 /32", id="two-ips"
+            ),
+            pytest.param(_peer(address="fd00::2/128"), "IPv4 /32", id="ipv6"),
+            pytest.param(_peer(address="10.9.0.2/32"), "not a host", id="outside"),
+            pytest.param(_peer(address="10.8.3.0/32"), "not a host", id="network"),
+            pytest.param(_peer(address="10.8.3.255/32"), "not a host", id="broadcast"),
+            pytest.param(_peer(address="10.8.3.1/32"), "server's own", id="server"),
+            pytest.param(
+                _peer() + _peer(address="10.8.3.3/32"),
+                "PublicKey is already",
+                id="dup-key",
+            ),
+            pytest.param(
+                _peer() + _peer(_key("c")),
+                r"10\.8\.3\.2 is already",
+                id="dup-address",
+            ),
             # The last character's spare bits differ, and the 32 bytes do not.
             pytest.param(
-                _peer() + _peer(KEY_A[:-2] + "F=", "10.8.3.3/32"), id="dup-bytes"
+                _peer() + _peer(KEY_A[:-2] + "F=", "10.8.3.3/32"),
+                "PublicKey is already",
+                id="dup-bytes",
             ),
         ],
     )
-    def test_refused_whole(self, text: str) -> None:
-        with pytest.raises(PeersFileError):
+    def test_refused_whole(self, text: str, reason: str) -> None:
+        with pytest.raises(PeersFileError, match=reason):
             parse_peers((_peer(KEY_B, "10.8.3.200/32") + text).encode(), NET)
+
+    def test_a_key_before_any_peer_block_is_refused(self) -> None:
+        with pytest.raises(PeersFileError, match=r"comes before \[Peer\]"):
+            parse_peers(f"PublicKey = {KEY_A}\n".encode() + _peer().encode(), NET)
 
     @pytest.mark.parametrize(
         "data",
@@ -454,6 +512,46 @@ class TestSharedIdentity:
         live, peers = load_shared_identity(cfg)
         assert (live.private_key, live.applied) == (SERVER_KEY, _peer().encode())
         assert [p.public_key for p in peers] == [KEY_A]
+
+    def test_a_removal_is_kept_before_wg0_takes_it(
+        self, shared, tmp_path, monkeypatch
+    ) -> None:
+        """A revoked peer must not return at a restart."""
+        cfg, source = shared
+        live, _ = load_shared_identity(cfg)
+        monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+        (source / "peers").write_text(_peer(KEY_B, name="bob"), encoding="utf-8")
+
+        refresh_peers(cfg, live)
+
+        kept = cfg.pki_dir / "wireguard" / "shared" / "peers.conf"
+        assert kept.read_text(encoding="utf-8") == _peer(KEY_B, name="bob")
+        assert live.applied == _peer().encode(), "wg0 never took it, so try again"
+
+    def test_a_failure_that_stands_is_logged_once(
+        self, shared, tmp_path, monkeypatch
+    ) -> None:
+        cfg, source = shared
+        live, _ = load_shared_identity(cfg)
+        monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="INFO", format="{message}")
+        last = None
+        try:
+            (source / "peers").unlink()
+            for _ in range(2):
+                last = poll_peers(cfg, live, last)
+            (source / "peers").write_text(_peer(KEY_B), encoding="utf-8")
+            for _ in range(2):
+                last = poll_peers(cfg, live, last)
+            (source / "peers").write_text(_peer(), encoding="utf-8")
+            for _ in range(2):
+                last = poll_peers(cfg, live, last)
+        finally:
+            logger.remove(sink)
+
+        for said in ("Failed to fetch", "wg0 is not up", "refresh works again"):
+            assert sum(said in line for line in lines) == 1, said
 
     @pytest.mark.parametrize("missing", ["key", "peers"])
     def test_a_start_with_nothing_usable_exits(self, shared, missing) -> None:

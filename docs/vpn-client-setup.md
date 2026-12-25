@@ -161,7 +161,9 @@ The HTTPS-tunnel configs (`wg-https-*.conf`) need wstunnel on your machine.
 
    (Replace `vpn.example.com` with your VPN server hostname. The first lines of
    each `wg-https-*.conf` hold the exact command for that config, including
-   any `--tls-sni-override` and `--http-upgrade-path-prefix`.)
+   any `--tls-sni-override` and `--http-upgrade-path-prefix`. To keep that
+   secret prefix out of the process list, set
+   `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX` instead of the flag.)
 
    A full tunnel would route wstunnel's connection into the tunnel it
    holds. Before you activate `wg-https-full.conf`, route the server's address

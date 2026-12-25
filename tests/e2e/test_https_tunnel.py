@@ -225,6 +225,31 @@ class TestWireGuardOverHTTPS:
         finally:
             disconnect_wireguard_https_tunnel(config_name)
 
+    @pytest.mark.parametrize(
+        ("prefix", "reached"),
+        [
+            pytest.param("", True, id="issued-prefix"),
+            pytest.param("not-the-prefix", False, id="wrong-prefix"),
+        ],
+    )
+    def test_the_documented_command_checks_the_server_and_sends_the_prefix(
+        self, plain_ports_blocked, prefix, reached
+    ):
+        authority = docker_exec(
+            SERVER_CONTAINER, "cat /etc/vpn/oauth2-tls/e2e-ca.crt"
+        ).stdout
+        docker_exec(CLIENT_CONTAINER, f"cat > /tmp/e2e-ca.crt <<'PEM'\n{authority}PEM")
+        config_name = f"{CLIENT_NAME}/wg-https-split.conf"
+        connect_wireguard_https_tunnel(config_name, ca="/tmp/e2e-ca.crt", prefix=prefix)
+        try:
+            body = curl_target()
+            client_log = docker_exec(
+                CLIENT_CONTAINER, "cat /tmp/wstunnel.log", check=False
+            ).stdout
+            assert (body == TARGET_RESPONSE) is reached, f"{body!r}\n{client_log}"
+        finally:
+            disconnect_wireguard_https_tunnel(config_name)
+
     def test_full_tunnel_reaches_target_without_routing_into_itself(
         self, plain_ports_blocked, wireguard_https_full_connection
     ):

@@ -17,19 +17,21 @@ import os
 import re
 import shlex
 import subprocess
-import time
-from collections.abc import Callable
-from pathlib import Path
 from urllib.parse import urljoin
 
 import pytest
-from conftest import OIDC_PROJECT, tidy_stack
-from helpers import disconnect_openvpn, docker_exec, wait_for_tunnel
+from conftest import OIDC_PROJECT, compose_cmd, tidy_stack
+from helpers import (
+    container_logs,
+    disconnect_openvpn,
+    docker_exec,
+    until,
+    wait_for_tunnel,
+)
 from tidy import register_teardown
 
 pytestmark = pytest.mark.e2e
 
-COMPOSE_FILE = Path(__file__).parent / "docker-compose.oidc.yml"
 SERVER = f"{OIDC_PROJECT}-server"
 CLIENT = f"{OIDC_PROJECT}-client"
 SERVER_TUNNEL_IP = "10.8.0.1"
@@ -44,12 +46,11 @@ BROWSER = "curl -sS -L --cacert /tls/cert.pem -c /tmp/{user}.jar -b /tmp/{user}.
 
 def _up(*services: str, local: str = os.devnull) -> None:
     """Start services, with `local` laid over the server's corporate profile."""
-    command = ["docker", "compose", "-f", str(COMPOSE_FILE), "-p", OIDC_PROJECT]
-    up = [*command, "up", "--build", "--wait", "-d", *services]
+    up = compose_cmd(OIDC_PROJECT, "up", "--build", "--wait", "-d", *services)
     env = {**os.environ, "CULVERT_E2E_CORPORATE_LOCAL": local}
     if subprocess.run(up, timeout=420, env=env).returncode != 0:
         # The teardown removes the containers, so their logs are printed first.
-        subprocess.run([*command, "logs", "--tail", "60"], timeout=60)
+        subprocess.run(compose_cmd(OIDC_PROJECT, "logs", "--tail", "60"), timeout=60)
         # openvpn-auth-oauth2 writes to files, not to the container log.
         subprocess.run(
             ["docker", "exec", SERVER, "bash", "-c", "tail /var/log/vpn/oauth2-*"],
@@ -80,24 +81,8 @@ def stack():
         tidy_stack(OIDC_PROJECT)
 
 
-def _until[T](found: Callable[[], T | None], what: str, seconds: int = 30) -> T:
-    deadline = time.monotonic() + seconds
-    while not (result := found()):
-        assert time.monotonic() < deadline, f"never happened: {what}\n{_logs()}"
-        time.sleep(1)
-    return result
-
-
-def _logs(tail: str = "60") -> str:
-    done = subprocess.run(
-        ["docker", "logs", "--tail", tail, SERVER],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-    )
-    return done.stdout + done.stderr
+def _server_tail() -> str:
+    return container_logs(SERVER, tail=60)
 
 
 def _sign_in_log() -> str:
@@ -121,9 +106,11 @@ def _sign_in(user: str, cert: str = "") -> str:
         f" --config /etc/vpn/clients/{cert}-udp-split.ovpn"
         f" --setenv IV_SSO webauth --daemon --log /tmp/{cert}.log",
     )
-    start = _until(
+    start = until(
         lambda: re.search(r"WEB_AUTH::(https://[^\s',]+)", _client_log(cert)),
         "the server sends the client a sign-in URL",
+        seconds=30,
+        context=_server_tail,
     )[1]
     browser = BROWSER.format(user=user)
     page = docker_exec(
@@ -147,9 +134,11 @@ def _assert_tunnel() -> None:
 
 
 def _assert_refused(cert: str) -> None:
-    _until(
+    until(
         lambda: "AUTH_FAILED" in _client_log(cert),
         "the server refuses the client",
+        seconds=30,
+        context=_server_tail,
     )
     address = docker_exec(CLIENT, "ip -4 addr show dev tun0", check=False)
     assert "inet " not in address.stdout
@@ -209,7 +198,7 @@ class TestOidcSignIn:
 
         _assert_refused(OUTSIDER)
         assert "missing required group" in _sign_in_log()
-        assert "gate is off" not in _logs("all")
+        assert "gate is off" not in container_logs(SERVER)
 
     def test_a_member_on_another_certificate_is_refused(self):
         """The group is good, and the certificate belongs to someone else."""
@@ -219,7 +208,7 @@ class TestOidcSignIn:
 
     def test_with_the_group_gate_off_an_outsider_gets_a_tunnel(self, gate_off):
         gate_off("oauth2_validate_groups")
-        assert "OIDC group gate is off" in _logs("all")
+        assert "OIDC group gate is off" in container_logs(SERVER)
 
         _sign_in(OUTSIDER)
 
@@ -227,7 +216,7 @@ class TestOidcSignIn:
 
     def test_with_the_login_rule_off_another_certificate_connects(self, gate_off):
         gate_off("oauth2_validate_expression")
-        assert "OIDC login rule is off" in _logs("all")
+        assert "OIDC login rule is off" in container_logs(SERVER)
 
         _sign_in(MEMBER, cert=OTHER_CERT)
 

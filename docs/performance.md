@@ -47,7 +47,7 @@ The order is a per-profile setting (`data_ciphers`, or `CULVERT_DATA_CIPHERS`):
 - `default` profile: `AES-256-GCM` alone. This is what ships.
 - `mobile` profile: `CHACHA20-POLY1305:AES-256-GCM`. ChaCha20 first for the clients without AES-NI that profile targets. Picking it leaves the CNSA suite in exchange for mobile-client performance, and AES-256-GCM stays offered, so nothing weaker is negotiated.
 - ChaCha20 everywhere, without OpenVPN: WireGuard. Its suite is fixed at ChaCha20-Poly1305, Curve25519 and BLAKE2s, fast on every CPU, and it re-handshakes across network switches, so it is the better path for roaming clients. WireGuard is outside CNSA by design.
-- CNSA or FIPS algorithms required: the `default` profile with `CULVERT_DATA_CIPHERS=AES-256-GCM`, which rejects the ChaCha20 fallback outright.
+- CNSA or FIPS algorithms required: the `default` profile as shipped. Its data channel is AES-256-GCM alone, and so is the TLS 1.3 suite on every OpenVPN listener and on stunnel.
 
 The default profile is never reordered to ChaCha20 first. That would leave CNSA silently, where the mobile profile makes the same trade as a labelled choice.
 

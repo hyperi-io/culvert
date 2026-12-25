@@ -60,6 +60,9 @@ to your actual LAN:
 -e CULVERT_PUSH_ROUTES=192.168.50.0/24
 ```
 
+Connected clients can't reach each other. To reach one of your own machines
+from another over the VPN, set `CULVERT_CLIENT_ISOLATION=false`.
+
 Want everything routed through home instead (for example to use its
 public IP)? Switch to full tunnel:
 

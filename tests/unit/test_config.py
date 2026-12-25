@@ -419,11 +419,50 @@ class TestProfileLoader:
         cfg = Config.from_settings()
         assert cfg.server_cn == "vpn.rel.example"
 
-    def test_an_rsa_key_size_from_the_env_stays_text(self, clean_env, monkeypatch):
-        """Easy-RSA takes its settings from the environment, which holds only text."""
-        monkeypatch.setenv("CULVERT_KEY_TYPE", "rsa")
-        monkeypatch.setenv("CULVERT_KEY_SIZE", "4096")
-        assert Config.from_settings().key_size == "4096"
+    @pytest.mark.parametrize(
+        ("setting", "value"),
+        [
+            pytest.param("key_size", "4096", id="rsa-key-size"),
+            pytest.param("wg_https_tunnel_path_prefix", "123456", id="digits"),
+            pytest.param("wg_https_tunnel_path_prefix", "007", id="leading-zero"),
+            pytest.param("client_download_token", "0042", id="token"),
+            pytest.param("oauth2_client_secret", "true", id="a-word-for-true"),
+        ],
+    )
+    def test_a_text_setting_from_the_env_stays_text(
+        self, clean_env, monkeypatch, setting, value
+    ):
+        """scalo types an env value, and a secret of digits is not a number."""
+        monkeypatch.setenv(f"CULVERT_{setting.upper()}", value)
+        assert getattr(Config.from_settings(), setting) == value
+
+    @pytest.mark.parametrize(
+        ("line", "setting", "value"),
+        [
+            pytest.param(
+                "oauth2_validate_groups: [vpn, admins]",
+                "oauth2_validate_groups",
+                "vpn,admins",
+                id="a-list",
+            ),
+            pytest.param(
+                "external_endpoint: [2001:db8::1]",
+                "external_endpoint",
+                "[2001:db8::1]",
+                id="unquoted-ipv6",
+            ),
+            pytest.param(
+                "oauth2_client_id: 42", "oauth2_client_id", "42", id="a-number"
+            ),
+        ],
+    )
+    def test_a_text_setting_from_a_profile_is_text(
+        self, clean_env, monkeypatch, tmp_path, line, setting, value
+    ):
+        profile = tmp_path / "site.yaml"
+        profile.write_text(f"{line}\n")
+        monkeypatch.setenv("CULVERT_PROFILE", str(profile))
+        assert getattr(Config.from_settings(), setting) == value
 
 
 class TestShippedProfiles:
@@ -1023,6 +1062,12 @@ _REJECTED = {
 _ACCEPTED = {
     "external-pki-from-files": {
         **_EXTERNAL_PATHS,
+        "CULVERT_HTTPS_ENABLED": "false",
+        "CULVERT_SECRETS_PROVIDER": "file",
+    },
+    "wireguard-external-pki-without-openvpn-paths": {
+        **_EXTERNAL,
+        "CULVERT_PROTOCOL": "wireguard",
         "CULVERT_HTTPS_ENABLED": "false",
         "CULVERT_SECRETS_PROVIDER": "file",
     },

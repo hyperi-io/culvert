@@ -19,10 +19,6 @@ x-server: &server
     CULVERT_PROTOCOL: wireguard
     CULVERT_PKI_MODE: external
     CULVERT_SECRETS_PROVIDER: file
-    # Required with external PKI, and never read by a WireGuard-only server.
-    CULVERT_SECRETS_CA_CERT_PATH: /shared/unused
-    CULVERT_SECRETS_SERVER_CERT_PATH: /shared/unused
-    CULVERT_SECRETS_SERVER_KEY_PATH: /shared/unused
     CULVERT_SECRETS_WG_SERVER_KEY_PATH: /shared/server.key
     CULVERT_SECRETS_WG_PEERS_PATH: /shared/peers.conf
     CULVERT_CRL_POLL_SECONDS: "2"

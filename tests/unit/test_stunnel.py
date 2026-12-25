@@ -148,6 +148,11 @@ class TestRealStunnelTemplate:
         assert cfg.stunnel_conf.exists()
         return cfg.stunnel_conf.read_text(), cert_file, key_file
 
+    def test_aes_256_is_the_one_suite(self, tmp_path):
+        content, _, _ = self._render(tmp_path)
+        offered = re.findall(r"(?m)^ciphersuites\s*=\s*(\S+)$", content)
+        assert offered == ["TLS_AES_256_GCM_SHA384"]
+
     def test_no_unsubstituted_variables_remain(self, tmp_path):
         """An unsubstituted ${VAR} would make stunnel fail at startup."""
         content, _, _ = self._render(tmp_path)

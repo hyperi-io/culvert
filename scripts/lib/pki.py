@@ -15,6 +15,7 @@ Supports two modes:
   update mechanism.
 """
 
+import math
 import os
 import random
 import re
@@ -29,7 +30,7 @@ from pathlib import Path
 
 from scalo.logger import logger
 
-from lib.process import run, write_file_atomic
+from lib.process import read_or_none, run, write_file_atomic
 
 # Easy-RSA is not on PATH, so it is run from its install directory.
 EASYRSA_DIR = Path("/usr/share/easy-rsa")
@@ -46,6 +47,16 @@ def easyrsa_env(pki_dir) -> dict[str, str]:
         "EASYRSA_BATCH": "1",
         "EASYRSA_DIGEST": EASYRSA_DIGEST,
     }
+
+
+def easyrsa_algorithm_env(key_type: str, key_size: str) -> dict[str, str]:
+    """Return the Easy-RSA settings for the key the PKI issues.
+
+    Without them it falls back to RSA, whatever the CA uses.
+    """
+    if key_type == "ec":
+        return {"EASYRSA_ALGO": "ec", "EASYRSA_CURVE": key_size}
+    return {"EASYRSA_ALGO": "rsa", "EASYRSA_KEY_SIZE": key_size}
 
 
 def checks_crl(cfg) -> bool:
@@ -474,22 +485,16 @@ def init_pki_local(cfg) -> None:
         sys.exit(1)
 
     # Set Easy-RSA environment
-    env_vars = {
-        **easyrsa_env(cfg.pki_dir),
-        "EASYRSA_REQ_CN": cfg.ca_cn,
-        "EASYRSA_CA_EXPIRE": str(cfg.ca_expire_days),
-        "EASYRSA_CERT_EXPIRE": str(cfg.cert_expire_days),
-        "EASYRSA_CRL_DAYS": str(cfg.crl_days),
-    }
-
-    if cfg.key_type == "ec":
-        env_vars["EASYRSA_ALGO"] = "ec"
-        env_vars["EASYRSA_CURVE"] = cfg.key_size
-    else:
-        env_vars["EASYRSA_ALGO"] = "rsa"
-        env_vars["EASYRSA_KEY_SIZE"] = cfg.key_size
-
-    os.environ.update(env_vars)
+    os.environ.update(
+        {
+            **easyrsa_env(cfg.pki_dir),
+            **easyrsa_algorithm_env(cfg.key_type, cfg.key_size),
+            "EASYRSA_REQ_CN": cfg.ca_cn,
+            "EASYRSA_CA_EXPIRE": str(cfg.ca_expire_days),
+            "EASYRSA_CERT_EXPIRE": str(cfg.cert_expire_days),
+            "EASYRSA_CRL_DAYS": str(cfg.crl_days),
+        }
+    )
 
     # `easyrsa init-pki` is deliberately NOT run. All it creates is the three
     # directories below, and it insists on REMOVING the PKI directory first -
@@ -544,8 +549,8 @@ def init_pki_local(cfg) -> None:
 CRL_EXPIRY_ALARM_SECONDS = 7 * 24 * 3600
 
 
-def crl_seconds_until_expiry(pki_dir) -> float | None:
-    """Seconds until the CRL's nextUpdate, negative once it has passed.
+def crl_next_update(pki_dir) -> str | None:
+    """Return the CRL's nextUpdate as openssl prints it.
 
     None when there is no CRL, or openssl cannot read the one there is.
     """
@@ -562,22 +567,28 @@ def crl_seconds_until_expiry(pki_dir) -> float | None:
         return None
 
     for line in (result.stdout or "").strip().splitlines():
-        if not line.startswith("nextUpdate="):
-            continue
-        # e.g. "nextUpdate=Aug  4 22:51:20 2026 GMT". openssl pads a
-        # single-digit day to two columns, and strptime absorbs the run.
-        stamp = line.split("=", 1)[1].strip()
-        if stamp.endswith(" GMT") or stamp.endswith(" UTC"):
-            stamp = stamp[:-4]
-        try:
-            expiry = datetime.strptime(stamp, "%b %d %H:%M:%S %Y")
-        except ValueError:
-            logger.warning(f"Could not parse CRL nextUpdate: {stamp}")
-            return None
-        expiry = expiry.replace(tzinfo=UTC)
-        return (expiry - datetime.now(UTC)).total_seconds()
-
+        if line.startswith("nextUpdate="):
+            return line.split("=", 1)[1].strip()
     return None
+
+
+def crl_seconds_until_expiry(pki_dir) -> float | None:
+    """Seconds until the CRL's nextUpdate, negative once it has passed.
+
+    None when there is no CRL, or openssl cannot read the one there is.
+    """
+    stamp = crl_next_update(pki_dir)
+    if stamp is None:
+        return None
+    # e.g. "Aug  4 22:51:20 2026 GMT". openssl pads a single-digit day to two
+    # columns, and strptime absorbs the run.
+    stamp = stamp.removesuffix(" GMT").removesuffix(" UTC")
+    try:
+        expiry = datetime.strptime(stamp, "%b %d %H:%M:%S %Y")
+    except ValueError:
+        logger.warning(f"Could not parse CRL nextUpdate: {stamp}")
+        return None
+    return (expiry.replace(tzinfo=UTC) - datetime.now(UTC)).total_seconds()
 
 
 def revoked_serials(pki_dir) -> frozenset[str]:
@@ -688,23 +699,17 @@ def crl_refresher(cfg):
     return refetch_external_crl, "re-fetched from the secrets provider"
 
 
-def _read_or_none(path: Path) -> bytes | None:
-    """Return a file's bytes, or None when it can't be read."""
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
-
-
 def start_crl_refresh(
     cfg, proc_manager, interval_hours: float = 24, poll_seconds: float = 0
 ) -> None:
-    """Keep the CRL current in the background, by whichever means applies.
+    """Keep the CRL current and the live sessions checked, in the background.
+
+    Runs when either interval is above 0.
 
     Args:
         cfg: The server's Config.
         proc_manager: Asked at each look to end the revoked sessions.
-        interval_hours: Time between refreshes.
+        interval_hours: Time between refreshes, 0 for none.
         poll_seconds: Time between looks, at the live sessions and at a mounted
             CRL file, which is refreshed as soon as it changes. 0 looks only
             every interval_hours.
@@ -714,57 +719,80 @@ def start_crl_refresh(
 
     refresher = crl_refresher(cfg)
     if refresher is None:
+        if not checks_crl(cfg):
+            logger.warning(
+                "External PKI with no CULVERT_SECRETS_CRL_PATH, so revocations"
+                " made at the external CA cannot be picked up. Configure it, or"
+                " restart the server to load a new CRL."
+            )
+            return
         logger.warning(
-            "External PKI with no CULVERT_SECRETS_CRL_PATH, so revocations made"
-            " at the external CA cannot be picked up. Configure it, or restart"
-            " the server to load a new CRL."
+            "External PKI with no CULVERT_SECRETS_CRL_PATH, so no CRL is fetched."
+            " Live sessions are checked against crl.pem as it is on disk."
         )
+    if interval_hours <= 0 and poll_seconds <= 0:
         return
-    refresh, how = refresher
+    refresh, how = refresher or (None, "read from disk")
 
     polling = (
-        poll_seconds > 0
+        refresh is not None
+        and poll_seconds > 0
         and cfg.pki_mode == "external"
         and cfg.secrets_provider == "file"
     )
 
-    def refresh_once():
+    def refresh_once() -> bool:
+        """Refresh the CRL, and return False when it could not be applied."""
+        if refresh is None:
+            return True
         logger.info("Refreshing CRL...")
+        done = False
         try:
-            if refresh(cfg):
-                logger.info("CRL refreshed successfully")
-            else:
-                logger.warning(
-                    "CRL was not updated this cycle - the CRL on disk is"
-                    " now older than the refresh interval"
-                )
+            done = refresh(cfg)
         except Exception as e:
             logger.error(f"CRL refresh error: {e}")
-        # Every refresh, whatever happened above. One that keeps failing is only
-        # an outage once nextUpdate passes, and the remaining margin is the thing
-        # worth escalating on.
-        log_crl_expiry(cfg)
+        if done:
+            logger.info("CRL refreshed successfully")
+        else:
+            logger.warning("CRL was not updated, so the one on disk stands")
+        return done
+
+    interval_seconds = interval_hours * 3600 if interval_hours > 0 else math.inf
+    step = interval_seconds
+    if poll_seconds > 0:
+        step = min(poll_seconds, interval_seconds)
 
     def refresh_loop():
-        interval_seconds = interval_hours * 3600
-        step = interval_seconds
-        if poll_seconds > 0:
-            step = min(poll_seconds, interval_seconds)
         # Compared with the last file tried, so a rejected CRL is logged once.
-        tried = _read_or_none(cfg.pki_dir / "crl.pem")
+        tried = read_or_none(cfg.pki_dir / "crl.pem")
+        retry = False
         due = _time.monotonic() + interval_seconds
         while True:
             _time.sleep(step)
             if proc_manager.shutdown_requested:
                 break
-            changed = False
-            if polling:
-                found = _read_or_none(Path(cfg.secrets_crl_path))
+            # A check that raises must not end the thread and the ones after it.
+            try:
+                found = None
+                if polling:
+                    found = read_or_none(Path(cfg.secrets_crl_path))
                 changed = found is not None and found != tried
-                tried = found or tried
-            if changed or _time.monotonic() >= due:
-                due = _time.monotonic() + interval_seconds
-                refresh_once()
+                if changed:
+                    tried = found
+                if changed or retry or _time.monotonic() >= due:
+                    due = _time.monotonic() + interval_seconds
+                    done = refresh_once()
+                    # A good CRL that did not land is tried at the next poll, and
+                    # a bad one waits for the file to change.
+                    retry = bool(
+                        found is not None
+                        and not done
+                        and not crl_problem(found, cfg.pki_dir / "ca.crt")
+                    )
+                    # A failing refresh is an outage once nextUpdate passes.
+                    log_crl_expiry(cfg)
+            except Exception as e:
+                logger.error(f"CRL check error: {e}")
             # At every look, so a session that outlived a refresh is found.
             # OpenVPN re-reads the CRL at each handshake itself.
             if proc_manager.end_revoked:
@@ -776,7 +804,7 @@ def start_crl_refresh(
     thread = threading.Thread(target=refresh_loop, daemon=True)
     thread.start()
     logger.info(
-        f"CRL auto-refresh enabled, {how}",
+        f"CRL checks enabled, {how}",
         interval_hours=interval_hours,
         poll_seconds=poll_seconds,
     )

@@ -55,6 +55,7 @@ from lib.clients import (  # noqa: E402
 from lib.pki import (  # noqa: E402
     EASYRSA_DIR,
     client_tc_key_path,
+    easyrsa_algorithm_env,
     easyrsa_env,
     validate_client_name,
 )
@@ -139,7 +140,8 @@ def validate_wg_pubkey(key: str) -> bool:
 
 def validate_proxy(proxy: str) -> bool:
     """Validate proxy format (host:port)."""
-    return re.fullmatch(r"[a-zA-Z0-9._-]{1,253}:[0-9]{1,5}", proxy) is not None
+    matched = re.fullmatch(r"[a-zA-Z0-9._-]{1,253}:([0-9]{1,5})", proxy)
+    return matched is not None and 1 <= int(matched[1]) <= 65535
 
 
 # ===============================================================================
@@ -157,36 +159,43 @@ def generate_certificate(
     """Generate client certificate using easy-rsa."""
     logger.debug("Generating client certificate...", client=client_name, days=cert_days)
 
-    env = os.environ.copy()
-    env.update(easyrsa_env(pki_dir))
-    env.update(
-        {
-            "EASYRSA_CERT_EXPIRE": str(cert_days),
-            "EASYRSA_REQ_CN": client_name,
-        }
-    )
-    # Match the CA/server algorithm (easy-rsa would otherwise fall back
-    # to its RSA default for client keys).
-    if key_type == "ec":
-        env.update({"EASYRSA_ALGO": "ec", "EASYRSA_CURVE": key_size})
-    else:
-        env.update({"EASYRSA_ALGO": "rsa", "EASYRSA_KEY_SIZE": key_size})
+    env = {
+        **os.environ,
+        **easyrsa_env(pki_dir),
+        **easyrsa_algorithm_env(key_type, key_size),
+        "EASYRSA_CERT_EXPIRE": str(cert_days),
+        "EASYRSA_REQ_CN": client_name,
+    }
 
-    # Generate request and sign
-    subprocess.run(
-        ["./easyrsa", "gen-req", client_name, "nopass"],
-        cwd=EASYRSA_DIR,
-        env=env,
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run(
-        ["./easyrsa", "sign-req", "client", client_name],
-        cwd=EASYRSA_DIR,
-        env=env,
-        check=True,
-        capture_output=True,
-    )
+    # Removed again on a failure: a key left behind blocks the next attempt.
+    written = [
+        path
+        for path in (
+            pki_dir / "private" / f"{client_name}.key",
+            pki_dir / "reqs" / f"{client_name}.req",
+        )
+        if not path.exists()
+    ]
+    try:
+        for step in (
+            ["gen-req", client_name, "nopass"],
+            ["sign-req", "client", client_name],
+        ):
+            subprocess.run(
+                ["./easyrsa", *step],
+                cwd=EASYRSA_DIR,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+    except subprocess.CalledProcessError as exc:
+        logger.error(f"Easy-RSA {exc.cmd[1]} failed: {exc.stderr.strip()}")
+        for path in written:
+            path.unlink(missing_ok=True)
+        sys.exit(1)
 
     generate_tc_client_key(client_name, pki_dir)
     logger.info("Certificate generated successfully", client=client_name)

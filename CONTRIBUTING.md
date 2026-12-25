@@ -106,7 +106,7 @@ retired, so older references to that repo are stale.
 
 `hyperi-ci check` locally, `tests/run-all.sh` for the tiers.
 
-A passing CI run covers the unit tier, with coverage of `scripts/` held to hyperi-ci's default 80% floor, and on a pull request the kernel rule, WireGuard fleet, server start and OIDC sign-in tests from `tests/e2e/`. `.hyperi-ci.yaml` disables integration, e2e and k8s and leaves `ty` non-blocking. Run the rest yourself:
+A passing CI run covers the unit tier, with coverage of `scripts/` held to hyperi-ci's default 80% floor, and, on a pull request or a release, the `tests/e2e/` files the `e2e` job in `.github/workflows/ci.yml` names. `.hyperi-ci.yaml` disables integration, e2e and k8s and leaves `ty` non-blocking. Run the rest yourself:
 
 ```bash
 pytest tests/e2e/ -m e2e -v     # needs Docker and TUN
@@ -230,15 +230,15 @@ In WireGuard-only mode there is no OpenVPN process to block on, so the entrypoin
 
 - `easyrsa init-pki` is never called. It creates three directories and insists on removing the PKI directory first, unconditionally on 3.2.x. That directory is a volume mount, so the removal fails, and where it could succeed it would take the CA and every certificate. 3.1.x's `init-pki soft` isn't a substitute, because 3.2.x reads that argument as a curve name. Culvert creates the directories itself, and `build-ca` won't overwrite an existing CA, so a half-built PKI fails loudly.
 - The `tls-crypt-v2` server key is minted locally unless a provider supplies one. A client's key derives from it, so two servers with different keys reject each other's clients. Once `CULVERT_SECRETS_TC_KEY_PATH` is set, a failed fetch is fatal, not a fall back to minting.
-- CRL refresh differs by mode. Local PKI regenerates from its CA. External PKI has no CA key, so it re-fetches. OpenVPN re-reads the CRL on every handshake, so a changed file needs no reload. The server reloads when the fetched CRL revokes a certificate the old one didn't, to end that session before it renegotiates, and the reload drops every connected client.
+- CRL refresh differs by mode. Local PKI regenerates from its CA. External PKI has no CA key, so it re-fetches. OpenVPN re-reads the CRL on every handshake, so a changed file needs no reload. The server ends each session whose certificate the CRL revokes and leaves the rest up. A listener it can't ask over the management socket is restarted when a revocation is new, which reconnects every client on it.
 
 ### iptables ordering
 
-NAT and MSS clamping go in the base `FORWARD` and `POSTROUTING` paths. Every policy rule lives in `CULVERT_FWD` (opt-in routing control: isolation, the egress allow-list, the downstream-admin gate) or `CULVERT_GUARD` (always on: drops forwarded traffic to link-local). Both are rebuilt on each start, so restarts can't stack duplicates.
+NAT and MSS clamping go in the base `FORWARD` and `POSTROUTING` paths. Every policy rule lives in `CULVERT_GUARD` (on by default: drops forwarded traffic to link-local and between clients) or `CULVERT_FWD` (opt-in routing control: the egress allow-list and the downstream-admin gate). Both are rebuilt on each start, so restarts can't stack duplicates.
 
 1. `CULVERT_GUARD` is installed after `CULVERT_FWD`. Both insert at `FORWARD` position 1, so the last one installed is evaluated first, and the guard has to be.
 2. `CULVERT_FWD` is detached from `FORWARD` before it is flushed, built completely, and jumped last. A flushed chain that is still jumped falls through to the `FORWARD` policy.
-3. Client-to-client rules sit above the conntrack accept, so cross-tunnel traffic is decided without state and a RELATED packet can't slip between clients.
+3. Client-to-client is dropped in `CULVERT_GUARD`, which `FORWARD` reaches first, so no conntrack state lets a packet slip between clients. With isolation off, `CULVERT_FWD` accepts it above its default deny.
 4. Reverse-admin replies get a NAT `RETURN`, scoped to established flows. Without it the masquerade rewrites the client's reply to the server's address. The scope keeps a client that initiates towards the admin range masqueraded.
 
 A failed rule install raises and the container exits. Chain creation and rule deletion stay tolerant, because both fail on a normal restart. The tunnels are IPv4 and `net.ipv4.ip_forward` is the one forwarding sysctl set, so there's no ip6tables setup.

@@ -19,11 +19,14 @@ from helpers import (
     TARGET_RESPONSE,
     assert_tunnel_mode,
     connect_openvpn,
+    connect_openvpn_https,
     curl_target,
     disconnect_openvpn,
+    disconnect_openvpn_https,
     docker_exec,
     get_openvpn_log,
     has_wireguard_module,
+    until,
     wait_for_tunnel,
 )
 from tidy import register_teardown
@@ -211,6 +214,47 @@ class TestOpenVPNHTTPS:
 
 
 @pytest.mark.e2e
+class TestControlChannelSuite:
+    """Every OpenVPN listener takes AES-256 alone on the control channel."""
+
+    @pytest.mark.parametrize(
+        ("suite", "accepted"),
+        [
+            pytest.param("TLS_AES_256_GCM_SHA384", True, id="aes-256"),
+            pytest.param("TLS_AES_128_GCM_SHA256", False, id="aes-128"),
+        ],
+    )
+    @pytest.mark.parametrize("listener", ["udp", "tcp", "https"])
+    def test_a_client_offering_one_suite(self, listener, suite, accepted):
+        profile = f"{CLIENT_NAME}-{listener}-split.ovpn"
+        options = f"--tls-ciphersuites {suite}"
+        # The server's log, because no TLS alert reaches a UDP client.
+        suffix = "" if listener == "udp" else f"-{listener}"
+        read_log = f"cat /var/log/vpn/openvpn{suffix}.log"
+
+        def refusals() -> int:
+            log = docker_exec(SERVER_CONTAINER, read_log).stdout
+            return log.count("no shared cipher")
+
+        before = refusals()
+
+        def verdict() -> str:
+            if "Initialization Sequence Completed" in get_openvpn_log():
+                return "connected"
+            return "refused" if refusals() > before else ""
+
+        if listener == "https":
+            connect_openvpn_https(profile, f"{CLIENT_NAME}-stunnel.conf", options)
+        else:
+            connect_openvpn(profile, options=options)
+        try:
+            got = until(verdict, "a verdict", seconds=40, context=get_openvpn_log)
+            assert got == ("connected" if accepted else "refused"), get_openvpn_log()
+        finally:
+            disconnect_openvpn_https()
+
+
+@pytest.mark.e2e
 class TestStartsWithoutAnAppArmorProfile:
     """A pod or privileged container meets the host's own path-attached profiles."""
 
@@ -226,7 +270,16 @@ class TestStartsWithoutAnAppArmorProfile:
 
         def remove() -> None:
             command = ["docker", "rm", "-fv", self.CONTAINER]
-            subprocess.run(command, capture_output=True, check=False)
+            subprocess.run(command, capture_output=True, check=False, timeout=60)
+
+        def inside(*command: str) -> bool:
+            """Whether the command succeeds in the container within 15 seconds."""
+            argv = ["docker", "exec", self.CONTAINER, *command]
+            try:
+                done = subprocess.run(argv, capture_output=True, timeout=15)
+            except subprocess.TimeoutExpired:
+                return False
+            return done.returncode == 0
 
         register_teardown(self.CONTAINER, remove)
         remove()
@@ -245,16 +298,15 @@ class TestStartsWithoutAnAppArmorProfile:
             timeout=60,
         )
         try:
-            ready = f"docker exec {self.CONTAINER} curl -sf localhost:9090/readyz"
+            ready = ("curl", "-sf", "--max-time", "5", "localhost:9090/readyz")
             deadline = time.monotonic() + 90
-            while subprocess.run(ready.split(), capture_output=True).returncode != 0:
+            while not inside(*ready):
                 state = docker_output("inspect", "-f", "{{.State.Status}}")
                 assert state == "running" and time.monotonic() < deadline, (
                     f"not ready, {state}:\n{docker_output('logs', '--tail', '15')}"
                 )
                 time.sleep(1)
-            check = f"docker exec {self.CONTAINER} /entrypoint.py healthcheck"
-            assert subprocess.run(check.split(), capture_output=True).returncode == 0
+            assert inside("/entrypoint.py", "healthcheck")
         finally:
             remove()
 

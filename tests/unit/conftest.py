@@ -26,6 +26,11 @@ from pathlib import Path
 command = sys.argv[1]
 if os.environ.get("FAKE_EASYRSA_FAIL") == command:
     sys.exit(f"Easy-RSA error: {command} failed")
+if command == "gen-req":
+    for sub, suffix in (("private", "key"), ("reqs", "req")):
+        made = Path(os.environ["EASYRSA_PKI"], sub, f"{sys.argv[2]}.{suffix}")
+        made.parent.mkdir(exist_ok=True)
+        made.write_text("new")
 if command != "gen-crl":
     sys.exit(0)
 # Easy-RSA runs under umask 077, so a crl.pem it creates is 0600.

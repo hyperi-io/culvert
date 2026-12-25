@@ -98,8 +98,10 @@ created it, so you can tell at a glance what a stray object belongs to:
 
 | Tier | Names |
 |------|-------|
-| docker e2e connectivity | `culvert-test-e2e-server`, `-client`, `-target` |
-| docker e2e kernel | `culvert-test-e2e-kernel-net`, `-noadmin` |
+| docker e2e connectivity | `culvert-test-e2e-server`, `-client`, `-client-b`, `-target` |
+| docker e2e kernel | `culvert-test-e2e-kernel-net`, `-noadmin`, `-peer-a`, `-peer-b` |
+| docker e2e WireGuard fleet | `culvert-test-e2e-wg-fleet-admin`, `-server-a`, `-server-b`, `-client-a`, `-client-b` |
+| docker e2e revocation | `culvert-test-e2e-revocation-server`, `-pki`, `-alice`, `-bob`, `-wg` |
 | docker e2e routing control | `culvert-test-e2e-routing-server`, `-receiver`, `-client-a`, `-client-b`, `-admin`, `-admin-unrouted`, `-nonadmin` |
 | docker e2e OIDC sign-in | `culvert-test-e2e-oidc-server`, `-dex`, `-client` |
 | integration (BATS) | `culvert-test-integration-<test file>`, one per test file |
@@ -151,5 +153,5 @@ python3 -m pytest tests/unit/ -v
 | `scripts/lib/health.py` | Liveness, readiness, state transitions, retired paths 404 |
 | `scripts/lib/download.py` | File listing, download, path traversal prevention |
 | `scripts/lib/metrics.py` | OpenVPN status v3 parsing, WG transfer/handshake parsing |
-| `scripts/lib/wireguard.py` | Key gen, IP allocation, config gen, subnet validation |
-| `scripts/lib/wg_shared.py` | Peers file parsing and refusals, cached fallback, applying a changed file |
+| `scripts/lib/wireguard.py` | IP allocation, config gen, subnet validation |
+| `scripts/lib/wg_shared.py` | Peers file parsing and refusals, cached fallback |

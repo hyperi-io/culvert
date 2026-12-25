@@ -87,6 +87,19 @@ class TestStartOAuth2Supervision:
         oauth2.start_oauth2(cfg, pm)
         assert pm.started == {}
 
+    def test_a_listener_with_no_management_socket_is_a_failed_start(
+        self, monkeypatch, manager
+    ):
+        monkeypatch.setattr(oauth2.Path, "mkdir", lambda self, *a, **k: None)
+        monkeypatch.setattr(oauth2.Path, "exists", lambda self: self.suffix == ".yaml")
+        monkeypatch.setattr(oauth2, "MANAGEMENT_SOCKET_SECONDS", 0)
+        cfg = Config(udp_enabled=True, oauth2_udp_enabled=True)
+
+        oauth2.start_oauth2(cfg, manager)
+
+        assert manager.failed_starts == {"oauth2-udp": "no management socket"}
+        assert manager.processes == {}
+
 
 class TestOAuth2ConfigSchema:
     """The generated config must load under openvpn-auth-oauth2's strict schema."""
@@ -190,7 +203,6 @@ class TestLoginGateWarnings:
         [
             pytest.param("vpn-users", RULE, [], id="both-on"),
             pytest.param("", RULE, ["group gate"], id="no-groups"),
-            pytest.param(None, RULE, ["group gate"], id="bare-yaml-key"),
             pytest.param(" , ", RULE, ["group gate"], id="only-separators"),
             pytest.param("vpn-users", "  ", ["login rule"], id="blank-rule"),
             pytest.param("", "", ["group gate", "login rule"], id="both-off"),
@@ -338,11 +350,20 @@ class TestManagementInterface:
         oauth2._configure_oauth2_management(cfg, "management-password")
         assert not cfg.server_https_conf.exists()
 
-    def test_setup_is_a_no_op_without_oauth2(self, monkeypatch):
+    def test_setup_drops_an_earlier_runs_sockets(self, tmp_path):
+        """A leftover pass-through would be asked in place of OpenVPN's own."""
+        for name in ("management-udp", "passthrough-udp", "passthrough-tcp"):
+            (tmp_path / f"{name}.sock").touch()
+
+        oauth2.setup_oauth2(Config(), run_dir=tmp_path)
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_setup_is_a_no_op_without_oauth2(self, monkeypatch, tmp_path):
         """Certificate-only authentication generates nothing."""
         cfg = Config()
         infos = _capture(monkeypatch, "info")
-        oauth2.setup_oauth2(cfg)
+        oauth2.setup_oauth2(cfg, run_dir=tmp_path)
         assert infos == [
             "OIDC SSO disabled on all listeners (certificate-only authentication)"
         ]

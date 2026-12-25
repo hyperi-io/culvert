@@ -59,11 +59,11 @@ def _append_once(table: str, chain: str, rule: list[str], purpose: str) -> None:
         _add_rule(["-t", table, "-A", chain, *rule], purpose)
 
 
-def _remove_chain(chain: str) -> None:
-    """Take out a FORWARD chain an earlier start left behind."""
-    _iptables("-D", "FORWARD", "-j", chain, check=False, quiet=True)
-    _iptables("-F", chain, check=False, quiet=True)
-    _iptables("-X", chain, check=False, quiet=True)
+def _remove_chain(chain: str, table: str = "filter", hook: str = "FORWARD") -> None:
+    """Take out a chain an earlier start left behind, and the jump to it."""
+    _iptables("-t", table, "-D", hook, "-j", chain, check=False, quiet=True)
+    _iptables("-t", table, "-F", chain, check=False, quiet=True)
+    _iptables("-t", table, "-X", chain, check=False, quiet=True)
 
 
 # One allowed_destinations entry: a CIDR, optionally narrowed to PORT/PROTO.
@@ -158,37 +158,14 @@ def setup_network(cfg) -> None:
 
     iface = _outbound_interface()
 
-    # NAT rules - prefix length derived from the configured netmask so the
-    # masqueraded range always matches what OpenVPN hands out.
-    listeners = [
-        (cfg.udp_enabled, "UDP", cfg.udp_network, cfg.udp_netmask),
-        (cfg.https_enabled, "HTTPS", cfg.https_network, cfg.https_netmask),
-        (cfg.tcp_enabled, "TCP", cfg.tcp_network, cfg.tcp_netmask),
-    ]
-    for enabled, name, network, netmask in listeners:
-        if not enabled:
-            continue
-        prefix = _prefixlen(network, netmask)
+    for name, subnet in _tunnel_subnets(cfg):
         _append_once(
             "nat",
             "POSTROUTING",
-            ["-s", f"{network}/{prefix}", "-o", iface, "-j", "MASQUERADE"],
+            ["-s", subnet, "-o", iface, "-j", "MASQUERADE"],
             f"NAT for the {name} tunnel subnet",
         )
         logger.info(f"{name} NAT rule added")
-
-    # WireGuard needs the same rule. Its subnet is already a CIDR, and wg-quick
-    # adds no NAT of its own unless the operator supplies a PostUp - so without
-    # this a WireGuard client completes its handshake and then reaches nothing
-    # off the server, which looks like a client problem and is not.
-    if cfg.protocol in ("wireguard", "both"):
-        _append_once(
-            "nat",
-            "POSTROUTING",
-            ["-s", cfg.wg_network, "-o", iface, "-j", "MASQUERADE"],
-            "NAT for the WireGuard subnet",
-        )
-        logger.info("WireGuard NAT rule added")
 
     # The tunnel MTU sits well below the 1500 of the networks on either side, so
     # a peer deriving its MSS from its own link advertises more than the tunnel
@@ -220,14 +197,77 @@ def _csv_cidrs(raw: str) -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-def _clients_route_to(cfg, cidr: str) -> bool:
-    """Whether a client sends its answers to cidr back up the tunnel."""
-    if cfg.full_tunnel:
+def _tunnel_subnets(cfg) -> list[tuple[str, str]]:
+    """Name and CIDR of every subnet a tunnel hands out."""
+    listeners = [
+        (cfg.udp_enabled, "UDP", cfg.udp_network, cfg.udp_netmask),
+        (cfg.https_enabled, "HTTPS", cfg.https_network, cfg.https_netmask),
+        (cfg.tcp_enabled, "TCP", cfg.tcp_network, cfg.tcp_netmask),
+    ]
+    # The prefix length comes from the netmask, so it matches what is handed out.
+    subnets = [
+        (name, f"{network}/{_prefixlen(network, netmask)}")
+        for enabled, name, network, netmask in listeners
+        if enabled
+    ]
+    # wg-quick adds no NAT of its own.
+    if cfg.protocol in ("wireguard", "both"):
+        subnets.append(("WireGuard", cfg.wg_network))
+    return subnets
+
+
+def _clients_route_to(cfg, cidr: str, out_if: str) -> bool:
+    """Whether a client on out_if sends its answers to cidr back up the tunnel."""
+    # The WireGuard split profile routes push_routes alone, full tunnel or not.
+    if cfg.full_tunnel and out_if != "wg0":
         return True
     source = ipaddress.IPv4Network(cidr, strict=False)
     return any(
         source.subnet_of(ipaddress.IPv4Network(route, strict=False))
         for route in _csv_cidrs(cfg.push_routes)
+    )
+
+
+def _setup_admin_nat(cfg, ifaces: list[str], admin_cidrs: list[str]) -> None:
+    """Rebuild CULVERT_NAT for the reverse-admin path, or remove it."""
+    _remove_chain("CULVERT_NAT", "nat", "POSTROUTING")
+    if not admin_cidrs:
+        return
+    _iptables("-t", "nat", "-N", "CULVERT_NAT", check=False)
+    append = ["-t", "nat", "-A", "CULVERT_NAT"]
+    # setup_network masquerades tunnel egress, which would answer the admin from
+    # the server's address. A client's own connection to the admin still is.
+    established = ["-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"]
+    for cidr in admin_cidrs:
+        _add_rule(
+            [*append, *established, "-d", cidr, "-j", "ACCEPT"],
+            "keeping the real tunnel source on reverse-admin replies",
+        )
+    hidden = [
+        (cidr, out_if)
+        for cidr in admin_cidrs
+        for out_if in ifaces
+        if not _clients_route_to(cfg, cidr, out_if)
+    ]
+    if hidden:
+        # A broad admin CIDR holds the tunnel subnets, whose clients keep their
+        # own address to each other.
+        for _, subnet in _tunnel_subnets(cfg):
+            for out_if in ifaces:
+                _add_rule(
+                    [*append, "-s", subnet, "-o", out_if, "-j", "ACCEPT"],
+                    "the client's own source between tunnels",
+                )
+    # A client with no route to the admin would answer out of its own gateway,
+    # so it is shown the server's tunnel address instead.
+    for cidr, out_if in hidden:
+        _add_rule(
+            [*append, "-s", cidr, "-o", out_if, "-j", "MASQUERADE"],
+            "a reply path for reverse admin",
+        )
+    _add_rule(
+        ["-t", "nat", "-I", "POSTROUTING", "1", "-j", "CULVERT_NAT"],
+        "the reverse-admin NAT rules",
     )
 
 
@@ -237,18 +277,19 @@ def setup_routing_control(cfg) -> None:
     Semantics when CULVERT_ROUTING_CONTROL_ENABLED=true:
     - replies to established flows always pass (conntrack), so a client
       reaching out still gets its answers.
-    - client-to-client traffic is dropped unless client_isolation is
-      switched off.
+    - client-to-client traffic passes only with client_isolation switched off.
+      The drop itself is setup_forward_guards'.
     - nothing outside may INITIATE into the tunnels except sources in
       downstream_admin_cidrs (the edge-fleet reverse-admin path).
     - when allowed_destinations is set, clients may only initiate to
       those CIDRs, or to the one port an entry names on its CIDR.
 
-    All rules live in a dedicated chain rebuilt on each start, so
-    restarts do not stack duplicates. Switched off, the chain is removed.
+    All rules live in dedicated chains, CULVERT_FWD and CULVERT_NAT, rebuilt on
+    each start, so restarts do not stack duplicates. Switched off, both go.
     """
     if not cfg.routing_control_enabled:
         _remove_chain("CULVERT_FWD")
+        _remove_chain("CULVERT_NAT", "nat", "POSTROUTING")
         return
 
     logger.info("Configuring routing control (FORWARD filtering)...")
@@ -271,22 +312,15 @@ def setup_routing_control(cfg) -> None:
     _iptables("-N", "CULVERT_FWD", check=False)
     _iptables("-F", "CULVERT_FWD", check=False)
 
-    # Client-to-client FIRST, above the conntrack accept, so cross-tunnel
-    # traffic is decided by state-independent rules (a RELATED packet from a
-    # conntrack helper cannot slip between clients). Denied by default, and
-    # CULVERT_CLIENT_ISOLATION=false permits it - the explicit ACCEPT is needed
-    # so the default-deny into tunnels below does not drop it anyway.
-    verdict = "DROP" if cfg.client_isolation else "ACCEPT"
-    for in_if in ifaces:
-        for out_if in ifaces:
-            _add_rule(
-                ["-A", "CULVERT_FWD", "-i", in_if, "-o", out_if, "-j", verdict],
-                "client isolation",
-            )
-    if cfg.client_isolation:
-        logger.info("Client-to-client isolation enforced")
-    else:
-        logger.info("Client-to-client permitted (isolation disabled)")
+    # With isolation off the pairs need an explicit ACCEPT, or the default-deny
+    # into the tunnels below drops them anyway.
+    if not cfg.client_isolation:
+        for in_if in ifaces:
+            for out_if in ifaces:
+                _add_rule(
+                    ["-A", "CULVERT_FWD", "-i", in_if, "-o", out_if, "-j", "ACCEPT"],
+                    "client-to-client traffic",
+                )
 
     # Replies to established flows pass.
     established = ["-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"]
@@ -303,29 +337,7 @@ def setup_routing_control(cfg) -> None:
                 ["-A", "CULVERT_FWD", "-o", out_if, "-s", cidr, "-j", "ACCEPT"],
                 "the downstream-admin gate",
             )
-        # setup_network MASQUERADEs all VPN-subnet egress. That would rewrite a
-        # client's REPLY to an admin-initiated connection to the server's own
-        # address, so the admin sees an answer from the wrong source and the
-        # exchange never completes. Exclude the admin-bound REPLY from NAT so
-        # the client's real tunnel address is kept. Scoped to ESTABLISHED,
-        # RELATED: a client INITIATING to the admin CIDR is still masqueraded,
-        # so its tunnel IP is not exposed.
-        nat_return = [*established, "-d", cidr, "-j", "RETURN"]
-        _iptables("-t", "nat", "-D", "POSTROUTING", *nat_return, check=False)
-        _add_rule(
-            ["-t", "nat", "-I", "POSTROUTING", "1", *nat_return],
-            "keeping the real tunnel source on reverse-admin replies",
-        )
-        # A client with no route to the admin would answer out of its own
-        # gateway, so it is shown the server's tunnel address instead.
-        for out_if in ifaces:
-            hide = ["-s", cidr, "-o", out_if, "-j", "MASQUERADE"]
-            _iptables("-t", "nat", "-D", "POSTROUTING", *hide, check=False)
-            if not _clients_route_to(cfg, cidr):
-                _add_rule(
-                    ["-t", "nat", "-A", "POSTROUTING", *hide],
-                    "a reply path for reverse admin",
-                )
+    _setup_admin_nat(cfg, ifaces, admin_cidrs)
     for out_if in ifaces:
         _add_rule(
             ["-A", "CULVERT_FWD", "-o", out_if, "-j", "DROP"],
@@ -362,18 +374,17 @@ LINK_LOCAL = "169.254.0.0/16"
 
 
 def setup_forward_guards(cfg) -> None:
-    """Drop forwarded client traffic to link-local addresses.
+    """Install the FORWARD drops that hold with routing control on or off.
 
-    On any cloud instance 169.254.169.254 is the metadata service. A client that
-    adds a route for it down the tunnel has its packet forwarded and masqueraded
-    by the server, and gets the HOST's instance credentials back - a VPN account
-    turned into cloud credentials. Link-local is not routable beyond the link, so
-    there is nothing legitimate being denied.
+    Link-local (block_link_local): on any cloud instance 169.254.169.254 is the
+    metadata service. A client that adds a route for it down the tunnel has its
+    packet forwarded and masqueraded by the server, and gets the HOST's instance
+    credentials back. Scoped to FORWARD, so the server's own access to the
+    metadata service is untouched - external PKI on AWS authenticates with
+    exactly those instance credentials.
 
-    This is deliberately NOT part of routing control: that is opt-in, and this
-    has to hold on the default configuration. Scoped to FORWARD, so the server's
-    own access to the metadata service is untouched - external PKI on AWS
-    authenticates with exactly those instance credentials.
+    Client to client (client_isolation): the kernel forwards between tunnel
+    peers unless something drops it.
 
     MUST be called AFTER setup_routing_control. Both insert at FORWARD position
     1, so whichever runs last is evaluated first, and this one has to be.
@@ -384,23 +395,39 @@ def setup_forward_guards(cfg) -> None:
             f" {LINK_LOCAL}, which on a cloud instance includes the metadata"
             " service and this host's credentials"
         )
-        _remove_chain("CULVERT_GUARD")
-        return
+    if not cfg.client_isolation:
+        logger.info("Client-to-client permitted (isolation disabled)")
 
     ifaces = _vpn_interfaces(cfg)
-    if not ifaces:
+    drops: list[tuple[list[str], str]] = []
+    if cfg.block_link_local:
+        drops += [
+            (
+                ["-i", in_if, "-d", LINK_LOCAL],
+                "the link-local guard, which stops clients reaching cloud metadata",
+            )
+            for in_if in ifaces
+        ]
+    if cfg.client_isolation:
+        drops += [
+            (["-i", in_if, "-o", out_if], "client isolation")
+            for in_if in ifaces
+            for out_if in ifaces
+        ]
+    if not drops:
+        _remove_chain("CULVERT_GUARD")
         return
 
     _iptables("-D", "FORWARD", "-j", "CULVERT_GUARD", check=False)
     _iptables("-N", "CULVERT_GUARD", check=False)
     _iptables("-F", "CULVERT_GUARD", check=False)
-    for in_if in ifaces:
-        _add_rule(
-            ["-A", "CULVERT_GUARD", "-i", in_if, "-d", LINK_LOCAL, "-j", "DROP"],
-            "the link-local guard, which stops clients reaching cloud metadata",
-        )
-    _add_rule(["-I", "FORWARD", "1", "-j", "CULVERT_GUARD"], "the link-local guard")
-    logger.info(f"Link-local guard installed ({LINK_LOCAL} unreachable by clients)")
+    for match, purpose in drops:
+        _add_rule(["-A", "CULVERT_GUARD", *match, "-j", "DROP"], purpose)
+    _add_rule(["-I", "FORWARD", "1", "-j", "CULVERT_GUARD"], "the forward guards")
+    if cfg.block_link_local:
+        logger.info(f"Link-local guard installed ({LINK_LOCAL} unreachable by clients)")
+    if cfg.client_isolation:
+        logger.info("Client-to-client isolation enforced")
 
 
 # A WireGuard handshake initiation is 148 bytes, 176 with the IPv4 and UDP

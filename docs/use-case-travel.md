@@ -30,7 +30,8 @@ covers both HTTPS-tunnelled listeners.
 
 `CULVERT_PROFILE=travel` runs both protocols with their HTTPS-tunnelled
 listeners, a full tunnel (a split tunnel leaks which sites you reach
-directly), and mobile-tolerant timers:
+directly), and mobile-tolerant timers. Connected clients can't reach each
+other, and `CULVERT_CLIENT_ISOLATION=false` lets them.
 
 - OpenVPN inside TLS on 443 (stunnel) - `CULVERT_HTTPS_ENABLED=true`,
   publish `443/tcp`. On the wire this is a TLS session on the HTTPS port
@@ -55,9 +56,13 @@ WireGuard, set a secret path prefix, for example `openssl rand -hex 16`:
 CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX=<secret>
 ```
 
-Clients issued after that carry it in their wstunnel command. To rotate, list
-`<new>,<old>`, reissue every client, then drop `<old>`. `generate-client` lists
-the clients still issued with the old one as STALE.
+Clients issued after that carry it in their wstunnel command, so it shows in the
+client's process list while wstunnel runs. To keep it off the command line,
+drop `--http-upgrade-path-prefix` and set `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`
+in wstunnel's environment. The server reads it from a file rather than its
+command line. To rotate, list `<new>,<old>`, reissue every client, then drop
+`<old>`. `generate-client` lists the clients still issued with the old one as
+STALE.
 
 ## 3. Generate a client
 

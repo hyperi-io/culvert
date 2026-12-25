@@ -571,96 +571,87 @@ class TestCrlRefresh:
         assert refetch_external_crl(cfg) is False
         assert "FAKE_CRL" in (pki / "crl.pem").read_text()
 
-    @staticmethod
-    def _capture(monkeypatch, level):
-        """Collect lib.pki's log lines at one level. Loguru does not reach caplog."""
-        import lib.pki
+    @pytest.fixture
+    def lines(self):
+        """Every log line's level and message. Loguru does not reach caplog."""
+        from scalo.logger import logger
 
-        captured = []
-        monkeypatch.setattr(
-            lib.pki.logger, level, lambda msg, *a, **k: captured.append(str(msg))
-        )
-        return captured
+        captured: list[str] = []
+        sink = logger.add(captured.append, level="INFO", format="{level} {message}")
+        yield captured
+        logger.remove(sink)
+
+    @staticmethod
+    def _looks(manager, stop_after: int, at_each=None) -> threading.Event:
+        """Count the loop's looks at the live sessions, then stop the server."""
+        done = threading.Event()
+        seen: list[int] = []
+
+        def end_revoked():
+            seen.append(1)
+            if at_each:
+                at_each(len(seen))
+            if len(seen) == stop_after:
+                manager.shutdown_requested = True
+                done.set()
+
+        manager.end_revoked = end_revoked
+        return done
 
     def test_startup_without_a_refresher_names_the_missing_setting(
-        self, crl_env, monkeypatch
+        self, crl_env, manager, lines
     ):
         from lib.pki import start_crl_refresh
 
         cfg, _, _ = crl_env
         cfg.secrets_crl_path = ""
-        warnings = self._capture(monkeypatch, "warning")
-        start_crl_refresh(cfg, SimpleNamespace(shutdown_requested=True))
-        assert any("CULVERT_SECRETS_CRL_PATH" in w for w in warnings), warnings
+        manager.shutdown_requested = True
+        start_crl_refresh(cfg, manager)
+        assert any("CULVERT_SECRETS_CRL_PATH" in line for line in lines), lines
 
     def test_an_expired_crl_is_reported_at_startup(
-        self, crl_env, write_crl, monkeypatch
+        self, crl_env, write_crl, manager, lines
     ):
         """The loop sleeps before its first pass, so startup reports the margin."""
         from lib.pki import start_crl_refresh
 
         cfg, pki, _ = crl_env
         write_crl(pki / "crl.pem", datetime.now(UTC) - timedelta(days=1))
-        errors = self._capture(monkeypatch, "error")
-        start_crl_refresh(cfg, SimpleNamespace(shutdown_requested=True))
-        assert any("CRL has expired" in e for e in errors), errors
+        manager.shutdown_requested = True
+        start_crl_refresh(cfg, manager)
+        assert any("CRL has expired" in line for line in lines), lines
 
-    def test_a_refreshed_crl_checks_the_live_sessions(
-        self, crl_env, material, write_crl
+    def test_a_mounted_crl_with_no_provider_path_still_ends_sessions(
+        self, crl_env, material, manager
     ):
-        """OpenVPN reads the CRL at a handshake, so a session already up runs on."""
+        """OpenVPN checks the CRL on disk, so the live sessions are checked too."""
         from lib.pki import start_crl_refresh
 
-        cfg, pki, src = crl_env
-        next_update = datetime.now(UTC) + timedelta(days=30)
-        write_crl(src / "crl.pem", next_update, issuer=material.ca, revoked=[4242])
+        cfg, pki, _ = crl_env
+        cfg.secrets_crl_path = ""
+        (pki / "crl.pem").write_bytes(material.crl)
+        done = self._looks(manager, 3)
 
-        class OneCycle:
-            """Stands in for ProcessManager: stops the loop after its first check."""
+        start_crl_refresh(cfg, manager, poll_seconds=0.05)
 
-            shutdown_requested = False
-
-            def __init__(self):
-                self.reloaded = threading.Event()
-
-            def end_revoked(self):
-                self.shutdown_requested = True
-                self.reloaded.set()
-
-        manager = OneCycle()
-        # About one second between passes.
-        start_crl_refresh(cfg, manager, interval_hours=0.0003)
-
-        assert manager.reloaded.wait(timeout=30), "the sessions were never checked"
-        assert (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
-
-    class PolledServer:
-        """Stands in for ProcessManager, and counts the loop's looks at the CRL."""
-
-        def __init__(self, checks):
-            self.stop_after = checks
-            self.checks = 0
-            self.reloads = 0
-            self.finished = threading.Event()
-
-        @property
-        def shutdown_requested(self):
-            self.checks += 1
-            if self.checks > self.stop_after:
-                self.finished.set()
-            return self.checks > self.stop_after
-
-        def end_revoked(self):
-            self.reloads += 1
+        assert done.wait(timeout=30), "the sessions were never checked"
 
     @pytest.mark.parametrize(
-        ("provider", "issued_by_our_ca", "poll", "applied", "refreshes"),
+        ("source", "provider", "hours", "poll", "applied", "refreshes"),
         [
-            pytest.param("file", True, 0.05, True, 1, id="revocation_applied"),
-            pytest.param("file", False, 0.05, False, 1, id="bad_crl_tried_once"),
+            pytest.param("revoked", "file", 1, 0.05, True, 1, id="revocation_applied"),
+            pytest.param(
+                "other_ca", "file", 1, 0.05, False, 1, id="bad_crl_tried_once"
+            ),
+            pytest.param("empty", "file", 1, 0.05, False, 1, id="empty_tried_once"),
+            pytest.param("as_on_disk", "file", 1, 0.05, True, 0, id="nothing_new"),
             # Nothing is fetched early, and the sessions are still looked at.
-            pytest.param("openbao", True, 0.05, False, 0, id="remote_not_polled"),
-            pytest.param("file", True, 0, False, 0, id="polling_off"),
+            pytest.param("revoked", "openbao", 1, 0.05, False, 0, id="remote_unpolled"),
+            # About a tenth of a second, so each look is also a refresh.
+            pytest.param("revoked", "file", 3e-5, 0, True, 5, id="polling_off"),
+            # No schedule still leaves the mounted file watched, and only that.
+            pytest.param("revoked", "file", 0, 0.05, True, 1, id="no_schedule"),
+            pytest.param("revoked", "file", 0, 0, False, 0, id="both_off"),
         ],
     )
     def test_a_changed_crl_file_is_taken_between_refreshes(
@@ -668,34 +659,74 @@ class TestCrlRefresh:
         crl_env,
         material,
         write_crl,
-        monkeypatch,
+        manager,
+        lines,
+        source,
         provider,
-        issued_by_our_ca,
+        hours,
         poll,
         applied,
         refreshes,
     ):
         """A mounted Secret updates in place, long before the next refresh is due."""
-        from lib import pki as pki_module
+        from lib.pki import start_crl_refresh
 
         cfg, pki, src = crl_env
         (pki / "crl.pem").write_bytes(material.crl)
         next_update = datetime.now(UTC) + timedelta(days=30)
-        issuer = {"issuer": material.ca} if issued_by_our_ca else {}
-        write_crl(src / "crl.pem", next_update, revoked=[4242], **issuer)
+        if source == "revoked":
+            write_crl(src / "crl.pem", next_update, issuer=material.ca, revoked=[4242])
+        elif source == "other_ca":
+            write_crl(src / "crl.pem", next_update, revoked=[4242])
+        elif source == "empty":
+            (src / "crl.pem").write_bytes(b"")
         cfg.secrets_provider = provider
-        lines = self._capture(monkeypatch, "info")
+        running = bool(hours or poll)
+        done = self._looks(manager, 5)
 
-        server = self.PolledServer(checks=5)
-        # With polling off the first look is an hour away.
-        pki_module.start_crl_refresh(cfg, server, interval_hours=1, poll_seconds=poll)
+        start_crl_refresh(cfg, manager, interval_hours=hours, poll_seconds=poll)
 
-        finished = server.finished.wait(timeout=30 if poll else 1)
-        assert finished is bool(poll)
-        assert server.reloads == (5 if poll else 0)
-        assert lines.count("Refreshing CRL...") == refreshes
+        assert done.wait(timeout=30 if running else 1) is running
+        assert sum("Refreshing CRL..." in line for line in lines) == refreshes
         taken = (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
         assert taken is applied
+
+    def test_a_crl_that_failed_to_apply_is_retried_at_the_next_poll(
+        self, crl_env, material, write_crl, manager, lines
+    ):
+        from lib.pki import start_crl_refresh
+
+        cfg, pki, src = crl_env
+        next_update = datetime.now(UTC) + timedelta(days=30)
+        write_crl(src / "crl.pem", next_update, issuer=material.ca, revoked=[4242])
+        # A directory in the CRL's place makes the first write fail.
+        (pki / "crl.pem").mkdir()
+
+        def clear(look):
+            if look == 1:
+                (pki / "crl.pem").rmdir()
+
+        done = self._looks(manager, 3, at_each=clear)
+
+        start_crl_refresh(cfg, manager, interval_hours=1, poll_seconds=0.05)
+
+        assert done.wait(timeout=30)
+        assert sum("Refreshing CRL..." in line for line in lines) == 2
+        assert (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
+
+    def test_an_openssl_that_cannot_run_does_not_end_the_checks(
+        self, crl_env, material, manager, monkeypatch, tmp_path
+    ):
+        from lib.pki import start_crl_refresh
+
+        cfg, pki, _ = crl_env
+        (pki / "crl.pem").write_bytes(material.crl)
+        done = self._looks(manager, 3)
+
+        start_crl_refresh(cfg, manager, interval_hours=3e-5, poll_seconds=0)
+        monkeypatch.setenv("PATH", str(tmp_path))
+
+        assert done.wait(timeout=30), "one failed openssl ended the loop"
 
 
 class TestRegenerateLocalCrl:

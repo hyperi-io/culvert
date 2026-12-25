@@ -37,15 +37,21 @@ class TestShippedServerTemplates:
     """Assertions against the templates that actually ship in the image."""
 
     @pytest.mark.parametrize("name", SERVER_TEMPLATES)
-    def test_hybrid_ml_kem_groups_come_first(self, name):
-        """Hybrid ML-KEM leads, and the classical groups stay for older clients."""
+    def test_the_control_channel_offer(self, name):
+        """Hybrid ML-KEM leads, classical groups stay, and AES-256 is the one suite."""
         text = (REPO_ROOT / "config" / name).read_text(encoding="utf-8")
-        groups = [
-            line.split(None, 1)[1].split(":")
-            for line in text.splitlines()
-            if line.startswith("tls-groups ")
-        ]
-        assert groups == [["SecP384r1MLKEM1024", "X25519MLKEM768", "secp384r1"]]
+        offered = {
+            key: [
+                line.split(None, 1)[1].split(":")
+                for line in text.splitlines()
+                if line.startswith(f"{key} ")
+            ]
+            for key in ("tls-groups", "tls-ciphersuites")
+        }
+        assert offered == {
+            "tls-groups": [["SecP384r1MLKEM1024", "X25519MLKEM768", "secp384r1"]],
+            "tls-ciphersuites": [["TLS_AES_256_GCM_SHA384"]],
+        }
 
     @pytest.mark.parametrize("name", SERVER_TEMPLATES)
     def test_no_windows_only_option_is_pushed(self, name):
@@ -505,6 +511,7 @@ class TestStartServerReadiness:
             oauth2_udp_enabled=False,
             oauth2_tcp_enabled=False,
             oauth2_https_enabled=False,
+            any_oauth2=False,
             stunnel_conf=tmp_path / "stunnel.conf",
             server_https_conf=tmp_path / "server-https.conf",
             https_internal_port=1195,
@@ -587,11 +594,8 @@ class TestAutoGenerateClients:
 
         return _Refresh(cfg, clients, generated)
 
-    @pytest.mark.parametrize(("shared", "want"), [(False, "all"), (True, "openvpn")])
-    def test_a_shared_wireguard_key_generates_openvpn_files_only(
-        self, refresh, monkeypatch, shared, want
-    ):
-        """generate-client refuses WireGuard there, which would lose both."""
+    def test_both_protocols_are_asked_for_in_one_run(self, refresh, monkeypatch):
+        """A shared key's run uses the real script, in test_generate_client."""
         asked: list[str] = []
         monkeypatch.setattr(
             openvpn_mod,
@@ -601,12 +605,19 @@ class TestAutoGenerateClients:
                 or subprocess.CompletedProcess(cmd, 0, "", "")
             ),
         )
-        if shared:
-            refresh.cfg.pki_mode = "external"
-            refresh.cfg.secrets_wg_server_key_path = "wg/key"
-            refresh.cfg.secrets_wg_peers_path = "wg/peers"
         refresh()
-        assert asked == [want]
+        assert asked == ["all"]
+
+    def test_the_childs_warnings_reach_the_server_log(
+        self, refresh, monkeypatch, capsys
+    ):
+        """A run that succeeds still says what the operator has to do by hand."""
+        warned = subprocess.CompletedProcess([], 0, "", "WARNING No route written\n")
+        monkeypatch.setattr(openvpn_mod, "run", lambda _cmd, **_kwargs: warned)
+
+        refresh()
+
+        assert "No route written" in capsys.readouterr().err
 
     def test_a_changed_client_gets_every_regenerated_file(self, refresh):
         """The zip and the stunnel and WireGuard configs follow the .ovpn."""

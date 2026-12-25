@@ -17,14 +17,12 @@ import subprocess
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
-from conftest import REVOCATION_PROJECT, tidy_stack
-from helpers import docker_exec, has_wireguard_module
+from conftest import REVOCATION_PROJECT, compose_cmd, tidy_stack
+from helpers import container_logs, docker_exec, has_wireguard_module, until
 from tidy import register_teardown
 
-COMPOSE_FILE = Path(__file__).parent / "docker-compose.revocation.yml"
 PKI = f"{REVOCATION_PROJECT}-pki"
 SERVER = f"{REVOCATION_PROJECT}-server"
 ALICE = f"{REVOCATION_PROJECT}-alice"
@@ -42,6 +40,8 @@ TCP_ONLY = {
     "CULVERT_E2E_PROTOCOL": "openvpn",
     "CULVERT_E2E_UDP": "false",
     "CULVERT_E2E_TCP": "true",
+    # No poll either, so update-crl's SIGHUP is all that ends a session.
+    "CULVERT_E2E_POLL": "0",
 }
 
 EASYRSA = (
@@ -55,29 +55,12 @@ PUBLISH_CRL = (
 )
 
 
-def _compose(*args: str) -> list[str]:
-    command = ["docker", "compose", "-f", str(COMPOSE_FILE), "-p", REVOCATION_PROJECT]
-    return [*command, *args]
-
-
 def _until(condition: Callable[[], bool], what: str, seconds: int = 60) -> None:
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, f"never happened: {what}\n{_server_log()}"
-        time.sleep(1)
+    until(condition, what, seconds, context=_server_log)
 
 
 def _server_log() -> str:
-    done = subprocess.run(
-        ["docker", "logs", "--tail", "40", SERVER],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=30,
-    )
-    return done.stdout + done.stderr
+    return container_logs(SERVER, tail=40)
 
 
 def _client_log(client: str) -> str:
@@ -209,7 +192,7 @@ def _external_ca(*clients: str) -> Generator[None]:
         f"compose {REVOCATION_PROJECT}", lambda: tidy_stack(REVOCATION_PROJECT)
     )
     try:
-        up = _compose("up", "--build", "-d", "pki", *clients)
+        up = compose_cmd(REVOCATION_PROJECT, "up", "--build", "-d", "pki", *clients)
         subprocess.run(up, check=True, timeout=600)
         _write_pki()
         yield
@@ -218,8 +201,9 @@ def _external_ca(*clients: str) -> Generator[None]:
 
 
 def _start_server(env: dict[str, str]) -> None:
+    up = compose_cmd(REVOCATION_PROJECT, "up", "--build", "--wait", "-d", "server")
     subprocess.run(
-        _compose("up", "--build", "--wait", "-d", "server"),
+        up,
         env={**os.environ, **env},
         check=True,
         timeout=420,
@@ -229,9 +213,9 @@ def _start_server(env: dict[str, str]) -> None:
 @pytest.fixture(scope="class")
 def stack():
     """Start the CA and the server, then connect all three clients."""
-    if not has_wireguard_module():
-        pytest.skip("WireGuard kernel module not available")
     with _external_ca("client-alice", "client-bob", "client-wg"):
+        if not has_wireguard_module(WG):
+            pytest.skip("WireGuard kernel module not available")
         docker_exec(WG, "umask 077 && wg genkey > /tmp/key")
         public = docker_exec(WG, "wg pubkey < /tmp/key").stdout.strip()
         docker_exec(
@@ -306,6 +290,7 @@ class TestRevocationFromAnExternalCa:
         # Two CRL polls with alice still revoked: bob is left alone.
         time.sleep(5)
         assert _client_log(BOB).count(UP) == 1
+        assert "Ending bob's session" not in container_logs(SERVER)
 
         docker_exec(PKI, f"cd /root && {EASYRSA} revoke carol && {PUBLISH_CRL}")
 
@@ -315,6 +300,25 @@ class TestRevocationFromAnExternalCa:
         _until(lambda: _only_new(since), "bob's old session goes", seconds=30)
         assert _wg_up_since() == wireguard
         assert _ping(WG, WG_PEER)
+
+    def test_a_restart_keeps_the_revoked_client_out(self):
+        refused = _openvpn_log().count("certificate revoked: CN=alice")
+        joined = _client_log(BOB).count(UP)
+
+        subprocess.run(["docker", "restart", SERVER], check=True, timeout=120)
+
+        _until(
+            lambda: _client_log(BOB).count(UP) > joined, "bob reconnects", seconds=120
+        )
+        _until(lambda: _ping(BOB, OPENVPN_PEER), "bob passes traffic", seconds=15)
+        _until(
+            lambda: _openvpn_log().count("certificate revoked: CN=alice") > refused,
+            "alice is refused again",
+        )
+        assert _client_log(ALICE).count(UP) == 1
+        assert not _ping(ALICE, OPENVPN_PEER)
+        # Neither the revocation nor the stop was refused a signal.
+        assert "Not allowed to signal" not in container_logs(SERVER)
 
 
 @pytest.mark.e2e
@@ -336,6 +340,7 @@ class TestRevocationOnATcpOnlyServer:
 
         with _Pinging({BOB: TCP_PEER}) as pings:
             docker_exec(PKI, f"cd /root && {EASYRSA} revoke alice && {PUBLISH_CRL}")
+            docker_exec(SERVER, "update-crl")
             _until(
                 lambda: "certificate revoked: CN=alice" in _openvpn_log(TCP_LOG),
                 "alice tries again and is refused",

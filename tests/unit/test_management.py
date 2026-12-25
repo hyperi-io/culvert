@@ -54,21 +54,20 @@ class TestKillClientSessions:
         assert "s3cret-value" not in logged.getvalue()
 
     @pytest.mark.parametrize(
-        ("mode", "warns"),
+        ("mode", "timeout", "warns"),
         [
-            ("not-found", False),
-            ("bad-password", True),
-            ("silent", True),
+            # Only the silent socket is meant to run into its deadline.
+            ("not-found", 10, False),
+            ("bad-password", 10, True),
+            ("silent", 0.3, True),
         ],
     )
     def test_a_socket_that_cannot_help_is_not_an_error(
-        self, management_dir, logged, mode, warns
+        self, management_dir, logged, mode, timeout, warns
     ):
         management_dir.add(mode=mode, password="x")
-        assert (
-            kill_client_sessions("alice", management_dir, management_dir / "no", 0.3)
-            == 0
-        )
+        no_password = management_dir / "no"
+        assert kill_client_sessions("alice", management_dir, no_password, timeout) == 0
         assert ("Could not end live sessions" in logged.getvalue()) is warns
 
     def test_a_password_wanted_but_not_available_is_a_warning(
@@ -226,6 +225,22 @@ class TestRevocationCheck:
 
         assert server.commands == []
         assert manager.processes["openvpn-udp"].poll() is None
+
+    def test_a_revocation_already_on_disk_is_not_a_new_one(
+        self, check, management_dir, manager, tmp_path
+    ):
+        """A server start must not end an unrecorded session for an old one."""
+        _, revoke = check
+        revoke(REVOKED)
+        cfg = SimpleNamespace(pki_dir=tmp_path)
+        run = RevocationCheck(
+            cfg, manager, management_dir, management_dir / "no", management_dir
+        )
+        server = management_dir.add(sessions=[_session("alice", "10.8.0.2", "7")])
+
+        run()
+
+        assert _kills(server) == 0
 
     def test_a_listener_that_cannot_be_asked_is_restarted(self, check, manager):
         """Every client reconnects through the CRL, which a revoked one can't."""
@@ -392,18 +407,22 @@ class TestRecordSerial:
         ("args", "before", "after"),
         [
             pytest.param(("add", "10.8.0.2"), None, "25:34", id="add"),
-            pytest.param(("update", "10.8.0.2"), 0o644, "25:34", id="update"),
-            pytest.param(("delete", "10.8.0.2"), 0o644, None, id="delete"),
-            pytest.param(("add", "10.8.0.2"), 0o400, "25:34", id="unwritable"),
+            pytest.param(("update", "10.8.0.2"), "file", "25:34", id="update"),
+            pytest.param(("delete", "10.8.0.2"), "file", None, id="delete"),
+            # Removed, not overwritten, so a write that fails leaves no old record.
+            pytest.param(("add", "10.8.0.2"), "link", "25:34", id="replaced"),
         ],
     )
     def test_no_earlier_clients_record_stands(
         self, hook, tmp_path, args, before, after
     ):
         record = tmp_path / "10.8.0.2"
-        if before is not None:
-            _record(tmp_path, "10.8.0.2", "de:58", "1")
-            record.chmod(before)
+        old = tmp_path / "old"
+        if before == "file":
+            _record(tmp_path, record.name, "de:58", "1")
+        elif before == "link":
+            _record(tmp_path, old.name, "de:58", "1")
+            record.symlink_to(old)
 
         hook(*args)
 
@@ -411,13 +430,22 @@ class TestRecordSerial:
             assert not record.exists()
         else:
             assert record.read_text(encoding="utf-8") == f"{after} {SINCE}\n"
+        if before == "link":
+            assert old.read_text(encoding="utf-8") == "de:58 1\n"
+
+    def test_a_failed_write_still_exits_0(self, hook, tmp_path):
+        """A non-zero exit would make OpenVPN drop the client's address."""
+        (tmp_path / "10.8.0.2").mkdir()
+
+        hook("add", "10.8.0.2")
 
     def test_a_subnet_behind_a_client_is_not_recorded(self, hook, tmp_path):
-        before = set(tmp_path.iterdir())
+        parent = tmp_path / "10.9.0.0"
+        parent.mkdir()
 
         hook("add", "10.9.0.0/24")
 
-        assert set(tmp_path.iterdir()) == before
+        assert list(parent.iterdir()) == []
 
 
 @pytest.mark.parametrize(

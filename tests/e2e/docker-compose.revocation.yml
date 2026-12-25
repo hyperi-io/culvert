@@ -37,8 +37,15 @@ services:
     image: culvert:dev
     command: ["server"]
     container_name: culvert-test-e2e-revocation-server
+    # The deployment contract's capabilities and no others, as the chart's pod runs.
+    cap_drop:
+      - ALL
     cap_add:
       - NET_ADMIN
+      - SETPCAP
+      - SETGID
+      - SETUID
+      - KILL
     devices:
       - /dev/net/tun
     sysctls:
@@ -62,7 +69,9 @@ services:
       CULVERT_SECRETS_TC_KEY_PATH: /shared/tc.key
       CULVERT_SECRETS_WG_SERVER_KEY_PATH: /shared/wg.key
       CULVERT_SECRETS_WG_PEERS_PATH: /shared/peers.conf
-      CULVERT_CRL_POLL_SECONDS: "2"
+      CULVERT_CRL_POLL_SECONDS: ${CULVERT_E2E_POLL:-2}
+      # No scheduled fetch: a revocation in the mounted file still has to apply.
+      CULVERT_CRL_REFRESH_HOURS: "0"
       CULVERT_DRAIN_SECONDS: "0"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:9090/readyz"]

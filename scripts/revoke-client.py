@@ -157,13 +157,15 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
         errors="replace",
     )
     if result.returncode != 0:
-        logger.error(f"Failed to revoke certificate: {result.stderr}")
-        sys.exit(1)
+        raise RevocationError(f"Easy-RSA did not revoke it: {result.stderr.strip()}")
 
     logger.debug("Updating CRL...")
     # The failure, with Easy-RSA's stderr, is logged by the library.
     if not regenerate_local_crl(SimpleNamespace(pki_dir=PKI_DIR, crl_days=crl_days)):
-        sys.exit(1)
+        raise RevocationError(
+            "the certificate is revoked but the CRL was not updated, so it still"
+            " connects: fix the cause and run update-crl"
+        )
 
     # The CRL stops the next handshake. A session already up carries on until it
     # renegotiates, so end it now.
@@ -423,8 +425,8 @@ Examples:
     if vpn_cfg.wg_shared_identity and args.protocol in ("wireguard", "all"):
         logger.error(
             "The WireGuard key is shared (CULVERT_SECRETS_WG_PEERS_PATH), so nothing"
-            " was revoked: remove the client's [Peer] block from the peers file."
-            " Use --protocol openvpn for its OpenVPN certificate."
+            " was revoked: remove the client's [Peer] block from the peers file, and"
+            " revoke its OpenVPN certificate at your CA."
         )
         sys.exit(1)
 
@@ -440,17 +442,29 @@ Examples:
             "CULVERT_PKI_MODE=external: the CA key is not on this server, so"
             f" revoke-client cannot revoke {args.client_name}'s certificate. Revoke it"
             " at your CA: the CRL refresh from CULVERT_SECRETS_CRL_PATH picks it up"
-            " and ends the session. A WireGuard peer is separate: --protocol"
-            " wireguard removes one this server issued."
+            " and ends the session."
+            + (
+                ""
+                if vpn_cfg.wg_shared_identity
+                else " A WireGuard peer is separate: --protocol wireguard removes one"
+                " this server issued."
+            )
         )
         sys.exit(1)
 
     try:
         if args.protocol == "all":
-            ovpn_revoked = revoke_client(
-                args.client_name, vpn_cfg.crl_days, missing_ok=True
-            )
+            failed = None
+            try:
+                ovpn_revoked = revoke_client(
+                    args.client_name, vpn_cfg.crl_days, missing_ok=True
+                )
+            except RevocationError as exc:
+                failed, ovpn_revoked = exc, False
+            # Still run when the OpenVPN half failed, so the peers don't stay live.
             wg_revoked = revoke_wireguard_client(args.client_name)
+            if failed:
+                raise failed
             if not (ovpn_revoked or wg_revoked):
                 logger.error(
                     f"No OpenVPN certificate or WireGuard peer found:"

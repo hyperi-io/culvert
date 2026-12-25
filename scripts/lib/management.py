@@ -97,14 +97,20 @@ def _password(password_file: Path) -> str:
     return password_file.read_text(encoding="utf-8").strip()
 
 
+def relay_socket(management: Path) -> Path:
+    """Return the pass-through socket beside a listener's management socket."""
+    return management.with_name(management.name.replace("management-", "passthrough-"))
+
+
 def management_socket(run_dir: Path, listener: str) -> Path:
     """Return the socket that reaches a listener's management interface.
 
     OpenVPN serves one management client at a time, and in OAuth2 mode that is
     openvpn-auth-oauth2, so the way in is the pass-through socket it opens.
     """
-    relay = run_dir / f"passthrough-{listener}.sock"
-    return relay if relay.exists() else run_dir / f"management-{listener}.sock"
+    own = run_dir / f"management-{listener}.sock"
+    relay = relay_socket(own)
+    return relay if relay.exists() else own
 
 
 def _recorded_serial(serials_dir: Path, session: dict[str, str]) -> int | None:

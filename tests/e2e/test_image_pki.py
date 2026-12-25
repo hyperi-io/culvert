@@ -141,6 +141,15 @@ class TestSignatureDigest:
 
 
 @pytest.mark.usefixtures("kernel")
+def test_the_wireguard_tools_sit_where_no_host_profile_attaches():
+    """A host's AppArmor profiles attach by /usr/bin and deny /etc/vpn."""
+    found = shell(NET, "command -v wg wg-quick").stdout.split()
+
+    assert found == ["/usr/local/bin/wg", "/usr/local/bin/wg-quick"]
+    shell(NET, "test ! -e /usr/bin/wg && test ! -e /usr/bin/wg-quick")
+
+
+@pytest.mark.usefixtures("kernel")
 class TestExternalPkiWithoutACrl:
     """A CA that publishes no CRL still gets a server that starts."""
 

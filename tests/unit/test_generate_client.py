@@ -16,13 +16,17 @@ on a CI runner, and the part that differs between clients is the config text.
 import importlib.util
 import re
 import stat
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from lib import openvpn
+from lib.config import Config
 from lib.pki import client_tc_key_path
+from scalo.logger import logger
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "generate-client.py"
 
@@ -642,7 +646,9 @@ class TestSharedWireGuardKey:
         "args",
         [
             pytest.param(("--protocol", "wireguard"), id="wireguard"),
-            pytest.param((), id="all"),
+            # Without --config-only, external PKI stops an `all` run before the
+            # WireGuard guard matters.
+            pytest.param(("--config-only",), id="all"),
             pytest.param(
                 ("--protocol", "wireguard", "--pubkey", PUBKEY_1), id="pubkey"
             ),
@@ -659,6 +665,31 @@ class TestSharedWireGuardKey:
     def test_openvpn_files_are_still_issued(self, shared):
         out = shared("--protocol", "openvpn", "--config-only", "--name", CLIENT)
         assert (out / f"{CLIENT}-udp-split.ovpn").is_file()
+
+    def test_a_server_start_still_gets_them(self, shared, pki, monkeypatch, tmp_path):
+        """auto_generate_clients asks for nothing generate-client refuses."""
+        # The server names its own client after its CN.
+        monkeypatch.setenv("CULVERT_SERVER_CN", CLIENT)
+        clients = tmp_path / "mounted"
+        clients.mkdir()
+
+        def in_process(command, **_kwargs):
+            code = 0
+            try:
+                shared(*command[1:])
+            except SystemExit:
+                code = 1
+            return subprocess.CompletedProcess(command, code, "", "")
+
+        monkeypatch.setattr(openvpn, "CLIENTS_DIR", clients)
+        monkeypatch.setattr(openvpn, "run", in_process)
+        cfg = Config.from_settings()
+        cfg.pki_dir, cfg.protocol = pki.dir, "both"
+
+        openvpn.auto_generate_clients(cfg)
+
+        assert (clients / f"{CLIENT}-udp-split.ovpn").is_file()
+        assert not list(clients.rglob("wg*.conf"))
 
 
 class TestResultLine:
@@ -746,6 +777,9 @@ def test_wireguard_pubkey_validation(key, ok):
         ("h:", False),
         (":80", False),
         ("h:123456", False),
+        ("h:65535", True),
+        ("h:65536", False),
+        ("h:0", False),
         ("a" * 254 + ":80", False),
         ("h:80 extra", False),
     ],
@@ -753,3 +787,21 @@ def test_wireguard_pubkey_validation(key, ok):
 def test_proxy_validation(proxy, ok):
     """A proxy reaches the client config as one host:port line."""
     assert _module().validate_proxy(proxy) is ok
+
+
+def test_a_failed_signing_leaves_no_key_to_block_the_retry(
+    run, pki, easyrsa, monkeypatch
+):
+    monkeypatch.setattr(run.module, "EASYRSA_DIR", easyrsa)
+    monkeypatch.setenv("FAKE_EASYRSA_FAIL", "sign-req")
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="ERROR", format="{message}")
+    try:
+        with pytest.raises(SystemExit):
+            run.module.generate_certificate("carol", 30, pki.dir)
+    finally:
+        logger.remove(sink)
+
+    assert "sign-req failed: Easy-RSA error" in "".join(lines)
+    assert not (pki.dir / "private" / "carol.key").exists()
+    assert not (pki.dir / "reqs" / "carol.req").exists()

@@ -9,7 +9,7 @@
 """lib.network run in culvert's image, asserted on what iptables-save holds."""
 
 import pytest
-from kernel import NET, NOADMIN, chains, python, rules, shell, watching
+from kernel import NET, NOADMIN, PEERS, chains, python, rules, shell, watching
 
 pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("kernel")]
 
@@ -25,23 +25,33 @@ SHARED_KEY = {
 }
 HANDSHAKE = "-A OUTPUT -p udp -m udp --sport 51820 -m length --length 176 -j DROP"
 SEED_HANDSHAKE = "iptables -I OUTPUT 1" + HANDSHAKE.removeprefix("-A OUTPUT")
-NAT_RETURN = f"-A POSTROUTING -d {ADMIN} {ESTABLISHED} -j RETURN"
+NAT_JUMP = "-A POSTROUTING -j CULVERT_NAT"
+NAT_RETURN = f"-A CULVERT_NAT -d {ADMIN} {ESTABLISHED} -j ACCEPT"
 
 
-def _nat(subnet: str, out: str = "eth0") -> str:
-    return f"-A POSTROUTING -s {subnet} -o {out} -j MASQUERADE"
+def _nat(subnet: str, out: str = "eth0", chain: str = "POSTROUTING") -> str:
+    return f"-A {chain} -s {subnet} -o {out} -j MASQUERADE"
+
+
+def _stand_in(out: str) -> str:
+    return _nat(ADMIN, out, "CULVERT_NAT")
+
+
+def _own_source(subnets: list[str], outs: list[str]) -> list[str]:
+    return [
+        f"-A CULVERT_NAT -s {subnet} -o {out} -j ACCEPT"
+        for subnet in subnets
+        for out in outs
+    ]
 
 
 def _fwd(rule: str) -> str:
     return f"-A CULVERT_FWD {rule}"
 
 
-def _default_chain(verdict: str = "DROP") -> list[str]:
-    return [
-        _fwd(f"-i tun+ -o tun+ -j {verdict}"),
-        _fwd(f"{ESTABLISHED} -j ACCEPT"),
-        _fwd("-o tun+ -j DROP"),
-    ]
+def _default_chain(isolation: bool = True) -> list[str]:
+    pairs = [] if isolation else [_fwd("-i tun+ -o tun+ -j ACCEPT")]
+    return [*pairs, _fwd(f"{ESTABLISHED} -j ACCEPT"), _fwd("-o tun+ -j DROP")]
 
 
 class TestNatRules:
@@ -123,14 +133,14 @@ class TestRoutingControl:
         assert rules("filter", "FORWARD") == []
 
     @pytest.mark.parametrize(
-        ("isolation", "verdict"), [("true", "DROP"), ("false", "ACCEPT")]
+        ("isolation", "enforced"), [("true", True), ("false", False)]
     )
-    def test_the_chain_in_order(self, isolation, verdict):
-        """Client to client is decided before conntrack, the deny comes after."""
+    def test_the_chain_in_order(self, isolation, enforced):
+        """With isolation off the pairs are accepted above the default deny."""
         env = {**ROUTING, "CULVERT_CLIENT_ISOLATION": isolation}
         python("network.setup_routing_control(cfg)", env)
 
-        assert rules("filter", "CULVERT_FWD") == _default_chain(verdict)
+        assert rules("filter", "CULVERT_FWD") == _default_chain(enforced)
         assert rules("filter", "FORWARD") == ["-A FORWARD -j CULVERT_FWD"]
         assert rules("nat", "POSTROUTING") == []
 
@@ -146,10 +156,6 @@ class TestRoutingControl:
 
         port = "-p tcp -m tcp --dport 8080 -j ACCEPT"
         assert rules("filter", "CULVERT_FWD") == [
-            _fwd("-i tun+ -o tun+ -j DROP"),
-            _fwd("-i tun+ -o wg0 -j DROP"),
-            _fwd("-i wg0 -o tun+ -j DROP"),
-            _fwd("-i wg0 -o wg0 -j DROP"),
             _fwd(f"{ESTABLISHED} -j ACCEPT"),
             _fwd(f"-s {ADMIN} -o tun+ -j ACCEPT"),
             _fwd(f"-s {ADMIN} -o wg0 -j ACCEPT"),
@@ -164,34 +170,48 @@ class TestRoutingControl:
         ]
         # The reply exclusion sits above the NAT rules that would rewrite it.
         assert rules("nat", "POSTROUTING") == [
-            NAT_RETURN,
+            NAT_JUMP,
             _nat("10.8.0.0/24"),
             _nat("10.8.3.0/24"),
-            _nat(ADMIN, "tun+"),
-            _nat(ADMIN, "wg0"),
+        ]
+        assert rules("nat", "CULVERT_NAT") == [
+            NAT_RETURN,
+            *_own_source(["10.8.0.0/24", "10.8.3.0/24"], ["tun+", "wg0"]),
+            _stand_in("tun+"),
+            _stand_in("wg0"),
         ]
 
     @pytest.mark.parametrize(
-        ("clients", "hidden"),
+        ("clients", "out"),
         [
-            pytest.param({"CULVERT_PUSH_ROUTES": "10.20.0.0/16"}, True, id="no-route"),
             pytest.param(
-                {"CULVERT_PUSH_ROUTES": f"10.20.0.0/16,{ADMIN}"}, False, id="routed"
+                {"CULVERT_PUSH_ROUTES": "10.20.0.0/16"}, "tun+", id="no-route"
             ),
             pytest.param(
-                {"CULVERT_PUSH_ROUTES": "10.10.5.0/24"}, True, id="part-routed"
+                {"CULVERT_PUSH_ROUTES": f"10.20.0.0/16,{ADMIN}"}, None, id="routed"
             ),
-            pytest.param({"CULVERT_FULL_TUNNEL": "true"}, False, id="full-tunnel"),
+            pytest.param(
+                {"CULVERT_PUSH_ROUTES": "10.10.5.0/24"}, "tun+", id="part-routed"
+            ),
+            pytest.param({"CULVERT_FULL_TUNNEL": "true"}, None, id="full-tunnel"),
+            # A WireGuard split profile routes push_routes alone.
+            pytest.param(
+                {"CULVERT_FULL_TUNNEL": "true", "CULVERT_PROTOCOL": "wireguard"},
+                "wg0",
+                id="full-tunnel-wireguard",
+            ),
         ],
     )
     def test_the_server_stands_in_for_an_admin_the_clients_have_no_route_to(
-        self, clients, hidden
+        self, clients, out
     ):
         env = {**ROUTING, "CULVERT_DOWNSTREAM_ADMIN_CIDRS": ADMIN, **clients}
         python("network.setup_routing_control(cfg)", env)
 
-        stand_in = [_nat(ADMIN, "tun+")] if hidden else []
-        assert rules("nat", "POSTROUTING") == [NAT_RETURN, *stand_in]
+        subnets = ["10.8.0.0/24", "10.8.3.0/24"] if out == "wg0" else ["10.8.0.0/24"]
+        stand_in = [*_own_source(subnets, [out]), _stand_in(out)] if out else []
+        assert rules("nat", "CULVERT_NAT") == [NAT_RETURN, *stand_in]
+        assert rules("nat", "POSTROUTING") == [NAT_JUMP]
 
     @pytest.mark.parametrize(
         ("bad", "raised"),
@@ -222,32 +242,108 @@ class TestRoutingControl:
         assert rules("filter", "FORWARD") == []
 
 
+def _connect_clients(link: str) -> None:
+    """Put two WireGuard clients on a server interface named link, and check both."""
+    net_ip = shell(NET, "ip -4 -o addr show eth0").stdout.split()[3].split("/")[0]
+    server_key = shell(
+        NET,
+        "umask 077 && wg genkey > /tmp/server.key"
+        f" && ip link add {link} type wireguard"
+        f" && wg set {link} listen-port 51820 private-key /tmp/server.key"
+        f" && ip addr add 10.8.3.1/24 dev {link} && ip link set {link} up"
+        " && wg pubkey < /tmp/server.key",
+    ).stdout.strip()
+    for host, peer in enumerate(PEERS, start=2):
+        key = shell(
+            peer, "umask 077 && wg genkey > /tmp/key && wg pubkey < /tmp/key"
+        ).stdout.strip()
+        shell(NET, f"wg set {link} peer {key} allowed-ips 10.8.3.{host}/32")
+        shell(
+            peer,
+            "ip link add wg0 type wireguard"
+            f" && wg set wg0 private-key /tmp/key peer {server_key}"
+            " allowed-ips 10.8.3.0/24 persistent-keepalive 1"
+            f" endpoint {net_ip}:51820"
+            f" && ip addr add 10.8.3.{host}/24 dev wg0 && ip link set wg0 up",
+        )
+        shell(peer, "ping -c 1 -W 5 10.8.3.1")
+
+
+class TestClientIsolation:
+    """One client sends to another's tunnel address, through the server's kernel."""
+
+    # tun0 is the name OpenVPN's device has, which is all the rules match on.
+    @pytest.mark.parametrize(
+        ("link", "protocol"), [("wg0", "wireguard"), ("tun0", "openvpn")]
+    )
+    @pytest.mark.parametrize(
+        ("env", "reached"),
+        [
+            pytest.param({}, False, id="default"),
+            pytest.param({"CULVERT_CLIENT_ISOLATION": "false"}, True, id="off"),
+            pytest.param(ROUTING, False, id="routing-control"),
+            pytest.param(
+                {**ROUTING, "CULVERT_CLIENT_ISOLATION": "false"},
+                True,
+                id="routing-control-off",
+            ),
+        ],
+    )
+    def test_client_to_client(self, link, protocol, env, reached):
+        _connect_clients(link)
+        python(
+            "network.setup_routing_control(cfg)\nnetwork.setup_forward_guards(cfg)",
+            {"CULVERT_PROTOCOL": protocol, **env},
+        )
+
+        sent = shell(PEERS[0], "ping -c 1 -W 2 10.8.3.3", check=False)
+
+        assert (sent.returncode == 0) is reached, sent.stdout
+
+
 class TestLinkLocalGuard:
     """169.254.0.0/16 carries a cloud instance's metadata service."""
 
     @pytest.mark.parametrize(
-        ("env", "interfaces"),
+        ("env", "link_local", "pairs"),
         [
-            pytest.param({}, ["tun+"], id="openvpn"),
-            pytest.param(BOTH, ["tun+", "wg0"], id="both"),
+            pytest.param({}, ["tun+"], [("tun+", "tun+")], id="openvpn"),
+            pytest.param(
+                BOTH,
+                ["tun+", "wg0"],
+                [("tun+", "tun+"), ("tun+", "wg0"), ("wg0", "tun+"), ("wg0", "wg0")],
+                id="both",
+            ),
+            pytest.param(
+                {"CULVERT_BLOCK_LINK_LOCAL": "false"},
+                [],
+                [("tun+", "tun+")],
+                id="link-local-off",
+            ),
+            pytest.param(
+                {"CULVERT_CLIENT_ISOLATION": "false"},
+                ["tun+"],
+                [],
+                id="isolation-off",
+            ),
         ],
     )
-    def test_dropped_on_every_tunnel_in_forward_alone(self, env, interfaces):
-        """It holds with routing control off, and the server keeps its own access."""
+    def test_dropped_on_every_tunnel_in_forward_alone(self, env, link_local, pairs):
+        """They hold with routing control off, and the server keeps its own access."""
         python("network.setup_forward_guards(cfg)", env)
 
         assert rules("filter", "CULVERT_GUARD") == [
             f"-A CULVERT_GUARD -d 169.254.0.0/16 -i {interface} -j DROP"
-            for interface in interfaces
-        ]
+            for interface in link_local
+        ] + [f"-A CULVERT_GUARD -i {a} -o {b} -j DROP" for a, b in pairs]
         assert rules("filter", "FORWARD") == ["-A FORWARD -j CULVERT_GUARD"]
         assert rules("filter", "OUTPUT") == []
         assert rules("filter", "INPUT") == []
 
-    def test_can_be_switched_off(self):
+    def test_both_switched_off_leaves_no_chain(self):
         python(
             "network.setup_forward_guards(cfg)",
-            {"CULVERT_BLOCK_LINK_LOCAL": "false"},
+            {"CULVERT_BLOCK_LINK_LOCAL": "false", "CULVERT_CLIENT_ISOLATION": "false"},
         )
 
         assert "CULVERT_GUARD" not in chains("filter")
@@ -290,7 +386,7 @@ class TestRestart:
             "network.setup_handshake_guard(cfg)\n"
         )
         python(start, env)
-        first = rules("filter", "CULVERT_FWD")
+        first = rules("filter", "CULVERT_FWD"), rules("nat", "CULVERT_NAT")
 
         python(start, env)
 
@@ -298,16 +394,35 @@ class TestRestart:
             "-A FORWARD -j CULVERT_GUARD",
             "-A FORWARD -j CULVERT_FWD",
         ]
-        assert first and rules("filter", "CULVERT_FWD") == first
-        assert len(rules("filter", "CULVERT_GUARD")) == 1
+        again = rules("filter", "CULVERT_FWD"), rules("nat", "CULVERT_NAT")
+        assert all(first) and again == first
+        assert len(rules("filter", "CULVERT_GUARD")) == 2
         assert rules("filter", "OUTPUT") == [HANDSHAKE]
         assert rules("nat", "POSTROUTING") == [
-            NAT_RETURN,
+            NAT_JUMP,
             _nat("10.8.0.0/24"),
             _nat("10.8.3.0/24"),
-            _nat(ADMIN, "wg0"),
         ]
         assert len(rules("mangle", "FORWARD")) == 1
+
+    @pytest.mark.parametrize(
+        "off",
+        [
+            pytest.param({}, id="routing-control-off"),
+            pytest.param(ROUTING, id="admin-cidr-removed"),
+        ],
+    )
+    def test_the_admin_nat_rules_go_with_the_setting(self, off):
+        python(
+            "network.setup_routing_control(cfg)",
+            {**ROUTING, "CULVERT_DOWNSTREAM_ADMIN_CIDRS": ADMIN},
+        )
+        assert "CULVERT_NAT" in chains("nat")
+
+        python("network.setup_routing_control(cfg)", off)
+
+        assert "CULVERT_NAT" not in chains("nat")
+        assert rules("nat", "POSTROUTING") == []
 
     @pytest.mark.parametrize(
         ("function", "on", "off", "chain"),
@@ -318,7 +433,10 @@ class TestRestart:
             pytest.param(
                 "setup_forward_guards",
                 {},
-                {"CULVERT_BLOCK_LINK_LOCAL": "false"},
+                {
+                    "CULVERT_BLOCK_LINK_LOCAL": "false",
+                    "CULVERT_CLIENT_ISOLATION": "false",
+                },
                 "CULVERT_GUARD",
                 id="guard",
             ),
@@ -395,7 +513,7 @@ class TestWithoutNetAdmin:
         [
             pytest.param("setup_network", {}, "NAT for", id="nat"),
             pytest.param(
-                "setup_routing_control", ROUTING, "client isolation", id="routing"
+                "setup_routing_control", ROUTING, "replies to established", id="routing"
             ),
             pytest.param(
                 "setup_forward_guards", {}, "link-local guard", id="link-local"

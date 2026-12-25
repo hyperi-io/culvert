@@ -156,6 +156,15 @@ def existing_peer_ids(pki_dir: Path, client_name: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def derive_public_key(private_key: str) -> str:
+    """Derive the public key, with the private one on stdin and never in argv."""
+    return (
+        subprocess.check_output(["wg", "pubkey"], input=private_key.encode())
+        .decode()
+        .strip()
+    )
+
+
 def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
     """Generate server keypair if not exists. Returns (private_key, public_key)."""
     wg_dir = pki_dir / "wireguard"
@@ -173,11 +182,7 @@ def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
     (wg_dir / "peers").mkdir(exist_ok=True)
 
     private = subprocess.check_output(["wg", "genkey"]).decode().strip()
-    public = (
-        subprocess.check_output(["wg", "pubkey"], input=private.encode())
-        .decode()
-        .strip()
-    )
+    public = derive_public_key(private)
 
     write_secret(priv_path, private + "\n")
     pub_path.write_text(public + "\n")
@@ -189,12 +194,7 @@ def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
 def generate_client_keys() -> tuple[str, str]:
     """Generate a client keypair. Returns (private_key, public_key)."""
     private = subprocess.check_output(["wg", "genkey"]).decode().strip()
-    public = (
-        subprocess.check_output(["wg", "pubkey"], input=private.encode())
-        .decode()
-        .strip()
-    )
-    return private, public
+    return private, derive_public_key(private)
 
 
 def load_or_generate_client_keys(
@@ -217,11 +217,7 @@ def load_or_generate_client_keys(
 
     if not rotate and key_path.exists():
         private = key_path.read_text().strip()
-        public = (
-            subprocess.check_output(["wg", "pubkey"], input=private.encode())
-            .decode()
-            .strip()
-        )
+        public = derive_public_key(private)
         # Rewrite the .pub from the private key so a missing or stale public
         # half self-heals rather than desyncing from the peer.
         pub_path.write_text(public + "\n")
