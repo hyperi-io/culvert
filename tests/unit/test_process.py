@@ -6,6 +6,7 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
+import io
 import shutil
 import signal
 import stat
@@ -22,6 +23,7 @@ from lib.process import (
     write_file_atomic,
     write_secret,
 )
+from scalo.logger import logger
 
 
 class TestWriteFileAtomic:
@@ -387,8 +389,9 @@ class TestRestart:
             ("kill -KILL $$", True, ["tun0"]),
             ("exit 3", True, []),
             ("exit 3", False, ["tun0"]),
+            ("exit 0", False, ["tun0"]),
         ],
-        ids=["killed", "exits", "optional-exits"],
+        ids=["killed", "exits", "optional-exits", "optional-exits-cleanly"],
     )
     def test_what_a_dead_child_left_behind_is_cleared(
         self, manager, script, essential, cleared
@@ -429,17 +432,71 @@ class TestRestart:
         assert manager.restarts == {"stunnel": 2}
         assert steady.poll() is not None
 
-    def test_a_child_the_server_runs_without_never_ends_it(self, manager, monkeypatch):
+    @pytest.mark.parametrize(
+        "cmd", [["false"], ["/nonexistent/helper"]], ids=["exits", "cannot-start"]
+    )
+    def test_a_child_the_server_runs_without_never_ends_it(
+        self, manager, monkeypatch, cmd
+    ):
         import lib.process
 
         monkeypatch.setattr(lib.process, "RESTART_LIMIT", 2)
         monkeypatch.setattr(lib.process, "RESTART_MAX_SECONDS", 0.05)
         steady = manager.start("openvpn-udp", ["sleep", "30"])
-        manager.start("oauth2-udp", ["false"], daemon=True, essential=False)
+        manager.start("oauth2-udp", cmd, daemon=True, essential=False)
 
         self._supervise(manager, lambda: manager.restarts.get("oauth2-udp", 0) > 4)
 
         assert steady.poll() is None
+        assert manager.unhealthy() == []
+
+    def test_a_child_past_the_limit_that_stays_is_reported_once(
+        self, manager, monkeypatch
+    ):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_LIMIT", 2)
+        monkeypatch.setattr(lib.process, "RESTART_MAX_SECONDS", 0.05)
+        lines = io.StringIO()
+        sink = logger.add(lines, level="DEBUG", format="{level}|{message}")
+        manager.start("oauth2-udp", ["sh", "-c", "exit 7"], essential=False)
+
+        self._supervise(manager, lambda: manager.restarts.get("oauth2-udp", 0) > 5)
+        logger.remove(sink)
+
+        errors = [
+            line for line in lines.getvalue().splitlines() if line.startswith("ERROR|")
+        ]
+        # The two deaths within the limit, then one line for the rest.
+        assert len(errors) == 3
+        assert "exit code 7" in errors[-1]
+        assert "for as long as it takes" in errors[-1]
+
+    def test_a_clean_up_that_raises_leaves_the_supervisor_running(self, manager):
+        def read_only() -> None:
+            raise OSError(30, "Read-only file system")
+
+        steady = manager.start("openvpn-udp", ["sleep", "30"])
+        once = manager.start(
+            "oauth2-udp", ["false"], on_kill=read_only, essential=False
+        )
+        once.wait(timeout=10)
+
+        self._supervise(manager, lambda: manager.restarts.get("oauth2-udp", 0) > 0)
+
+        assert steady.poll() is None
+
+    def test_a_child_added_while_health_is_read_does_not_break_it(self, manager):
+        """The probes read on the server's thread while the supervisor starts."""
+        child = manager.start("stunnel", ["sleep", "30"])
+        polled = child.poll
+
+        def poll_as_another_starts() -> int | None:
+            manager.processes.setdefault("wstunnel", child)
+            return polled()
+
+        child.poll = poll_as_another_starts
+
         assert manager.unhealthy() == []
 
     def test_deaths_outside_the_window_are_forgotten(self, manager, monkeypatch):

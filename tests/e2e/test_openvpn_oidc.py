@@ -17,15 +17,16 @@ import os
 import re
 import shlex
 import subprocess
-import time
 from urllib.parse import urljoin
 
 import pytest
 from conftest import OIDC_PROJECT, compose_cmd, tidy_stack
 from helpers import (
     connect_openvpn,
+    connect_wireguard,
     container_logs,
     disconnect_openvpn,
+    disconnect_wireguard,
     docker_exec,
     until,
     wait_for_tunnel,
@@ -38,6 +39,7 @@ SERVER = f"{OIDC_PROJECT}-server"
 CLIENT = f"{OIDC_PROJECT}-client"
 SERVER_TUNNEL_IP = "10.8.0.1"
 TCP_TUNNEL_IP = "10.8.1.1"
+WG_TUNNEL_IP = "10.8.3.1"
 PASSWORD = "culvert-e2e"
 MEMBER = "alice"
 OUTSIDER = "mallory"
@@ -249,16 +251,49 @@ def _server_started_at() -> str:
     return done.stdout.strip()
 
 
+def _stop_idp() -> None:
+    subprocess.run(compose_cmd(OIDC_PROJECT, "stop", "dex"), check=True, timeout=120)
+
+
 @pytest.fixture
 def no_idp(stack, tmp_path):
-    """Start the server with its IdP down and a certificate-only TCP listener."""
+    """Start with the IdP down, WireGuard up and a certificate-only TCP listener."""
     local = tmp_path / "corporate.local.yaml"
-    local.write_text("oauth2_tcp_enabled: false\n", encoding="utf-8")
-    subprocess.run(compose_cmd(OIDC_PROJECT, "stop", "dex"), check=True, timeout=120)
-    _up("--no-deps", "--force-recreate", "server", local=str(local))
-    yield
+    local.write_text("protocol: both\noauth2_tcp_enabled: false\n", encoding="utf-8")
+    try:
+        _stop_idp()
+        _up("--no-deps", "--force-recreate", "server", local=str(local))
+        yield
+    finally:
+        disconnect_openvpn(container=CLIENT)
+        disconnect_wireguard(f"{MEMBER}/wg-split.conf", container=CLIENT)
+        _up("dex", "server")
+
+
+def _tunnel_packets() -> int:
+    """Packets the server has taken in from the UDP listener's clients."""
+    counter = "cat /sys/class/net/tun0/statistics/rx_packets"
+    return int(docker_exec(SERVER, counter).stdout)
+
+
+def _assert_no_packet_passes() -> None:
+    """Connect to the OIDC listener and keep sending while it has no sign-in."""
+    before = _tunnel_packets()
+    docker_exec(
+        CLIENT,
+        f"openvpn --config /etc/vpn/clients/{MEMBER}-udp-split.ovpn"
+        f" --setenv IV_SSO webauth --daemon --log /tmp/{MEMBER}.log",
+    )
+    ping = f"ping -c 1 -W 1 {SERVER_TUNNEL_IP} >/dev/null 2>&1"
+    sent = f"for i in {{1..20}}; do {ping} && echo passed; sleep 0.5; done"
+
+    assert "passed" not in docker_exec(CLIENT, sent, timeout=90).stdout
+    assert _tunnel_packets() == before
+    log = _client_log(MEMBER)
+    assert "Peer Connection Initiated" in log
+    assert "WEB_AUTH" not in log
+    assert "Initialization Sequence Completed" not in log
     disconnect_openvpn(container=CLIENT)
-    _up("dex", "server")
 
 
 class TestUnreachableIdp:
@@ -277,23 +312,14 @@ class TestUnreachableIdp:
         docker_exec(SERVER, "curl -sf http://localhost:9090/livez")
         docker_exec(SERVER, "curl -sf http://localhost:9090/readyz")
 
-        # Sign-in fails closed: TLS completes, and no tunnel or sign-in URL follows.
-        docker_exec(
-            CLIENT,
-            f"openvpn --config /etc/vpn/clients/{MEMBER}-udp-split.ovpn"
-            f" --setenv IV_SSO webauth --daemon --log /tmp/{MEMBER}.log",
-        )
-        until(
-            lambda: "Peer Connection Initiated" in _client_log(MEMBER),
-            "the client completes the TLS handshake",
-            seconds=30,
-            context=_server_tail,
-        )
-        time.sleep(10)
-        assert "WEB_AUTH" not in _client_log(MEMBER)
-        address = docker_exec(CLIENT, "ip -4 addr show dev tun0", check=False)
-        assert "inet " not in address.stdout
-        disconnect_openvpn(container=CLIENT)
+        _assert_no_packet_passes()
+
+        docker_exec(SERVER, f"generate-client --protocol wireguard --name {MEMBER}")
+        connect_wireguard(f"{MEMBER}/wg-split.conf", container=CLIENT)
+        wait_for_tunnel("wg0", container=CLIENT)
+        ping = f"ping -c 1 -W 5 {WG_TUNNEL_IP}"
+        assert docker_exec(CLIENT, ping, check=False).returncode == 0
+        disconnect_wireguard(f"{MEMBER}/wg-split.conf", container=CLIENT)
 
         connect_openvpn(f"{MEMBER}-tcp-split.ovpn", container=CLIENT)
         wait_for_tunnel("tun0", container=CLIENT)
@@ -308,7 +334,30 @@ class TestUnreachableIdp:
             "the sign-in helper listens",
             context=_server_tail,
         )
+        before = _tunnel_packets()
         _sign_in(MEMBER)
 
         _assert_tunnel()
+        # The counter the outage checks rest on does move when a tunnel passes.
+        assert _tunnel_packets() > before
         assert _server_started_at() == started
+        disconnect_openvpn(container=CLIENT)
+
+        # A helper that had attached and then dies fails closed as well.
+        _stop_idp()
+        docker_exec(SERVER, "pkill -KILL -f 'config-udp[.]yaml'")
+        passthrough = "test -e /run/vpn/passthrough-udp.sock"
+        until(
+            lambda: docker_exec(SERVER, passthrough, check=False).returncode != 0,
+            "the dead helper's pass-through socket is removed",
+            seconds=15,
+            context=_server_tail,
+        )
+        # Revocation then reaches the listener on its own socket.
+        ask = (
+            "from lib.management import end_revoked_sessions;"
+            " end_revoked_sessions('udp', set(), unrecorded=False)"
+        )
+        docker_exec(SERVER, f'python3 -c "{ask}"')
+
+        _assert_no_packet_passes()

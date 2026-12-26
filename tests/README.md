@@ -103,6 +103,7 @@ created it, so you can tell at a glance what a stray object belongs to:
 | docker e2e routing control | `culvert-test-e2e-routing-server`, `-receiver`, `-client-a`, `-client-b`, `-admin`, `-admin-unrouted`, `-nonadmin` |
 | docker e2e OIDC sign-in | `culvert-test-e2e-oidc-server`, `-dex`, `-client` |
 | docker e2e shared PKI | `culvert-test-e2e-shared-pki-first`, `-second` |
+| docker OpenBao fetch | `culvert-test-openbao` |
 | cluster | `culvert-test-k8s-client`, `culvert-test-k8s-target`, release `culvert-test` |
 
 Both tiers sweep their leftovers BEFORE they build, so a run that was killed
@@ -117,7 +118,7 @@ To tidy up immediately rather than waiting for the next run:
 
 ```bash
 python3 tests/cleanup.py                 # every tier
-python3 tests/cleanup.py docker          # e2e compose stacks only
+python3 tests/cleanup.py docker          # compose stacks only
 python3 tests/cleanup.py k8s             # cluster objects only
 ```
 

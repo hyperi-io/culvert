@@ -292,7 +292,7 @@ auth-user-pass-optional
             logger.info(f"{listener.label} management interface configured")
 
 
-def start_oauth2(cfg, proc_manager) -> None:
+def start_oauth2(cfg, proc_manager, run_dir: Path = RUN_DIR) -> None:
     """Start openvpn-auth-oauth2 instances under ProcessManager supervision.
 
     Each instance is tracked so it is terminated on shutdown, rather than
@@ -307,7 +307,7 @@ def start_oauth2(cfg, proc_manager) -> None:
         return
 
     logger.info("Starting openvpn-auth-oauth2 instances...")
-    Path("/run/vpn").mkdir(exist_ok=True)
+    run_dir.mkdir(exist_ok=True)
 
     started = 0
     for listener in openvpn_listeners(cfg):
@@ -315,7 +315,7 @@ def start_oauth2(cfg, proc_manager) -> None:
         config_path = Path(f"/etc/openvpn-auth-oauth2/config-{name}.yaml")
         # Both flags, so a config left in a volume can't bring a listener back.
         if listener.oauth2 and config_path.exists():
-            socket = Path(f"/run/vpn/management-{name}.sock")
+            socket = run_dir / f"management-{name}.sock"
             # Started without one too: it exits, and the supervisor tries again.
             if not _appears(socket, MANAGEMENT_SOCKET_SECONDS):
                 logger.error(f"No management socket yet for oauth2-{name} at {socket}")

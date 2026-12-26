@@ -503,6 +503,9 @@ class TestStartServerReadiness:
         monkeypatch.setattr(lib.process.time, "sleep", waited)
         monkeypatch.setattr(Path, "mkdir", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(openvpn_mod, "SERIALS_DIR", tmp_path)
+        # Readiness follows the children here, not an openvpn on this host.
+        monkeypatch.setattr(lib.health, "_children", manager)
+        monkeypatch.setattr(lib.health, "_check_vpn_alive", lambda: True)
         health.set_started(False)
         health.set_ready(False)
         cfg = SimpleNamespace(

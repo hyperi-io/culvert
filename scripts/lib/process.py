@@ -40,8 +40,8 @@ RELOADS_ON_SIGHUP = frozenset({"stunnel"})
 # A child that dies is started again, waiting twice as long after each death.
 RESTART_FIRST_SECONDS = 1
 RESTART_MAX_SECONDS = 30
-# One child dying more often than this inside the window ends the container, so
-# its restart policy takes over.
+# An essential child dying more often than this inside the window ends the
+# container, so its restart policy takes over.
 RESTART_LIMIT = 5
 RESTART_WINDOW_SECONDS = 300
 SUPERVISE_SECONDS = 0.5
@@ -350,8 +350,10 @@ class ProcessManager:
         self._commands: dict[
             str, tuple[list[str], bool, str, Callable[[], None] | None]
         ] = {}
-        # Children the server runs without.
+        # Children the server runs without, and how often each has died since it
+        # last stayed up for a whole restart window.
         self._optional: set[str] = set()
+        self._died_in_a_row: dict[str, int] = {}
         self._deaths: dict[str, list[float]] = {}
         self._restart_at: dict[str, float] = {}
         self._setup_signal_handlers()
@@ -460,7 +462,11 @@ class ProcessManager:
                 # An optional child may crash with any code and tidy nothing.
                 optional = name in self._optional
                 if on_kill and proc and ((proc.poll() or 0) < 0 or optional):
-                    on_kill()
+                    # Whatever it raises, the other tunnels need the supervisor.
+                    try:
+                        on_kill()
+                    except Exception as e:
+                        logger.error(f"Could not clean up after {name}: {e}")
                 self._schedule_restart(name, now)
             elif now >= due:
                 del self._restart_at[name]
@@ -487,7 +493,19 @@ class ProcessManager:
             self.shutdown(1)
         delay = restart_delay(len(deaths))
         self._restart_at[name] = now + delay
-        logger.error(f"{name} is down ({how}), starting it again in {delay} s")
+        # Slow deaths can stay under the limit in every window, so count the run.
+        in_a_row = self._died_in_a_row.get(name, 0) + 1 if len(deaths) > 1 else 1
+        self._died_in_a_row[name] = in_a_row
+        again = f"{name} is down ({how}), starting it again in {delay} s"
+        if name not in self._optional or in_a_row <= RESTART_LIMIT:
+            logger.error(again)
+        elif in_a_row == RESTART_LIMIT + 1:
+            logger.error(
+                f"{name} is down ({how}), {in_a_row} times in a row. It is restarted"
+                " for as long as it takes, and what it serves fails until it stays up."
+            )
+        else:
+            logger.warning(again)
 
     def start(
         self,
@@ -576,8 +594,10 @@ class ProcessManager:
         Liveness and readiness read this, so one dead child fails the pod instead
         of hiding behind the processes that are still running.
         """
-        exited = {n for n, p in self.processes.items() if p.poll() is not None}
-        return sorted((exited | self.failed_starts.keys()) - self._optional)
+        # Copies: the probes call this while the supervisor starts a child.
+        children = list(self.processes.items())
+        exited = {n for n, p in children if p.poll() is not None}
+        return sorted((exited | set(self.failed_starts)) - self._optional)
 
     def shutdown(self, exit_code: int = 0) -> None:
         """Gracefully shutdown all processes and exit with exit_code.

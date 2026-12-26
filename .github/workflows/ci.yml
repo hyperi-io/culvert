@@ -105,3 +105,6 @@ jobs:
         run: |
           docker compose -f tests/integration/docker-compose.openbao.yml up -d --wait
           uv run --locked pytest -v -rs -o addopts= tests/integration
+      - name: OpenBao down
+        if: always() && env.RUN_E2E == 'true' && matrix.leg == 'revocation and routing'
+        run: docker compose -f tests/integration/docker-compose.openbao.yml down -v

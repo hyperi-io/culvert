@@ -42,7 +42,9 @@ There are two workflows: `ci.yml` (the main pipeline, delegating to the shared h
 | Push to main, no `Release: true` trailer | Validate-only: no e2e, no tag, no publish |
 | Push to main with a `Release: true` trailer | e2e, then semantic-release, multi-arch build, push to GHCR |
 | `workflow_dispatch` (`from-head=true`) | Same publish path, triggered by hand |
-| Dependency Check (weekly, Mon 09:00 UTC) | PR when the pinned `openvpn-auth-oauth2` or `wstunnel` is behind a release that has waited 7 days |
+| Dependency Check (weekly, Mon 09:00 UTC) | PR when a pinned binary is behind |
+
+A pinned binary is `openvpn-auth-oauth2` or `wstunnel`, and a release counts once it has waited 7 days.
 
 The `e2e` job runs as two legs side by side. One runs the revocation and routing control tests, then the OpenBao PKI fetch. The other runs the kernel firewall and WireGuard, image PKI, shared PKI, WireGuard fleet, control-channel suite, server start, HTTPS tunnel, WireGuard connectivity and OIDC sign-in tests.
 

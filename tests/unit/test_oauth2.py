@@ -8,6 +8,8 @@
 
 """Unit tests for lib/oauth2.py."""
 
+from pathlib import Path
+
 import lib.oauth2 as oauth2
 import pytest
 from lib.config import Config
@@ -22,10 +24,12 @@ class FakeProcessManager:
         self.processes = {}
         self.started = {}
         self.essential = {}
+        self.on_kill = {}
 
     def start(self, name, cmd, daemon=False, on_kill=None, essential=True):
         self.started[name] = cmd
         self.essential[name] = essential
+        self.on_kill[name] = on_kill
         self.processes[name] = object()
         return self.processes[name]
 
@@ -103,6 +107,29 @@ class TestStartOAuth2Supervision:
         oauth2.start_oauth2(cfg, pm)
 
         assert list(pm.started) == ["oauth2-udp"]
+
+    def test_a_dead_helper_takes_only_its_pass_through_socket_with_it(
+        self, monkeypatch, tmp_path
+    ):
+        """Left behind, revocation would dial it instead of the listener's socket."""
+        exists = Path.exists
+        monkeypatch.setattr(
+            oauth2.Path, "exists", lambda p: p.suffix == ".yaml" or exists(p)
+        )
+        own = tmp_path / "management-udp.sock"
+        passthrough = tmp_path / "passthrough-udp.sock"
+        own.touch()
+        passthrough.touch()
+        pm = FakeProcessManager()
+
+        oauth2.start_oauth2(
+            Config(udp_enabled=True, oauth2_udp_enabled=True), pm, run_dir=tmp_path
+        )
+        pm.on_kill["oauth2-udp"]()
+        pm.on_kill["oauth2-udp"]()
+
+        assert not passthrough.exists()
+        assert own.exists()
 
 
 class TestOAuth2ConfigSchema:

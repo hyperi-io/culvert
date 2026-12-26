@@ -155,11 +155,9 @@ def deployment_contract(
             requests=ResourceList(cpu="250m", memory="256Mi"),
             limits=ResourceList(cpu="2", memory="1Gi"),
         ),
-        # Root with NET_ADMIN: OpenVPN and wg-quick create the tun device and
-        # program routing and NAT, and OpenVPN then drops to nobody, which needs
-        # SETPCAP, SETGID and SETUID. Stopping or reloading it as nobody then
-        # needs KILL. The root filesystem stays writable because
-        # the server writes its configs and client bundles under /etc/vpn.
+        # Root and NET_ADMIN set up tun, routing and NAT. OpenVPN drops to nobody
+        # (SETPCAP, SETGID, SETUID), so stopping it takes KILL. The server writes
+        # under /etc/vpn, so the root filesystem stays writable.
         security=SecurityContract(
             run_as_user=0,
             run_as_group=0,
