@@ -77,11 +77,6 @@ def peer_id(client_name: str, slot: int) -> str:
     return client_name if slot == 1 else f"{client_name}.{slot}"
 
 
-def peer_ids(client_name: str, slots: int) -> list[str]:
-    """Peer identities for every slot a client is issued."""
-    return [peer_id(client_name, n) for n in range(1, slots + 1)]
-
-
 def slot_infix(slot: int) -> str:
     """Filename infix separating a client's slots (slot 1 is unsuffixed)."""
     return "" if slot == 1 else str(slot)
