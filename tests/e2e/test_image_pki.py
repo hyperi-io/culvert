@@ -173,6 +173,20 @@ class TestCrlReadableByOpenVpn:
                 "755 600",
                 id="another-owners-file",
             ),
+            # Only a regular file has its mode changed, never what a name points at.
+            pytest.param(
+                f"mv {DIR}/crl.pem {DIR}/real.pem && chmod 600 {DIR}/real.pem"
+                f" && ln -s real.pem {DIR}/crl.pem",
+                False,
+                "755 600",
+                id="a-link",
+            ),
+            pytest.param(
+                f"rm {DIR}/crl.pem && mkfifo -m 600 {DIR}/crl.pem",
+                False,
+                "755 600",
+                id="a-pipe",
+            ),
         ],
     )
     def test_the_server_starts_only_when_it_can(self, broken, starts, mode):
@@ -188,7 +202,9 @@ class TestCrlReadableByOpenVpn:
         assert (done.returncode == 0) is starts, done.stdout + done.stderr
         # A refusal names the reason, not just a crash.
         assert ("cannot read" in done.stdout + done.stderr) is not starts
-        modes = shell(NET, f"stat -c %a {self.DIR} {self.DIR}/crl.pem").stdout.split()
+        modes = shell(
+            NET, f"stat -L -c %a {self.DIR} {self.DIR}/crl.pem"
+        ).stdout.split()
         assert " ".join(modes) == mode
         readable = shell(NET, f"{self.AS_NOBODY} {self.DIR}/crl.pem", check=False)
         assert (readable.returncode == 0) is starts

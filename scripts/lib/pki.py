@@ -80,6 +80,22 @@ def _openvpn_can_read(path: Path) -> bool:
     return asked.returncode == 0
 
 
+def _add_file_mode(path: Path, bits: int) -> None:
+    """Add mode bits to a regular file this server owns, never through a link.
+
+    The mode is changed on the open file, so nothing can swap the name between
+    the check and the change.
+    """
+    # Non-blocking, so a pipe by this name can't hold the start.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        found = os.fstat(descriptor)
+        if stat.S_ISREG(found.st_mode) and found.st_uid == os.geteuid():
+            os.fchmod(descriptor, stat.S_IMODE(found.st_mode) | bits)
+    finally:
+        os.close(descriptor)
+
+
 def ensure_crl_readable(cfg) -> None:
     """Make sure OpenVPN can still read the CRL after it drops privileges.
 
@@ -91,13 +107,13 @@ def ensure_crl_readable(cfg) -> None:
         return
     # Search on the directory and read on the list, and only on what this
     # server owns. An imported PKI can arrive with neither.
-    for path, bits in ((cfg.pki_dir, 0o011), (crl, 0o044)):
-        try:
-            found = path.stat()
-            if found.st_uid == os.geteuid():
-                path.chmod(stat.S_IMODE(found.st_mode) | bits)
-        except OSError as exc:
-            logger.warning(f"Could not change the mode of {path}: {exc}")
+    try:
+        directory = cfg.pki_dir.stat()
+        if directory.st_uid == os.geteuid():
+            cfg.pki_dir.chmod(stat.S_IMODE(directory.st_mode) | 0o011)
+        _add_file_mode(crl, 0o044)
+    except OSError as exc:
+        logger.warning(f"Could not change a mode in {cfg.pki_dir}: {exc}")
     if _openvpn_can_read(crl):
         logger.warning(f"Changed modes in {cfg.pki_dir}, so OpenVPN can read the CRL")
         return

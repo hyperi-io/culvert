@@ -180,6 +180,8 @@ class TestLeftoverInterface:
     KEYED = "wg genkey > /tmp/held && wg set wg0 private-key /tmp/held"
     KEPT = "mkdir -p /etc/vpn/pki/wireguard/shared && cp /tmp/held /etc/vpn/pki/"
     OTHERS = "mkdir -p /etc/vpn/pki/wireguard && wg genkey > /etc/vpn/pki/"
+    OWN = "mkdir -p /etc/vpn/pki/wireguard"
+    OWN_KEY = "/etc/vpn/pki/wireguard/server_private.key"
 
     @pytest.mark.parametrize(
         ("setup", "gone"),
@@ -232,6 +234,28 @@ class TestLeftoverInterface:
             ),
             # As on a host's own network, where OpenVPN alone never needs wg0.
             pytest.param("openvpn", KEYED, True, False, id="not-ours-openvpn"),
+            # A key file that holds no key matches nothing.
+            pytest.param(
+                "openvpn",
+                f"{KEYED} && {OWN} && : > {OWN_KEY}",
+                True,
+                False,
+                id="empty-key-openvpn",
+            ),
+            pytest.param(
+                "openvpn",
+                f"{KEYED} && {OWN} && echo not-a-key > {OWN_KEY}",
+                True,
+                False,
+                id="bad-key-openvpn",
+            ),
+            pytest.param(
+                "both",
+                f"{KEYED} && {KEPT}wireguard/shared/server.key && : > {OWN_KEY}",
+                True,
+                True,
+                id="bad-key-beside-our-shared-key",
+            ),
         ],
     )
     def test_an_unmarked_wg0_goes_only_on_this_servers_key(
@@ -248,8 +272,32 @@ class TestLeftoverInterface:
         assert (done.returncode == 0) is starts, done.stdout + done.stderr
         # A refusal names the reason, not just a crash.
         assert ("can't identify" in done.stdout + done.stderr) is not starts
+        # And says that its peers are still served.
+        assert ("still serving its peers" in done.stdout + done.stderr) is not starts
         kept = shell(NET, "ip link show wg0", check=False).returncode == 0
         assert kept is not gone
+
+    def test_the_mark_is_on_before_any_peer_is_loaded(self):
+        """A server killed part way through the start leaves no unmarked peers."""
+        python(
+            f"""
+from lib.process import write_secret
+
+key, _ = wireguard.generate_server_keys(cfg.pki_dir)
+conf = wireguard.render_server_config(
+    key, "10.8.3.0/24", 51820, 1420, [(None, "{KEY_A}", "10.8.3.2")]
+)
+# An operator's own PreUp, which records what wg0 holds when it runs.
+seen = "PreUp = (cat /sys/class/net/%i/ifalias; wg show %i peers) > /tmp/seen"
+write_secret(cfg.wg_conf, conf.replace("[Peer]", seen + chr(10) + "[Peer]", 1))
+wireguard.start_wireguard(cfg)
+""",
+            WIREGUARD,
+        )
+
+        assert shell(NET, "cat /tmp/seen").stdout == "culvert\n"
+        assert shell(NET, "wg show wg0 peers").stdout == f"{KEY_A}\n"
+        assert shell(NET, "cat /sys/class/net/wg0/ifalias").stdout == "culvert\n"
 
 
 class TestSharedIdentity:

@@ -226,6 +226,7 @@ The image keeps `wg` and `wg-quick` in `/usr/local/bin`, because a host's AppArm
 - A `CULVERT_PROFILE` preset sets a site up in one go: `home`, `corporate`, `travel`, `edge-fleet` or `mobile`. Explicit env always beats a profile.
 - The Helm chart runs one replica by default, with a ReadWriteOnce PKI volume. On external PKI OpenVPN can run several, and so can WireGuard with its server key and peers file from the secrets provider ([Kubernetes](use-case-kubernetes.md#8-several-pods)).
 - Several OpenVPN instances can share one PKI volume under the compose overlay, with limits ([shared storage](shared-storage.md)).
+- Run one culvert in each network namespace. Every start rebuilds the firewall chains, so two in one namespace would overwrite each other's rules.
 
 ## Design considerations
 
