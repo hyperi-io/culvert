@@ -956,7 +956,6 @@ Examples:
             sys.exit(1)
         _record_generated_protocol(cfg, client_name, "wireguard")
 
-    # Copy vpn-client-setup.md to output directory
     setup_doc_src = Path("/etc/vpn/docs/vpn-client-setup.md")
     setup_doc_dst = cfg.output_dir / "vpn-client-setup.md"
     if setup_doc_src.exists():

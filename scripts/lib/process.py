@@ -301,6 +301,14 @@ def setup_scripts(cfg) -> None:
             logger.info(f"Made hook script executable: {script}")
 
 
+def clear_openvpn_status() -> None:
+    """Delete an earlier run's status files, so its sessions count nowhere."""
+    from lib.metrics import OPENVPN_STATUS_FILES
+
+    for path in OPENVPN_STATUS_FILES:
+        Path(path).unlink(missing_ok=True)
+
+
 def connected_clients() -> int:
     """Count OpenVPN sessions in the status files and recently active WireGuard peers."""
     from lib.metrics import (
@@ -626,7 +634,6 @@ class ProcessManager:
 
             remove_handshake_guard(self.config)
 
-        # Send SIGTERM to all processes
         for name, proc in self.processes.items():
             if proc.poll() is None:
                 self._send(name, proc, signal.SIGTERM)

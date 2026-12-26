@@ -66,6 +66,54 @@ class TestMainValidatesBeforeRun:
         assert calls == expected
 
 
+class TestServerStartMetrics:
+    """What run_server leaves for the session counts and the metrics gauges."""
+
+    def test_old_status_files_go_and_each_tunnel_is_given_its_room(
+        self, monkeypatch, tmp_path
+    ):
+        entrypoint = importlib.import_module("entrypoint")
+        stale = tmp_path / "status-tcp.log"
+        stale.write_text("CLIENT_LIST\told\n", encoding="utf-8")
+        monkeypatch.setattr("lib.metrics.OPENVPN_STATUS_FILES", {str(stale): "tcp"})
+        # Everything that touches the host: only what run_server passes on is read.
+        for name in (
+            "set_children",
+            "setup_directories",
+            "setup_log_rotation",
+            "start_log_rotation",
+            "setup_network",
+            "setup_routing_control",
+            "setup_forward_guards",
+            "init_pki",
+            "ensure_crl_readable",
+            "configure_stunnel",
+            "configure_servers",
+            "setup_scripts",
+            "auto_generate_clients",
+            "setup_oauth2",
+            "set_protocol",
+            "start_observability",
+            "RevocationCheck",
+            "start_crl_refresh",
+            "start_server",
+        ):
+            monkeypatch.setattr(entrypoint, name, lambda *a, **k: ())
+        given = {}
+        monkeypatch.setattr(entrypoint, "init_metrics", lambda *a, **k: given.update(k))
+        cfg = Config(
+            server_cn="vpn.example.com",
+            tcp_enabled=True,
+            max_clients=20,
+            metrics_enabled=True,
+        )
+
+        entrypoint.run_server(cfg)
+
+        assert given["capacity"] == {"udp": 20, "tcp": 20}
+        assert not stale.exists()
+
+
 class TestValidateIPv4:
     """Tests for IPv4 address validation."""
 

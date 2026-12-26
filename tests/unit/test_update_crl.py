@@ -175,13 +175,30 @@ class TestExternalPki:
         assert not marker.exists()
         assert proc.poll() is None
 
-    def test_no_crl_path_exits_1(self, update_crl, external, monkeypatch, easyrsa):
+    @pytest.mark.parametrize(
+        ("crl_path", "said"),
+        [
+            pytest.param("", "no CULVERT_SECRETS_CRL_PATH", id="unset"),
+            pytest.param("none", "the CRL is waived", id="waived"),
+        ],
+    )
+    def test_no_crl_path_exits_1(
+        self, update_crl, external, monkeypatch, easyrsa, crl_path, said
+    ):
+        from scalo.logger import logger
+
         _, pki = external
-        monkeypatch.delenv("CULVERT_SECRETS_CRL_PATH")
-        with pytest.raises(SystemExit) as exc_info:
-            update_crl.main()
+        monkeypatch.setenv("CULVERT_SECRETS_CRL_PATH", crl_path)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                update_crl.main()
+        finally:
+            logger.remove(sink)
         assert exc_info.value.code == 1
         assert not (pki / "crl.pem").exists()
+        assert said in "".join(lines)
 
     def test_a_crl_from_another_ca_is_refused(
         self, update_crl, external, issue_cert, write_crl, easyrsa

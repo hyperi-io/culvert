@@ -49,6 +49,7 @@ from lib.management import (  # noqa: E402
     kill_client_sessions,
 )
 from lib.pki import (  # noqa: E402
+    checks_crl,
     client_tc_key_path,
     easyrsa,
     is_tc_client_key,
@@ -138,7 +139,6 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
     logger.warning(f"Revoking client: {client_name}")
     logger.warning("This action cannot be undone!")
 
-    # Revoke certificate
     logger.debug("Revoking certificate...")
     result = easyrsa(PKI_DIR, "revoke", client_name, check=False)
     if result.returncode != 0:
@@ -402,11 +402,19 @@ Examples:
     ):
         # Refused before anything is touched: ending the session first would only
         # let the client straight back in on a CRL that does not revoke it yet.
+        if not checks_crl(vpn_cfg):
+            then = " This server checks no CRL, so the certificate keeps working."
+        elif vpn_cfg.crl_ref:
+            then = (
+                " The CRL refresh from CULVERT_SECRETS_CRL_PATH picks that up and"
+                " ends the session."
+            )
+        else:
+            then = f" Then put the CA's new list at {PKI_DIR / 'crl.pem'}."
         logger.error(
             "CULVERT_PKI_MODE=external: the CA key is not on this server, so"
             f" revoke-client cannot revoke {args.client_name}'s certificate. Revoke it"
-            " at your CA: the CRL refresh from CULVERT_SECRETS_CRL_PATH picks it up"
-            " and ends the session."
+            f" at your CA.{then}"
             + (
                 ""
                 if vpn_cfg.wg_shared_identity

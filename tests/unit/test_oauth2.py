@@ -392,6 +392,22 @@ class TestManagementInterface:
 
         assert list(tmp_path.iterdir()) == []
 
+    def test_only_a_running_listener_is_reported_as_signing_in(
+        self, monkeypatch, tmp_path
+    ):
+        cfg = Config(
+            oauth2_udp_enabled=True,
+            oauth2_tcp_enabled=True,
+            oauth2_tls_cert=str(tmp_path / "absent.crt"),
+        )
+        infos = _capture(monkeypatch, "info")
+
+        # The absent certificate stops the setup once the listeners are reported.
+        with pytest.raises(SystemExit):
+            oauth2.setup_oauth2(cfg, run_dir=tmp_path)
+
+        assert {"  UDP: True", "  HTTPS: False", "  TCP: False"} <= set(infos)
+
     def test_setup_is_a_no_op_without_oauth2(self, monkeypatch, tmp_path):
         """Certificate-only authentication generates nothing."""
         cfg = Config()

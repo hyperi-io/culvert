@@ -207,10 +207,10 @@ MAX_CLIENTS_RANGE = range(1, 16_777_216)
 NO_CRL = "none"
 
 
-def validate_crl_days(value: int, name: str) -> None:
-    """Validate the CRL lifetime: a positive number of days."""
-    if value <= 0:
-        raise ValidationError(f"{name}={value} must be greater than 0")
+def _pool_size(cidr: str) -> int:
+    """Return the client addresses a tunnel subnet holds, never below 0."""
+    # Less the network, broadcast and server addresses.
+    return max(0, ipaddress.ip_network(cidr, strict=False).num_addresses - 3)
 
 
 def _subnet_or_none(network: str, netmask: str) -> str | None:
@@ -669,6 +669,11 @@ class Config:
             if setting.type is str
         }
 
+        # Refused here, because revoke-client and update-crl never call validate().
+        crl_days = _settings_int(s, "crl_days", 180)
+        if crl_days < 1:
+            _reject_setting("crl_days", crl_days, "a whole number above 0")
+
         return cls(
             **text,
             # UDP
@@ -728,7 +733,7 @@ class Config:
             # Certificate lifetimes (local PKI)
             ca_expire_days=_settings_int(s, "ca_expire_days", 3650),
             cert_expire_days=_settings_int(s, "cert_expire_days", 730),
-            crl_days=_settings_int(s, "crl_days", 180),
+            crl_days=crl_days,
             # Client download
             client_download_enabled=_settings_bool(s, "client_download_enabled", False),
             client_download_port=_settings_int(s, "client_download_port", 8443),
@@ -761,22 +766,20 @@ class Config:
         return "" if waived else self.secrets_crl_path
 
     @property
-    def client_capacity(self) -> int:
-        """How many clients the running tunnels hold together.
+    def client_capacity(self) -> dict[str, int]:
+        """How many clients each running tunnel holds, by listener name.
 
-        Each OpenVPN listener takes max_clients at most, and no pool takes more
-        than its addresses less the network, broadcast and server ones.
+        An OpenVPN listener takes max_clients at most, and no more than its pool.
         """
-        total = 0
+        room = {}
         for each in openvpn_listeners(self):
             subnet = _subnet_or_none(each.network, each.netmask)
             if each.enabled and subnet:
-                pool = ipaddress.IPv4Network(subnet).num_addresses - 3
-                total += min(self.max_clients or pool, pool)
+                pool = _pool_size(subnet)
+                room[each.name] = min(self.max_clients or pool, pool)
         if self.protocol in ("wireguard", "both"):
-            wireguard = ipaddress.IPv4Network(self.wg_network, strict=False)
-            total += wireguard.num_addresses - 3
-        return total
+            room["wg0"] = _pool_size(self.wg_network)
+        return room
 
     @property
     def wg_shared_identity(self) -> bool:
@@ -933,13 +936,6 @@ class Config:
                 f"CULVERT_PKI_MODE='{self.pki_mode}' must be 'local' or 'external'"
             )
 
-        # CRL lifetime -- reaches Easy-RSA as EASYRSA_CRL_DAYS verbatim, so an
-        # invalid value is rejected here rather than silently breaking revocation.
-        try:
-            validate_crl_days(self.crl_days, "CULVERT_CRL_DAYS")
-        except ValidationError as e:
-            errors.append(str(e))
-
         # stunnel cert/key required when HTTPS listener enabled
         if self.https_enabled and self.protocol in (
             "openvpn",
@@ -1069,11 +1065,7 @@ class Config:
             )
         elif self.shared_client_slots > 2 and self.protocol in ("wireguard", "both"):
             try:
-                usable = ipaddress.ip_network(
-                    self.wg_network, strict=False
-                ).num_addresses
-                # .0 network, .1 server, .255 broadcast
-                usable = max(0, usable - 3)
+                usable = _pool_size(self.wg_network)
                 warnings.append(
                     f"CULVERT_SHARED_CLIENT_SLOTS={self.shared_client_slots} means"
                     f" {self.wg_network} holds"
@@ -1132,6 +1124,16 @@ class Config:
                 )
 
         # OAuth2 validation
+        asked_for_oidc = (
+            self.oauth2_udp_enabled
+            or self.oauth2_tcp_enabled
+            or self.oauth2_https_enabled
+        )
+        if asked_for_oidc and not self.any_oauth2:
+            warnings.append(
+                "OIDC is enabled, but no running listener signs in with OIDC,"
+                " so it is not applied"
+            )
         if self.any_oauth2:
             if not self.oauth2_issuer:
                 errors.append(

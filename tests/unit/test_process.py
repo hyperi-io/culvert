@@ -594,7 +594,7 @@ class TestShutdown:
             ("openvpn-udp", False),
             ("openvpn-https", False),
             ("stunnel", True),
-            # No SIGHUP handler: the signal kills it and nothing restarts it.
+            # No SIGHUP handler, so the signal would kill it.
             ("wstunnel", False),
             ("oauth2-udp", False),
         ],

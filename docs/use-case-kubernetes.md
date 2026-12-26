@@ -106,8 +106,8 @@ Four notes on the values:
 On a kubelet started with `--allowed-unsafe-sysctls net.ipv4.ip_forward` you can
 drop the init container and set `podSecurityContext.sysctls` instead.
 
-The chart adds a startup probe and `prometheus.io` annotations, which stay on
-with metrics off. For probes and alerts see
+The chart adds a startup probe and `prometheus.io` annotations. With metrics off,
+set `telemetry.prometheus.scrape: false`. For probes and alerts see
 [Configuration](../README.md#configuration). The values skip the default 10
 second drain, because a draining pod's UDP clients wait out their 60 second ping
 timeout.
@@ -263,10 +263,9 @@ optional, so drop its path if the Secret holds none. Without it the server mints
 a tls-crypt-v2 key and a client config works against that server and no other.
 
 A server that holds no CRL doesn't start. Where your CA publishes none, set
-`CULVERT_SECRETS_CRL_PATH: none` and revoked certificates keep working. With the
-path set and no file at it, OpenVPN won't start unless the PKI volume holds an
-earlier CRL. It then starts on that one and misses later revocations until a
-valid CRL is at the path.
+`CULVERT_SECRETS_CRL_PATH: none`, delete any old `crl.pem` from the volume, and
+revoked certificates keep working. With the path set and no file there, OpenVPN
+starts only on an earlier CRL in the volume, and misses later revocations.
 
 The fetched files are checked as one set before any is written: the server
 certificate must verify against `ca.crt` and be in date, `server.key` must be its

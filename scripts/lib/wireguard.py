@@ -500,17 +500,24 @@ def generate_https_tunnel_client_config(
     tls_flags = " --tls-verify-certificate"
     if tls_server_name and tls_server_name != server_endpoint:
         tls_flags += f" --tls-sni-override {tls_server_name}"
+    # In the environment, so the secret stays out of the client's process list.
+    secret, windows = "", []
     if path_prefix:
-        tls_flags += f" --http-upgrade-path-prefix {path_prefix}"
+        secret = f"WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX={path_prefix} "
+        windows = [
+            "# Windows PowerShell: set $env:WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX first,",
+            "# then run the command from `wstunnel` on.",
+        ]
 
     header = [
         "# WireGuard over HTTPS (wstunnel required)",
         "#",
         "# Start wstunnel before activating this WireGuard config:",
-        f"#   wstunnel client"
+        f"#   {secret}wstunnel client"
         f" -L udp://127.0.0.1:51820:127.0.0.1:{server_port}"
         f"{tls_flags}"
         f" wss://{server_endpoint}:{wstunnel_port}",
+        *windows,
         "#",
         "# The WireGuard Endpoint below connects to the local wstunnel listener.",
         "# wstunnel carries the UDP tunnel inside WebSocket/TLS, so it travels",
@@ -858,7 +865,6 @@ def start_wg_connection_monitor(cfg, interval: int = 15) -> None:
                 handshakes = parse_wg_handshakes(hs_result.stdout)
                 now = int(time.time())
 
-                # Get transfer stats
                 tx_result = wg_show("transfer", timeout=5)
                 transfers = {}
                 if tx_result.returncode == 0:

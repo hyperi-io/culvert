@@ -32,6 +32,7 @@ import os
 import socket
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -240,8 +241,8 @@ def _collect_wg_transfer() -> tuple[int, int]:
 # Module-level state - set by init_metrics
 _mgr = None
 _max_clients: int = 100
-# What the running tunnels hold together, which utilisation is measured against.
-_capacity: int = 100
+# How many clients each running tunnel holds, by listener name.
+_capacity: Mapping[str, int] = {}
 _protocol: str = "openvpn"
 _pki_dir: str = ""
 _update_lock = threading.Lock()
@@ -583,9 +584,11 @@ def _init_metrics(
     )
     _g_utilisation = _mgr.gauge(
         "vpn_connection_utilisation",
-        "Ratio of connected clients to max capacity",
+        "Connected clients over capacity, for the fullest running tunnel",
     )
-    _g_max_clients = _mgr.gauge("vpn_max_clients", "Maximum client capacity")
+    _g_max_clients = _mgr.gauge(
+        "vpn_max_clients", "Client cap of each OpenVPN listener"
+    )
     # Negative once expired. An expired CRL makes OpenVPN refuse every client,
     # so this is the metric to alert on rather than the refresh log.
     _g_crl_expiry = _mgr.gauge(
@@ -674,6 +677,7 @@ def _update_metrics_locked() -> None:
     total_clients = 0
     total_rx = 0
     total_tx = 0
+    connected: dict[str, int] = {}
 
     _advance_child_restarts()
 
@@ -699,6 +703,7 @@ def _update_metrics_locked() -> None:
         for status_file, listener_name in OPENVPN_STATUS_FILES.items():
             status = collect_openvpn_status(status_file, listener_name)
             if status is not None:
+                connected[listener_name] = status.client_count
                 total_clients += status.client_count
                 total_rx += status.bytes_received
                 total_tx += status.bytes_sent
@@ -716,6 +721,7 @@ def _update_metrics_locked() -> None:
         _gauge_set(_g_wireguard_up, 1 if _check_wireguard() else 0)
 
         wg_peers = _collect_wg_peer_count()
+        connected["wg0"] = wg_peers
         total_clients += wg_peers
         _gauge_set(_g_connected, wg_peers, listener="wg0", protocol="wireguard")
 
@@ -726,10 +732,11 @@ def _update_metrics_locked() -> None:
     # Totals
     _gauge_set(_g_connected_total, total_clients)
     _gauge_set(_g_max_clients, _max_clients)
-    _gauge_set(
-        _g_utilisation,
-        total_clients / _capacity if _capacity > 0 else 0,
-    )
+    # The fullest one, so another tunnel's spare room can't hide a full listener.
+    filled = [
+        connected.get(name, 0) / room for name, room in _capacity.items() if room > 0
+    ]
+    _gauge_set(_g_utilisation, max(filled, default=0))
     _advance_byte_counter(_c_bytes_rx, "rx", total_rx)
     _advance_byte_counter(_c_bytes_tx, "tx", total_tx)
 
@@ -786,13 +793,13 @@ def _manager():
 def init_metrics(
     max_clients: int,
     protocol: str,
+    capacity: Mapping[str, int],
     otel_enabled: bool = False,
     otel_endpoint: str = "",
     otel_protocol: str = "grpc",
     pki_dir: str = "",
     crl_source: str = "",
     child_restarts: dict[str, int] | None = None,
-    capacity: int | None = None,
 ) -> ScrapeAdapter:
     """Initialise metrics collection.
 
@@ -803,11 +810,11 @@ def init_metrics(
     pki_dir enables the CRL gauges, and empty leaves them unreported.
     crl_source labels where the CRL comes from, and enables the failed-fetch
     counter. child_restarts is the supervisor's live count by child. capacity
-    is what the running tunnels hold together, max_clients when not given.
+    is how many clients each running tunnel holds, by listener name.
     """
     global _max_clients, _capacity, _protocol, _pki_dir, _crl_source, _child_restarts
     _max_clients = max_clients
-    _capacity = max_clients if capacity is None else capacity
+    _capacity = capacity
     _protocol = protocol
     _pki_dir = pki_dir
     _crl_source = crl_source

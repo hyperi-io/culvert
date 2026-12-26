@@ -232,7 +232,7 @@ The image keeps `wg` and `wg-quick` in `/usr/local/bin`, because a host's AppArm
 
 **Security.** `CULVERT_GUARD` drops forwarded client traffic to link-local unless `CULVERT_BLOCK_LINK_LOCAL=false`. On a cloud instance that keeps clients off the metadata service and its credentials. It guards `FORWARD` alone, so the server's own access to that service still works for external PKI on AWS. It also drops client-to-client traffic unless `CULVERT_CLIENT_ISOLATION=false`. Routing control with its egress allow-list is opt-in, in `CULVERT_FWD`. The OpenVPN path ships CNSA 1.0 classical crypto with hybrid ML-KEM key exchange ([cryptography](cryptography.md)).
 
-**Reliability.** A child process that dies is restarted alone, with a growing delay. A sixth death within 5 minutes ends the container, except for the OIDC sign-in helper, which is restarted for as long as it takes.
+**Reliability.** A child process that dies is restarted alone, and one that keeps dying ends the container. The delays, the restart limit and the one exception are in the [README](../README.md#configuration).
 
 A control the config asks for that fails to install stops the container, so no client is served without it. Around that:
 

@@ -193,6 +193,35 @@ class TestMainRefusals:
         assert "your CA" in "".join(lines)
         assert "--protocol" not in "".join(lines)
 
+    @pytest.mark.parametrize(
+        ("crl_path", "mounted", "said"),
+        [
+            pytest.param("/ca/crl.pem", False, "CRL refresh from", id="fetched"),
+            pytest.param("", True, "new list at", id="mounted"),
+            pytest.param("none", False, "checks no CRL", id="waived"),
+        ],
+    )
+    def test_an_external_certificate_is_revoked_at_the_ca(
+        self, cli, monkeypatch, crl_path, mounted, said
+    ):
+        """The promise made is one this server's CRL setting can keep."""
+        issued = cli.pki / "issued"
+        issued.mkdir()
+        (issued / "alice.crt").write_text("cert", encoding="utf-8")
+        if mounted:
+            (cli.pki / "crl.pem").write_text("crl", encoding="utf-8")
+        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
+        monkeypatch.setenv("CULVERT_SECRETS_CRL_PATH", crl_path)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                cli("--protocol", "openvpn", "alice")
+        finally:
+            logger.remove(sink)
+        assert exc_info.value.code == 1
+        assert said in "".join(lines)
+
 
 class TestWireGuardRevocationScope:
     """Revoking a client removes every slot it holds and nothing of anyone else's."""

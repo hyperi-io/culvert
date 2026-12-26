@@ -84,13 +84,13 @@ A profile is a YAML of site defaults under `profiles/`, loaded with `CULVERT_PRO
 
 Kubernetes has no profile but has a walkthrough: [docs/use-case-kubernetes.md](docs/use-case-kubernetes.md), the chart at `oci://ghcr.io/hyperi-io/charts/culvert`, one replica by default, assembled from [deploy/deployment-contract.json](deploy/deployment-contract.json) on the scalo-service library chart.
 
-External PKI keeps the CA key at your CA, so Culvert neither signs nor revokes OpenVPN client certificates. Issue one there, place it at `pki/issued/<name>.crt` and `pki/private/<name>.key`, and run `generate-client --config-only --name <name>`. Revoke at the CA and the refresh from `CULVERT_SECRETS_CRL_PATH` ends the session. The server doesn't start without a CRL.
+External PKI keeps the CA key at your CA, so Culvert neither signs nor revokes OpenVPN client certificates. Issue one there, place it at `pki/issued/<name>.crt` and `pki/private/<name>.key`, and run `generate-client --config-only --name <name>`. Revoke at the CA and the refresh from `CULVERT_SECRETS_CRL_PATH` ends the session. The server doesn't start without a CRL. Setting that path to `none` starts it anyway, and revoked certificates keep working.
 
 One listener (`CULVERT_METRICS_ADDR`, default `0.0.0.0:9090`) serves `/livez`, `/readyz` and, with `CULVERT_METRICS_ENABLED=true`, `/metrics`. OTLP push needs metrics on as well, then `CULVERT_OTEL_ENABLED=true` and `CULVERT_OTEL_ENDPOINT`. Point a `startupProbe` at `/livez`: Kubernetes suspends liveness until it passes.
 
 A chart deploy that sets `CULVERT_METRICS_ENABLED=false` also sets the scalo-service value `telemetry.prometheus.scrape: false`. The pod then carries no `prometheus.io` annotations, so no collector scrapes a `/metrics` that answers 404 and records `up=0`.
 
-A dead child is restarted alone, after 1 s doubling to 16 s. `/livez` and `/readyz` fail while it's down. Its sixth death within 5 minutes ends the container. The OIDC sign-in helper is exempt from both and its delay stops at 30 s. A rising `vpn_child_restarts_total{child="oauth2-*"}` means that helper keeps dying.
+A dead child is restarted alone, after 1 s doubling to 16 s. `/livez` and `/readyz` fail while it's down. Its sixth death within 5 minutes ends the container. The OIDC sign-in helper is exempt from both and its delay stops at 30 s. A rising `vpn_child_restarts_total{child=~"oauth2-.*"}` means that helper keeps dying.
 
 Alert on three metrics:
 
@@ -98,9 +98,9 @@ Alert on three metrics:
 |---|---|---|
 | `vpn_crl_seconds_until_expiry` | below 604800 | Under 7 days of CRL left |
 | `vpn_crl_fetch_failures_total` | it increases | A new revocation may not apply |
-| `vpn_wireguard_endpoint_flaps_total` | it increases | Two devices may share a key |
+| `vpn_wireguard_endpoint_flaps_total{peer}` | it increases | Two devices may share a key |
 
-At a negative expiry OpenVPN rejects every client with `certificate expired`. With the CRL in OpenBao or AWS and `CULVERT_CRL_REFRESH_HOURS` above 0, a failed fetch is retried after 1 minute, doubling to 15. A flap is a peer's endpoint returning to an address seen in the last 10 minutes.
+At a negative expiry OpenVPN rejects every client with `certificate expired`. With the CRL in OpenBao or AWS and `CULVERT_CRL_REFRESH_HOURS` above 0, a failed fetch is retried after 1 minute, doubling to 15. A flap is a peer's endpoint returning to an address seen in the last 10 minutes, and the log warning names the peer and both addresses. A roaming phone moves once and stays.
 
 ## Documentation, help and licence
 

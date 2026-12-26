@@ -33,7 +33,7 @@ from lib.deployment import deployment_contract
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Decommissioned org libraries. culvert runs on scalo, their Apache-2.0
-# successor, and has done since the rebrand. A reference in a tracked file
+# successor. A reference in a tracked file
 # either points a reader at something that no longer exists or, worse, names a
 # proprietary internal library from a public Apache-2.0 repo.
 RETIRED_DEPENDENCIES = (

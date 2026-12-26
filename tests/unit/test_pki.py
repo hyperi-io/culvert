@@ -641,16 +641,72 @@ class TestCrlRefresh:
         manager.end_revoked = end_revoked
         return done
 
-    def test_startup_without_a_refresher_names_the_missing_setting(
-        self, crl_env, manager, lines
+    @pytest.mark.parametrize(
+        ("crl_path", "mounted", "said"),
+        [
+            pytest.param("", False, "no CULVERT_SECRETS_CRL_PATH", id="unset"),
+            pytest.param("", True, "no CULVERT_SECRETS_CRL_PATH", id="mounted"),
+            pytest.param("none", True, "CRL_PATH is none", id="waived-but-mounted"),
+            # The start has already said what `none` costs.
+            pytest.param("none", False, "", id="waived"),
+        ],
+    )
+    def test_startup_without_a_refresher_names_its_reason(
+        self, crl_env, material, manager, lines, crl_path, mounted, said
     ):
         from lib.pki import start_crl_refresh
 
-        cfg, _, _ = crl_env
-        cfg.secrets_crl_path = ""
+        cfg, pki, _ = crl_env
+        cfg.secrets_crl_path = crl_path
+        if mounted:
+            (pki / "crl.pem").write_bytes(material.crl)
         manager.shutdown_requested = True
+
         start_crl_refresh(cfg, manager)
-        assert any("CULVERT_SECRETS_CRL_PATH" in line for line in lines), lines
+
+        warned = [line for line in lines if "CULVERT_SECRETS_CRL_PATH" in line]
+        assert len(warned) == bool(said), warned
+        assert said in "".join(warned)
+
+    @pytest.mark.parametrize("crl_path", ["", "none"], ids=["unset", "waived"])
+    def test_a_crl_another_ca_signed_stops_the_start(
+        self, crl_env, write_crl, lines, crl_path
+    ):
+        """The running CA's revocations would go unenforced under it."""
+        from lib.pki import init_pki
+
+        cfg, pki, _ = crl_env
+        cfg.secrets_crl_path = crl_path
+        write_crl(pki / "crl.pem", datetime.now(UTC) + timedelta(days=30))
+        (pki / "tc.key").write_bytes(TC_SERVER_KEY)
+
+        with pytest.raises(SystemExit):
+            init_pki(cfg)
+
+        assert any("not a CRL signed by the CA" in line for line in lines), lines
+
+    def test_a_crl_file_that_comes_back_ends_the_outage(
+        self, crl_env, material, manager, lines, monkeypatch
+    ):
+        """The same list as before still counts as a fetch that worked."""
+        import lib.pki
+
+        monkeypatch.setattr(lib.pki, "crl_fetch", lib.pki.CrlFetch())
+        cfg, pki, src = crl_env
+        (pki / "crl.pem").write_bytes(material.crl)
+        (src / "crl.pem").unlink()
+
+        def restore(look):
+            if look == 2:
+                (src / "crl.pem").write_bytes(material.crl)
+
+        done = self._looks(manager, 5, at_each=restore)
+
+        lib.pki.start_crl_refresh(cfg, manager, poll_seconds=0.05)
+
+        assert done.wait(timeout=30)
+        assert lib.pki.crl_fetch.failures == 1
+        assert not lib.pki.crl_fetch.failing
 
     def test_an_expired_crl_is_reported_at_startup(
         self, crl_env, write_crl, manager, lines
@@ -680,21 +736,27 @@ class TestCrlRefresh:
         assert done.wait(timeout=30), "the sessions were never checked"
 
     @pytest.mark.parametrize(
-        ("source", "provider", "hours", "poll", "applied", "refreshes"),
+        ("source", "provider", "hours", "poll", "applied", "refreshes", "failed"),
         [
-            pytest.param("revoked", "file", 1, 0.05, True, 1, id="revocation_applied"),
             pytest.param(
-                "other_ca", "file", 1, 0.05, False, 1, id="bad_crl_tried_once"
+                "revoked", "file", 1, 0.05, True, 1, 0, id="revocation_applied"
             ),
-            pytest.param("empty", "file", 1, 0.05, False, 1, id="empty_tried_once"),
-            pytest.param("as_on_disk", "file", 1, 0.05, True, 0, id="nothing_new"),
+            pytest.param(
+                "other_ca", "file", 1, 0.05, False, 1, 1, id="bad_crl_tried_once"
+            ),
+            pytest.param("empty", "file", 1, 0.05, False, 1, 1, id="empty_tried_once"),
+            # Counted once for the outage, not once a look.
+            pytest.param("missing", "file", 1, 0.05, False, 0, 1, id="missing"),
+            pytest.param("as_on_disk", "file", 1, 0.05, True, 0, 0, id="nothing_new"),
             # Nothing is fetched early, and the sessions are still looked at.
-            pytest.param("revoked", "openbao", 1, 0.05, False, 0, id="remote_unpolled"),
+            pytest.param(
+                "revoked", "openbao", 1, 0.05, False, 0, 0, id="remote_unpolled"
+            ),
             # About a tenth of a second, so each look is also a refresh.
-            pytest.param("revoked", "file", 3e-5, 0, True, 5, id="polling_off"),
+            pytest.param("revoked", "file", 3e-5, 0, True, 5, 0, id="polling_off"),
             # No schedule still leaves the mounted file watched, and only that.
-            pytest.param("revoked", "file", 0, 0.05, True, 1, id="no_schedule"),
-            pytest.param("revoked", "file", 0, 0, False, 0, id="both_off"),
+            pytest.param("revoked", "file", 0, 0.05, True, 1, 0, id="no_schedule"),
+            pytest.param("revoked", "file", 0, 0, False, 0, 0, id="both_off"),
         ],
     )
     def test_a_changed_crl_file_is_taken_between_refreshes(
@@ -710,10 +772,14 @@ class TestCrlRefresh:
         poll,
         applied,
         refreshes,
+        failed,
+        monkeypatch,
     ):
         """A mounted Secret updates in place, long before the next refresh is due."""
+        import lib.pki
         from lib.pki import start_crl_refresh
 
+        monkeypatch.setattr(lib.pki, "crl_fetch", lib.pki.CrlFetch())
         cfg, pki, src = crl_env
         (pki / "crl.pem").write_bytes(material.crl)
         next_update = datetime.now(UTC) + timedelta(days=30)
@@ -723,6 +789,8 @@ class TestCrlRefresh:
             write_crl(src / "crl.pem", next_update, revoked=[4242])
         elif source == "empty":
             (src / "crl.pem").write_bytes(b"")
+        elif source == "missing":
+            (src / "crl.pem").unlink()
         cfg.secrets_provider = provider
         running = bool(hours or poll)
         done = self._looks(manager, 5)
@@ -731,8 +799,12 @@ class TestCrlRefresh:
 
         assert done.wait(timeout=30 if running else 1) is running
         assert sum("Refreshing CRL..." in line for line in lines) == refreshes
-        taken = (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
+        wanted = src / "crl.pem"
+        taken = (
+            wanted.exists() and (pki / "crl.pem").read_bytes() == wanted.read_bytes()
+        )
         assert taken is applied
+        assert lib.pki.crl_fetch.failures == failed
 
     def test_a_crl_that_failed_to_apply_is_retried_at_the_next_poll(
         self, crl_env, material, write_crl, manager, lines

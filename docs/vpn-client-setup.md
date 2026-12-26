@@ -126,7 +126,8 @@ Use these configs where the network blocks the VPN protocols themselves but
 allows ordinary HTTPS: tight corporate egress, hotel and conference wifi,
 captive portals, cloud egress policy.
 
-This gets past protocol blocking and isn't invisibility, so don't rely on it
+This gets past protocol blocking and isn't invisibility. It isn't tested against
+a censor that probes your endpoint or analyses traffic flow, so don't rely on it
 where being wrong puts you at personal risk.
 [What this defeats and what it doesn't](use-case-travel.md#what-this-defeats-and-what-it-doesnt)
 has the detail.
@@ -158,9 +159,8 @@ The HTTPS-tunnel configs (`wg-https-*.conf`) need wstunnel on your machine.
 
    (Replace `vpn.example.com` with your VPN server hostname. The first lines of
    each `wg-https-*.conf` hold the exact command for that config, including
-   any `--tls-sni-override` and `--http-upgrade-path-prefix`. To keep that
-   secret prefix out of the process list, set
-   `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX` instead of the flag.)
+   any `--tls-sni-override` and the server's secret
+   `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`.)
 
    A full tunnel would route wstunnel's connection into the tunnel it
    holds. Before you activate `wg-https-full.conf`, route the server's address

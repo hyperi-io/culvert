@@ -391,6 +391,7 @@ class TestCrlExpiryGauge:
         adapter = m.init_metrics(
             max_clients=10,
             protocol="openvpn",
+            capacity={},
             pki_dir=str(tmp_path),
         )
         scrape = adapter.get_metrics().decode()
@@ -417,6 +418,7 @@ class TestCrlExpiryGauge:
         adapter = m.init_metrics(
             max_clients=10,
             protocol="openvpn",
+            capacity={},
             pki_dir=str(tmp_path),
             crl_source="openbao",
         )
@@ -440,7 +442,7 @@ class TestCrlExpiryGauge:
 
         restarts: dict[str, int] = {}
         adapter = m.init_metrics(
-            max_clients=10, protocol="openvpn", child_restarts=restarts
+            max_clients=10, protocol="openvpn", capacity={}, child_restarts=restarts
         )
         restarts["openvpn-tcp"] = 2
         adapter.get_metrics()
@@ -450,26 +452,38 @@ class TestCrlExpiryGauge:
 
         assert 'vpn_child_restarts_total{child="openvpn-tcp"} 3.0' in scrape
 
-    def test_utilisation_is_of_what_the_tunnels_hold_together(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        ("protocol", "capacity", "expected"),
+        [
+            pytest.param("openvpn", {"udp": 40, "tcp": 10}, "0.5", id="openvpn"),
+            pytest.param(
+                "both", {"udp": 40, "tcp": 40, "wg0": 10}, "0.9", id="wireguard"
+            ),
+            # TCP's status file is there, and no running tunnel is named for it.
+            pytest.param("openvpn", {"udp": 40}, "0.25", id="not-running"),
+        ],
+    )
+    def test_utilisation_is_of_the_fullest_running_tunnel(
+        self, tmp_path, monkeypatch, protocol, capacity, expected
     ):
         from lib import metrics as m
 
         row = "CLIENT_LIST\tuser{}\t1.2.3.4:5\t10.8.0.2\t\t1\t1\tnow\n"
         files = {}
-        for listener in ("udp", "tcp"):
+        for listener, clients in (("udp", 10), ("tcp", 5)):
             status = tmp_path / f"status-{listener}.log"
             status.write_text(
-                "".join(row.format(i) for i in range(10)), encoding="utf-8"
+                "".join(row.format(i) for i in range(clients)), encoding="utf-8"
             )
             files[str(status)] = listener
         monkeypatch.setattr(m, "OPENVPN_STATUS_FILES", files)
+        monkeypatch.setattr(m, "_collect_wg_peer_count", lambda: 9)
 
-        adapter = m.init_metrics(max_clients=10, protocol="openvpn", capacity=40)
+        adapter = m.init_metrics(max_clients=40, protocol=protocol, capacity=capacity)
         scrape = adapter.get_metrics().decode()
 
-        assert "vpn_connection_utilisation 0.5" in scrape
-        assert "vpn_max_clients 10.0" in scrape
+        assert f"vpn_connection_utilisation {expected}\n" in scrape
+        assert "vpn_max_clients 40.0" in scrape
 
     def test_absent_pki_dir_does_not_break_the_scrape(self):
         """No pki_dir configured must not raise on update."""
@@ -513,7 +527,9 @@ class TestScrapeAdapter:
         """No wg0 (or no wg at all) reads as zero peers, not a failed scrape."""
         from lib import metrics as m
 
-        adapter = m.init_metrics(max_clients=10, protocol="both", pki_dir="")
+        adapter = m.init_metrics(
+            max_clients=10, protocol="both", capacity={}, pki_dir=""
+        )
         scrape = adapter.get_metrics().decode()
 
         assert 'vpn_connected_clients{listener="wg0",protocol="wireguard"} 0.0' in (
@@ -533,7 +549,7 @@ class TestScrapeAdapter:
         """Setting a labelled gauge without its labels fails inside the backend."""
         from lib import metrics as m
 
-        m.init_metrics(max_clients=10, protocol="openvpn", pki_dir="")
+        m.init_metrics(max_clients=10, protocol="openvpn", capacity={}, pki_dir="")
         m._gauge_set(m._g_connected, 1)
         m._gauge_set(None, 1)
 
@@ -583,7 +599,9 @@ class TestInfoGauge:
         (tmp_path / "COMMIT").write_text(f"{BUILD_COMMIT}\n", encoding="utf-8")
         monkeypatch.setattr(m, "BUILD_INFO_DIR", tmp_path)
 
-        adapter = m.init_metrics(max_clients=10, protocol="openvpn", pki_dir="")
+        adapter = m.init_metrics(
+            max_clients=10, protocol="openvpn", capacity={}, pki_dir=""
+        )
         scrape = adapter.get_metrics().decode()
 
         samples = []
@@ -600,8 +618,8 @@ class TestInfoGauge:
 class TestRuntimeMetricsOverOtlp:
     """The scrape's process and runtime families reach an OTLP reader.
 
-    The collector no longer scrapes culvert pods, so the push is the only path
-    these families have off the pod.
+    Where no collector scrapes the pod, the push is the only path these families
+    have off it.
     """
 
     @pytest.fixture
@@ -706,6 +724,7 @@ m.BUILD_INFO_DIR = Path(os.environ["PROBE_BUILD_INFO_DIR"])
 adapter = m.init_metrics(
     max_clients=10,
     protocol="both",
+    capacity={},
     otel_enabled=True,
     otel_endpoint="http://127.0.0.1:9",
 )

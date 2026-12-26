@@ -126,9 +126,8 @@ def setup_oauth2(cfg, run_dir: Path = RUN_DIR) -> None:
 
     logger.info("Configuring OIDC SSO...")
     logger.info("Per-listener OAuth2 status:")
-    logger.info(f"  UDP:   {cfg.oauth2_udp_enabled}")
-    logger.info(f"  HTTPS: {cfg.oauth2_https_enabled}")
-    logger.info(f"  TCP:   {cfg.oauth2_tcp_enabled}")
+    for listener in openvpn_listeners(cfg):
+        logger.info(f"  {listener.label}: {listener.oauth2}")
 
     validate_oauth2_tls_cert(cfg.oauth2_tls_cert, cfg.server_cn)
 

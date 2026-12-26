@@ -592,6 +592,15 @@ def init_pki(cfg) -> None:
                 " revoked certificates keep working"
             )
 
+        # A list another CA signed would leave this CA's revocations unenforced.
+        crl_pem = cfg.pki_dir / "crl.pem"
+        if crl_pem.is_file() and (problem := crl_problem(crl_pem.read_bytes(), ca_crt)):
+            logger.error(
+                f"Cannot start on {crl_pem}: {problem}. Put this CA's list there, or"
+                " delete the file if this CA publishes none."
+            )
+            sys.exit(1)
+
         # Mint a tls-crypt-v2 key only when none is configured. A locally minted
         # key is fine for a single server and wrong for several: a client's key
         # derives from it, so siblings reject each other's clients.
@@ -679,7 +688,6 @@ def init_pki_local(cfg) -> None:
     # Generate tls-crypt-v2 key
     generate_tc_key(cfg.pki_dir)
 
-    # Generate CRL
     easyrsa(cfg.pki_dir, "gen-crl", env=env, capture=False)
 
     for key in (cfg.pki_dir / "private").glob("*.key"):
@@ -874,15 +882,24 @@ def start_crl_refresh(
 
     refresher = crl_refresher(cfg)
     if refresher is None:
+        # No refresher with a path set means the path is the waiver.
+        waived = bool(cfg.secrets_crl_path)
         if not checks_crl(cfg):
-            logger.warning(
-                "External PKI with no CULVERT_SECRETS_CRL_PATH, so revocations"
-                " made at the external CA cannot be picked up. Configure it, or"
-                " restart the server to load a new CRL."
-            )
+            # The start has already said what the waiver costs.
+            if not waived:
+                logger.warning(
+                    "External PKI with no CULVERT_SECRETS_CRL_PATH, so revocations"
+                    " made at the external CA cannot be picked up. Configure it, or"
+                    " restart the server to load a new CRL."
+                )
             return
+        why = (
+            f"CULVERT_SECRETS_CRL_PATH is {NO_CRL}"
+            if waived
+            else "External PKI with no CULVERT_SECRETS_CRL_PATH"
+        )
         logger.warning(
-            "External PKI with no CULVERT_SECRETS_CRL_PATH, so no CRL is fetched."
+            f"{why}, so no CRL is fetched."
             " Live sessions are checked against crl.pem as it is on disk."
         )
     if interval_hours <= 0 and poll_seconds <= 0:
@@ -928,6 +945,8 @@ def start_crl_refresh(
         # Compared with the last file tried, so a rejected CRL is logged once.
         tried = read_or_none(cfg.pki_dir / "crl.pem")
         retry = False
+        # Whether the polled file could not be read at the last look.
+        unread = False
         due = _time.monotonic() + interval_seconds
         if retries and crl_fetch.failing:
             due = next_retry()
@@ -940,11 +959,20 @@ def start_crl_refresh(
             # A check that raises must not end the thread and the ones after it.
             try:
                 found = None
+                changed = False
                 if polling:
                     found = read_or_none(Path(cfg.crl_ref))
-                changed = found is not None and found != tried
-                if changed:
-                    tried = found
+                    if found is None:
+                        # Once an outage: every look would bury the log.
+                        if not unread:
+                            logger.warning(f"The CRL at {cfg.crl_ref} cannot be read")
+                            crl_fetch.record(False, cfg.secrets_provider)
+                        unread = True
+                    else:
+                        # One that is back is fetched even when nothing in it moved.
+                        changed = unread or found != tried
+                        unread = False
+                        tried = found
                 if changed or retry or _time.monotonic() >= due:
                     due = _time.monotonic() + interval_seconds
                     done = refresh_once()

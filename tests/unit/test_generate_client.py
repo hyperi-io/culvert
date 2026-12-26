@@ -676,14 +676,21 @@ class TestSharedWireGuardKey:
         out = shared("--protocol", "openvpn", "--config-only", "--name", CLIENT)
         assert (out / f"{CLIENT}-udp-split.ovpn").is_file()
 
-    def test_a_server_start_still_gets_them(self, shared, pki, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("issued", [True, False], ids=["issued", "not-issued"])
+    def test_a_server_start_still_gets_them(
+        self, shared, pki, monkeypatch, tmp_path, issued
+    ):
         """auto_generate_clients asks for nothing generate-client refuses."""
-        # The server names its own client after its CN.
+        # The server names its own client after its CN, and has no CA key to sign one.
         monkeypatch.setenv("CULVERT_SERVER_CN", CLIENT)
+        if not issued:
+            (pki.dir / "issued" / f"{CLIENT}.crt").unlink()
         clients = tmp_path / "mounted"
         clients.mkdir()
+        ran = []
 
         def in_process(command, **_kwargs):
+            ran.append(command)
             code = 0
             try:
                 shared(*command[1:])
@@ -698,7 +705,8 @@ class TestSharedWireGuardKey:
 
         openvpn.auto_generate_clients(cfg)
 
-        assert (clients / f"{CLIENT}-udp-split.ovpn").is_file()
+        assert (clients / f"{CLIENT}-udp-split.ovpn").is_file() is issued
+        assert len(ran) == issued
         assert not list(clients.rglob("wg*.conf"))
 
 

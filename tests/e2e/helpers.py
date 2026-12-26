@@ -20,8 +20,6 @@ TARGET_URL = f"http://{TARGET_IP}/"
 TARGET_RESPONSE = "culvert-test-e2e-target-ok"
 
 # Container names for the connectivity stack, matching docker-compose.yml.
-# Defined once: these were repeated as literals across the suite and a rename
-# left one copy pointing at a container that no longer existed.
 SERVER_CONTAINER = "culvert-test-e2e-server"
 CLIENT_CONTAINER = "culvert-test-e2e-client"
 TARGET_CONTAINER = "culvert-test-e2e-target"
@@ -302,23 +300,24 @@ def connect_wireguard_https_tunnel(
     # Run the wstunnel command the config itself documents. Without a CA to trust
     # the certificate check is dropped. setsid daemonises it inside docker exec.
     documented = docker_exec(
-        CLIENT_CONTAINER, f"sed -n 's/^#   \\(wstunnel client .*\\)$/\\1/p' {src}"
+        CLIENT_CONTAINER, f"sed -n 's/^#   \\(.*wstunnel client .*\\)$/\\1/p' {src}"
     ).stdout.strip()
     assert documented, f"{config_name} documents no wstunnel command"
     command = documented
+    secret = "WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX="
     if ca:
         assert " --tls-verify-certificate" in command, command
-        assert " --http-upgrade-path-prefix " in command, command
-        command = f"env SSL_CERT_FILE={ca} {command}"
+        assert command.startswith(secret), command
+        command = f"SSL_CERT_FILE={ca} {command}"
     else:
         command = command.replace(" --tls-verify-certificate", "")
     if server:
         command = re.sub(r"wss://[^:]+:", f"wss://{server}:", command)
     if prefix:
-        command = re.sub(r"(--http-upgrade-path-prefix) \S+", rf"\1 {prefix}", command)
+        command = re.sub(rf"({secret})\S+", rf"\g<1>{prefix}", command)
     docker_exec(
         CLIENT_CONTAINER,
-        f"setsid {command} </dev/null >/tmp/wstunnel.log 2>&1 &",
+        f"setsid env {command} </dev/null >/tmp/wstunnel.log 2>&1 &",
     )
     time.sleep(2)
 

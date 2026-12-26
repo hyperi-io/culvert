@@ -58,11 +58,9 @@ WireGuard, set a secret path prefix, for example `openssl rand -hex 16`:
 CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX=<secret>
 ```
 
-Clients issued after that carry it in their wstunnel command, so it shows in the
-client's process list while wstunnel runs. To keep it off the command line,
-drop `--http-upgrade-path-prefix` and set `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`
-in wstunnel's environment. The server reads it from a file rather than its
-command line. To rotate, list `<new>,<old>`, reissue every client, then drop
+Clients issued after that set it as `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX` in front
+of their wstunnel command, which keeps it out of the client's process list. The
+server reads it from a file rather than its command line. To rotate, list `<new>,<old>`, reissue every client, then drop
 `<old>`. `generate-client --status` lists the clients still issued with the old
 one as STALE.
 

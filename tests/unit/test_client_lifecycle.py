@@ -194,8 +194,7 @@ class TestSharedStunnelName:
 class TestTlsCryptKeyNames:
     """A client's tls-crypt-v2 key never shares a path with another client's key.
 
-    The tls-crypt-v2 key of "alice" and the private key of "alice-tc" used to be
-    one file, so revoking one client deleted the other's key material.
+    "alice-tc" is a client name too, and revoking "alice" must not delete its key.
     """
 
     def test_revoking_alice_tc_leaves_alice_able_to_reissue(self, stack):

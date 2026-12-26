@@ -26,7 +26,7 @@ HTTPS-tunnelled listeners):
 - `tls-crypt-v2` wraps the TLS handshake in a pre-shared symmetric
   layer (metadata protection and DoS mitigation)
 
-## Limits
+## Exceptions to the profile
 
 The limits, for those cryptanalysis inclined:
 

@@ -70,8 +70,7 @@ def _build_wstunnel_command(cfg) -> list[str]:
 def start_wstunnel(cfg, proc_manager) -> subprocess.Popen | None:
     """Start the wstunnel server for WireGuard over HTTPS.
 
-    Runs under ProcessManager supervision (daemon mode), which also routes
-    its output to a log file instead of an undrained PIPE.
+    Runs under ProcessManager supervision (daemon mode).
     """
     if not cfg.wg_https_tunnel_enabled:
         return None

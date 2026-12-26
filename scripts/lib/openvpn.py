@@ -223,7 +223,6 @@ def start_server(cfg, proc_manager) -> None:
     else:
         logger.info("  Authentication: Certificate only")
 
-    # Create run directory
     Path("/run/vpn").mkdir(exist_ok=True)
     # record-serial runs as nobody: it may create files here and not list them.
     SERIALS_DIR.mkdir(exist_ok=True)

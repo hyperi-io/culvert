@@ -109,15 +109,16 @@ If copying files off the volume is a nuisance, turn on the download server:
 It lists and serves every `.ovpn`, WireGuard `.conf` and per-client `.zip` in
 the clients volume on port 8443, and each request needs the header
 `Authorization: Bearer <token>`. It's for the operator alone, because the one
-token reaches every client's files, and a browser can't send it: use
-`curl -H "Authorization: Bearer <token>"`.
+token reaches every client's files, and a browser can't send it. Put that header
+line in a file of mode 0600 and hand curl the file, so the token stays off the
+command line: `curl -H @token.header http://127.0.0.1:8443/`.
 
 The server binds to the container's loopback unless
 `CULVERT_CLIENT_DOWNLOAD_BIND` says otherwise, so reaching it from the host
 takes `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and `-p 127.0.0.1:8443:8443/tcp`.
-It speaks plain HTTP unless `CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and
-`CULVERT_CLIENT_DOWNLOAD_TLS_KEY` are set, so put a TLS-terminating proxy in
-front before exposing it further. The repo's compose file passes the bind
+Plain `http://` is for the host itself. From anywhere else use `https://`: the
+`0.0.0.0` bind then needs `CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and
+`CULVERT_CLIENT_DOWNLOAD_TLS_KEY`, or a TLS proxy in front. The repo's compose file passes the bind
 address and the TLS pair through. Its commented `8443` port line publishes on
 every host interface, so prefix it with `127.0.0.1:` unless TLS is on.
 

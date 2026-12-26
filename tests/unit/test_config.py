@@ -1305,34 +1305,23 @@ class TestCrlDaysValidation:
         exited, _ = _validate_capturing(cfg)
         assert not exited
 
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            pytest.param("0", "CULVERT_CRL_DAYS=0 must be greater than 0", id="zero"),
-            pytest.param(
-                "-30", "CULVERT_CRL_DAYS=-30 must be greater than 0", id="negative"
-            ),
-        ],
-    )
-    def test_rejected_with_the_reason_named(
-        self, clean_env, monkeypatch, value, expected
-    ):
-        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_CRL_DAYS", value)
-        cfg = Config.from_settings()
-        exited, errors = _validate_capturing(cfg)
-        assert exited
-        assert expected in errors
-
-    @pytest.mark.parametrize("value", ["forever", "30d"])
-    def test_text_that_is_not_a_number_stops_the_load(
+    @pytest.mark.parametrize("value", ["0", "-30", "forever", "30d"])
+    def test_a_value_that_is_no_day_count_stops_the_load(
         self, clean_env, monkeypatch, value
     ):
         """update-crl and revoke-client load without validate()."""
-        monkeypatch.setenv("CULVERT_CRL_DAYS", value)
+        from scalo.logger import logger
 
-        with pytest.raises(SystemExit):
-            Config.from_settings()
+        monkeypatch.setenv("CULVERT_CRL_DAYS", value)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            with pytest.raises(SystemExit):
+                Config.from_settings()
+        finally:
+            logger.remove(sink)
+
+        assert "CULVERT_CRL_DAYS" in "".join(lines)
 
 
 class TestListenersFollowTheProtocol:
@@ -1361,30 +1350,40 @@ class TestListenersFollowTheProtocol:
             monkeypatch.setenv(name, value)
         cfg = Config.from_settings()
 
-        exited, errors = _validate_capturing(cfg)
+        exited, said = _validate_capturing(cfg, level="WARNING")
 
         assert not cfg.any_oauth2
-        assert not exited, errors
+        assert not exited, said
+        assert "no running listener signs in with OIDC" in said
 
 
 class TestClientCapacity:
-    """What the running tunnels hold together: each cap, bounded by its pool."""
+    """What each running tunnel holds: its cap, bounded by its pool."""
 
     @pytest.mark.parametrize(
         ("settings", "expected"),
         [
-            pytest.param({"max_clients": 100}, 100, id="one-listener"),
+            pytest.param({"max_clients": 100}, {"udp": 100}, id="one-listener"),
             pytest.param(
                 {"max_clients": 100, "tcp_enabled": True, "https_enabled": True},
-                300,
+                {"udp": 100, "https": 100, "tcp": 100},
                 id="three-listeners",
             ),
-            pytest.param({"max_clients": 1000}, 253, id="pool-below-the-cap"),
+            pytest.param({"max_clients": 1000}, {"udp": 253}, id="pool-below-the-cap"),
             pytest.param(
-                {"max_clients": 100, "protocol": "both"}, 353, id="with-wireguard"
+                {"max_clients": 100, "udp_netmask": "255.255.255.240"},
+                {"udp": 13},
+                id="narrow-netmask",
             ),
             pytest.param(
-                {"max_clients": 100, "protocol": "wireguard"}, 253, id="wireguard"
+                {"max_clients": 100, "protocol": "both"},
+                {"udp": 100, "wg0": 253},
+                id="with-wireguard",
+            ),
+            pytest.param(
+                {"max_clients": 100, "protocol": "wireguard"},
+                {"wg0": 253},
+                id="wireguard",
             ),
         ],
     )

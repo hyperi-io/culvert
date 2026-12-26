@@ -79,10 +79,17 @@ def update_crl(cfg) -> None:
     """Refresh the CRL the way cfg's PKI mode allows, then report its expiry."""
     refresher = crl_refresher(cfg)
     if refresher is None:
-        logger.error(
-            "CULVERT_PKI_MODE=external with no CULVERT_SECRETS_CRL_PATH, so there"
-            " is no CRL to fetch. Set it to where your CA publishes the CRL."
-        )
+        # No refresher with a path set means the path is the waiver.
+        if cfg.secrets_crl_path:
+            logger.error(
+                "CULVERT_SECRETS_CRL_PATH is none, so the CRL is waived and there"
+                " is nothing to fetch."
+            )
+        else:
+            logger.error(
+                "CULVERT_PKI_MODE=external with no CULVERT_SECRETS_CRL_PATH, so there"
+                " is no CRL to fetch. Set it to where your CA publishes the CRL."
+            )
         sys.exit(1)
     refresh, how = refresher
     logger.debug(f"Updating CRL, {how}...")

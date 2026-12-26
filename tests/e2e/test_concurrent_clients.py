@@ -126,6 +126,15 @@ class TestOpenVpnSharedCertificate:
         )
 
 
+@pytest.fixture
+def server_time_before_connecting() -> int:
+    """The server's clock, which a test asks for ahead of its connection fixture."""
+    now = int(docker_exec(SERVER_CONTAINER, "date +%s").stdout)
+    # wg reports whole seconds, so this puts a new handshake in a later one.
+    time.sleep(1)
+    return now
+
+
 @pytest.mark.e2e
 @pytest.mark.skipif(
     "not wireguard_available()",
@@ -167,31 +176,23 @@ class TestWireGuardDeviceSlots:
         )
 
     def test_server_holds_a_handshake_for_both_peers(
-        self, wireguard_slot_pair_connection
+        self, server_time_before_connecting, wireguard_slot_pair_connection
     ):
         """The kernel peer table is the authority on who is really connected."""
         wait_for_tunnel("wg0", timeout=15, container=CLIENT_CONTAINER)
         wait_for_tunnel("wg0", timeout=15, container=CLIENT_B_CONTAINER)
 
         # Traffic first: a peer has no handshake until it sends something.
-        curl_target(container=CLIENT_CONTAINER)
-        curl_target(container=CLIENT_B_CONTAINER)
+        for client in (CLIENT_CONTAINER, CLIENT_B_CONTAINER):
+            assert curl_target(container=client) == TARGET_RESPONSE, client
 
-        handshakes = docker_exec(
-            SERVER_CONTAINER,
-            "wg show wg0 latest-handshakes",
-            check=False,
-        ).stdout
-        live = [
-            line
-            for line in handshakes.splitlines()
-            if line.strip() and line.split()[-1] != "0"
-        ]
-
-        assert len(live) >= 2, (
-            f"only {len(live)} peer(s) have handshaked, so the two device slots"
-            f" are not both live:\n{handshakes}"
-        )
+        shown = docker_exec(SERVER_CONTAINER, "wg show wg0 latest-handshakes").stdout
+        handshakes = dict(line.split() for line in shown.splitlines())
+        for client in (CLIENT_CONTAINER, CLIENT_B_CONTAINER):
+            key = docker_exec(client, "wg show wg0 public-key").stdout.strip()
+            assert int(handshakes[key]) > server_time_before_connecting, (
+                f"{client} has no handshake from this connection:\n{shown}"
+            )
 
     def test_slots_use_different_keys(self, wireguard_slot_pair_connection):
         """A shared key could not work: WireGuard keeps one endpoint per peer."""

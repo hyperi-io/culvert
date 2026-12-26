@@ -225,10 +225,13 @@ class TestWstunnelTlsVerification:
     def test_the_path_prefix_rides_in_the_documented_command(self) -> None:
         config = self._config("vpn.example.com", path_prefix="k3y")
 
-        assert "--http-upgrade-path-prefix k3y wss://" in config
+        # A variable, because a flag shows in the client host's process list.
+        assert "#   WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX=k3y wstunnel client " in config
+        assert "--http-upgrade-path-prefix" not in config
+        assert "$env:WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX" in config
 
-    def test_no_path_prefix_flag_when_the_server_accepts_any(self) -> None:
-        assert "--http-upgrade-path-prefix" not in self._config("vpn.example.com")
+    def test_no_path_prefix_when_the_server_accepts_any(self) -> None:
+        assert "PATH_PREFIX" not in self._config("vpn.example.com")
 
     def test_verification_is_always_requested(self) -> None:
         assert "--tls-verify-certificate" in self._config("vpn.example.com")

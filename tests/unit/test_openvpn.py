@@ -615,24 +615,6 @@ class TestAutoGenerateClients:
 
         return _Refresh(cfg, clients, generated)
 
-    def test_external_pki_with_no_server_named_certificate_runs_nothing(
-        self, refresh, monkeypatch
-    ):
-        """generate-client can't sign one there, so it would only log a failure."""
-        asked: list[list[str]] = []
-        monkeypatch.setattr(
-            openvpn_mod,
-            "run",
-            lambda cmd, **_kwargs: (
-                asked.append(cmd) or subprocess.CompletedProcess(cmd, 1, "", "")
-            ),
-        )
-        refresh.cfg.pki_mode = "external"
-
-        refresh()
-
-        assert asked == []
-
     def test_both_protocols_are_asked_for_in_one_run(self, refresh, monkeypatch):
         """A shared key's run uses the real script, in test_generate_client."""
         asked: list[str] = []

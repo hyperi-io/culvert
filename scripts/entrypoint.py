@@ -44,6 +44,7 @@ from lib.openvpn import (
 from lib.pki import crl_source, ensure_crl_readable, init_pki, start_crl_refresh
 from lib.process import (
     ProcessManager,
+    clear_openvpn_status,
     setup_directories,
     setup_log_rotation,
     setup_scripts,
@@ -70,6 +71,7 @@ def run_server(cfg: Config) -> None:
 
     # Infrastructure setup
     setup_directories(cfg)
+    clear_openvpn_status()
     start_log_rotation(*setup_log_rotation(cfg))
     setup_network(cfg)
     setup_routing_control(cfg)

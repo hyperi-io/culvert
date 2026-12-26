@@ -318,7 +318,6 @@ def setup_routing_control(cfg) -> None:
                     "client-to-client traffic",
                 )
 
-    # Replies to established flows pass.
     established = ["-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"]
     _add_rule(
         ["-A", "CULVERT_FWD", *established, "-j", "ACCEPT"],

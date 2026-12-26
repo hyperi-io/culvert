@@ -35,8 +35,7 @@ KERNEL_PROJECT = "culvert-test-e2e-kernel"
 REVOCATION_PROJECT = "culvert-test-e2e-revocation"
 SHARED_PKI_PROJECT = "culvert-test-e2e-shared-pki"
 
-# Projects these stacks used to run under. Swept too, so a stray left by a run
-# from before the rename is cleared once rather than lingering forever.
+# Project names no stack runs under now, swept so a stray under one is cleared.
 LEGACY_PROJECTS = ("culvert-e2e", "culvert-routing-e2e")
 
 COMPOSE_FILES = {
