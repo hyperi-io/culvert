@@ -22,6 +22,7 @@ from pathlib import Path
 import yaml
 from scalo.logger import logger
 
+from lib.config import openvpn_listeners
 from lib.management import RUN_DIR, relay_socket
 from lib.process import run, write_secret
 
@@ -184,65 +185,31 @@ def setup_oauth2(cfg, run_dir: Path = RUN_DIR) -> None:
 
     Path("/etc/openvpn-auth-oauth2").mkdir(exist_ok=True)
 
-    oauth2_instances = 0
+    signing_in = [each for each in openvpn_listeners(cfg) if each.oauth2]
     logger.info("Generating OAuth2 configs for enabled listeners:")
 
-    if cfg.udp_enabled and cfg.oauth2_udp_enabled:
-        _generate_oauth2_config(
-            cfg,
-            "udp",
-            cfg.oauth2_udp_port,
-            "/run/vpn/management-udp.sock",
-            http_secret,
-            mgmt_password,
-        )
-        oauth2_instances += 1
-    elif cfg.udp_enabled:
-        logger.info("  UDP: cert-only (OAuth2 disabled)")
+    for listener in openvpn_listeners(cfg):
+        if listener.oauth2:
+            _generate_oauth2_config(
+                cfg,
+                listener.name,
+                listener.oauth2_port,
+                f"/run/vpn/management-{listener.name}.sock",
+                http_secret,
+                mgmt_password,
+            )
+        elif listener.enabled:
+            logger.info(f"  {listener.label}: cert-only (OAuth2 disabled)")
 
-    if cfg.https_enabled and cfg.oauth2_https_enabled:
-        _generate_oauth2_config(
-            cfg,
-            "https",
-            cfg.oauth2_https_port,
-            "/run/vpn/management-https.sock",
-            http_secret,
-            mgmt_password,
-        )
-        oauth2_instances += 1
-    elif cfg.https_enabled:
-        logger.info("  HTTPS: cert-only (OAuth2 disabled)")
-
-    if cfg.tcp_enabled and cfg.oauth2_tcp_enabled:
-        _generate_oauth2_config(
-            cfg,
-            "tcp",
-            cfg.oauth2_tcp_port,
-            "/run/vpn/management-tcp.sock",
-            http_secret,
-            mgmt_password,
-        )
-        oauth2_instances += 1
-    elif cfg.tcp_enabled:
-        logger.info("  TCP: cert-only (OAuth2 disabled)")
-
-    logger.info(f"OAuth2 instances configured: {oauth2_instances}")
+    logger.info(f"OAuth2 instances configured: {len(signing_in)}")
 
     _configure_oauth2_management(cfg, mgmt_password)
 
     logger.info("OIDC SSO configured (multi-instance: one OAuth2 per listener)")
     logger.info("Required OIDC redirect URLs:")
-    if cfg.udp_enabled and cfg.oauth2_udp_enabled:
+    for listener in signing_in:
         logger.info(
-            f"  - https://{cfg.server_cn}:{cfg.oauth2_udp_port}/oauth2/callback"
-        )
-    if cfg.https_enabled and cfg.oauth2_https_enabled:
-        logger.info(
-            f"  - https://{cfg.server_cn}:{cfg.oauth2_https_port}/oauth2/callback"
-        )
-    if cfg.tcp_enabled and cfg.oauth2_tcp_enabled:
-        logger.info(
-            f"  - https://{cfg.server_cn}:{cfg.oauth2_tcp_port}/oauth2/callback"
+            f"  - https://{cfg.server_cn}:{listener.oauth2_port}/oauth2/callback"
         )
 
 
@@ -357,20 +324,10 @@ auth-user-pass-optional
         content += mgmt_block.format(socket=socket)
         conf_path.write_text(content)
 
-    if cfg.udp_enabled and cfg.oauth2_udp_enabled:
-        update_config(cfg.server_conf, "/run/vpn/management-udp.sock")
-        logger.info("Management interface configured for UDP listener")
-
-    if cfg.https_enabled and cfg.oauth2_https_enabled:
-        update_config(
-            cfg.server_https_conf,
-            "/run/vpn/management-https.sock",
-        )
-        logger.info("Management interface configured for HTTPS listener")
-
-    if cfg.tcp_enabled and cfg.oauth2_tcp_enabled:
-        update_config(cfg.server_tcp_conf, "/run/vpn/management-tcp.sock")
-        logger.info("Management interface configured for TCP listener")
+    for listener in openvpn_listeners(cfg):
+        if listener.oauth2:
+            update_config(listener.conf, f"/run/vpn/management-{listener.name}.sock")
+            logger.info(f"{listener.label} management interface configured")
 
 
 def start_oauth2(cfg, proc_manager) -> None:
@@ -387,31 +344,12 @@ def start_oauth2(cfg, proc_manager) -> None:
     logger.info("Starting openvpn-auth-oauth2 instances...")
     Path("/run/vpn").mkdir(exist_ok=True)
 
-    # Gate on BOTH the transport flag and the per-listener OAuth2 flag, so a
-    # stale config-*.yaml left in a persistent volume from a previous run does
-    # not resurrect a now-disabled listener. Mirrors setup_oauth2's generation.
-    listeners = [
-        (
-            "udp",
-            cfg.udp_enabled and cfg.oauth2_udp_enabled,
-            cfg.oauth2_udp_port,
-        ),
-        (
-            "https",
-            cfg.https_enabled and cfg.oauth2_https_enabled,
-            cfg.oauth2_https_port,
-        ),
-        (
-            "tcp",
-            cfg.tcp_enabled and cfg.oauth2_tcp_enabled,
-            cfg.oauth2_tcp_port,
-        ),
-    ]
-
     started = 0
-    for name, enabled, port in listeners:
+    for listener in openvpn_listeners(cfg):
+        name, port = listener.name, listener.oauth2_port
         config_path = Path(f"/etc/openvpn-auth-oauth2/config-{name}.yaml")
-        if enabled and config_path.exists():
+        # Both flags, so a config left in a volume can't bring a listener back.
+        if listener.oauth2 and config_path.exists():
             socket = Path(f"/run/vpn/management-{name}.sock")
             if not _appears(socket, MANAGEMENT_SOCKET_SECONDS):
                 logger.error(f"oauth2-{name} not started, no socket at {socket}")

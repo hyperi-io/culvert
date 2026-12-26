@@ -224,6 +224,75 @@ def _subnet_or_none(network: str, netmask: str) -> str | None:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class Listener:
+    """What one OpenVPN listener has that the other two do not."""
+
+    name: str
+    enabled: bool
+    # Enabled, and signing logins in with OIDC.
+    oauth2: bool
+    # What OpenVPN binds, and what clients dial.
+    port: int
+    public_port: int
+    network: str
+    netmask: str
+    conf: Path
+    template: str
+    port_variable: str
+    oauth2_port: int
+
+    @property
+    def label(self) -> str:
+        """The name as logs and errors write it."""
+        return self.name.upper()
+
+
+def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
+    """Return the UDP, HTTPS and TCP listeners, enabled or not."""
+    return (
+        Listener(
+            name="udp",
+            enabled=cfg.udp_enabled,
+            oauth2=cfg.udp_enabled and cfg.oauth2_udp_enabled,
+            port=cfg.udp_port,
+            public_port=cfg.udp_port,
+            network=cfg.udp_network,
+            netmask=cfg.udp_netmask,
+            conf=cfg.server_conf,
+            template="server.conf.template",
+            port_variable="OPENVPN_UDP_PORT",
+            oauth2_port=cfg.oauth2_udp_port,
+        ),
+        Listener(
+            name="https",
+            enabled=cfg.https_enabled,
+            oauth2=cfg.https_enabled and cfg.oauth2_https_enabled,
+            port=cfg.https_internal_port,
+            public_port=cfg.https_port,
+            network=cfg.https_network,
+            netmask=cfg.https_netmask,
+            conf=cfg.server_https_conf,
+            template="server-https.conf.template",
+            port_variable="OPENVPN_HTTPS_INTERNAL_PORT",
+            oauth2_port=cfg.oauth2_https_port,
+        ),
+        Listener(
+            name="tcp",
+            enabled=cfg.tcp_enabled,
+            oauth2=cfg.tcp_enabled and cfg.oauth2_tcp_enabled,
+            port=cfg.tcp_port,
+            public_port=cfg.tcp_port,
+            network=cfg.tcp_network,
+            netmask=cfg.tcp_netmask,
+            conf=cfg.server_tcp_conf,
+            template="server-tcp.conf.template",
+            port_variable="OPENVPN_TCP_PORT",
+            oauth2_port=cfg.oauth2_tcp_port,
+        ),
+    )
+
+
 @dataclass
 class Config:
     """Container configuration populated from scalo settings.
@@ -780,11 +849,9 @@ class Config:
         # Network/netmask pairs must form a valid subnet - setup_network derives
         # the NAT prefix from these, so a malformed netmask must fail here rather
         # than crash iptables setup at runtime.
-        for name, network, netmask in [
-            ("CULVERT_UDP", self.udp_network, self.udp_netmask),
-            ("CULVERT_TCP", self.tcp_network, self.tcp_netmask),
-            ("CULVERT_HTTPS", self.https_network, self.https_netmask),
-        ]:
+        for listener in openvpn_listeners(self):
+            name = f"CULVERT_{listener.label}"
+            network, netmask = listener.network, listener.netmask
             try:
                 ipaddress.IPv4Network(f"{network}/{netmask}", strict=False)
             except ipaddress.AddressValueError, ipaddress.NetmaskValueError:
@@ -1027,21 +1094,12 @@ class Config:
         # opted in at once, not just when protocol=both.
         overlap_subnets = []
         if self.protocol in ("openvpn", "both"):
-            candidates = []
-            if self.udp_enabled:
-                candidates.append(("OpenVPN-UDP", self.udp_network, self.udp_netmask))
-            if self.tcp_enabled:
-                candidates.append(("OpenVPN-TCP", self.tcp_network, self.tcp_netmask))
-            if self.https_enabled:
-                candidates.append(
-                    ("OpenVPN-HTTPS", self.https_network, self.https_netmask)
-                )
-            for label, net, mask in candidates:
+            for listener in openvpn_listeners(self):
                 # Skip malformed netmasks - already reported above, and invalid
                 # input cannot be overlap-checked.
-                subnet = _subnet_or_none(net, mask)
-                if subnet is not None:
-                    overlap_subnets.append((label, subnet))
+                subnet = _subnet_or_none(listener.network, listener.netmask)
+                if listener.enabled and subnet is not None:
+                    overlap_subnets.append((f"OpenVPN-{listener.label}", subnet))
         if self.protocol in ("wireguard", "both"):
             overlap_subnets.append(("WireGuard", self.wg_network))
 

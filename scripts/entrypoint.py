@@ -38,9 +38,7 @@ from lib.network import (
 from lib.oauth2 import setup_oauth2
 from lib.openvpn import (
     auto_generate_clients,
-    configure_server_https,
-    configure_server_tcp,
-    configure_server_udp,
+    configure_servers,
     start_server,
 )
 from lib.pki import crl_source, ensure_crl_readable, init_pki, start_crl_refresh
@@ -84,10 +82,8 @@ def run_server(cfg: Config) -> None:
     if cfg.protocol in ("openvpn", "both"):
         init_pki(cfg)
         ensure_crl_readable(cfg)
-        configure_server_udp(cfg)
         configure_stunnel(cfg)
-        configure_server_https(cfg)
-        configure_server_tcp(cfg)
+        configure_servers(cfg)
         setup_scripts(cfg)
         auto_generate_clients(cfg)
         setup_oauth2(cfg)

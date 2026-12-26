@@ -19,9 +19,7 @@ from lib.openvpn import (
     _apply_common_options,
     _strip_timestamps,
     auto_generate_clients,
-    configure_server_https,
-    configure_server_tcp,
-    configure_server_udp,
+    configure_servers,
     generate_config,
 )
 
@@ -310,22 +308,18 @@ class TestConfigGenerationTempFile:
 
         monkeypatch.setattr(openvpn_mod.tempfile, "NamedTemporaryFile", spy)
 
-        configure_server_udp(cfg)
+        configure_servers(cfg)
 
         assert captured["dir"] == server_dir
         assert cfg.server_conf.exists()
         assert "port 1194" in cfg.server_conf.read_text()
 
 
-# Listener name -> (configure function, template, Config field naming its output).
+# Listener name -> (template, Config field naming its output).
 LISTENERS = {
-    "udp": (configure_server_udp, "server.conf.template", "server_conf"),
-    "tcp": (configure_server_tcp, "server-tcp.conf.template", "server_tcp_conf"),
-    "https": (
-        configure_server_https,
-        "server-https.conf.template",
-        "server_https_conf",
-    ),
+    "udp": ("server.conf.template", "server_conf"),
+    "tcp": ("server-tcp.conf.template", "server_tcp_conf"),
+    "https": ("server-https.conf.template", "server_https_conf"),
 }
 
 
@@ -337,7 +331,7 @@ class TestShippedListenerRender:
         """A server directory holding copies of the shipped templates."""
         server = tmp_path / "server"
         server.mkdir()
-        for _, template, _ in LISTENERS.values():
+        for template, _ in LISTENERS.values():
             (server / template).write_text(
                 (REPO_ROOT / "config" / template).read_text(encoding="utf-8"),
                 encoding="utf-8",
@@ -360,8 +354,8 @@ class TestShippedListenerRender:
 
     @staticmethod
     def _render(listener, cfg):
-        configure, _, field = LISTENERS[listener]
-        configure(cfg)
+        _, field = LISTENERS[listener]
+        configure_servers(cfg)
         return getattr(cfg, field).read_text(encoding="utf-8")
 
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
@@ -439,8 +433,8 @@ class TestShippedListenerRender:
         cfg = self._cfg(
             server_dir, udp_enabled=False, tcp_enabled=False, https_enabled=False
         )
-        configure, _, field = LISTENERS[listener]
-        configure(cfg)
+        _, field = LISTENERS[listener]
+        configure_servers(cfg)
         assert not getattr(cfg, field).exists()
 
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
@@ -448,8 +442,8 @@ class TestShippedListenerRender:
         empty = tmp_path / "empty"
         empty.mkdir()
         cfg = self._cfg(empty)
-        configure, _, field = LISTENERS[listener]
-        configure(cfg)
+        _, field = LISTENERS[listener]
+        configure_servers(cfg)
         assert not getattr(cfg, field).exists()
         assert list(empty.iterdir()) == [], "a temp file was left behind"
 
@@ -504,6 +498,11 @@ class TestStartServerReadiness:
             stunnel_conf=tmp_path / "stunnel.conf",
             server_https_conf=tmp_path / "server-https.conf",
             https_internal_port=1195,
+            server_conf=tmp_path / "server.conf",
+            server_tcp_conf=tmp_path / "server-tcp.conf",
+            oauth2_udp_port=9000,
+            oauth2_https_port=9001,
+            oauth2_tcp_port=9002,
         )
         yield cfg, health
         health.set_started(False)

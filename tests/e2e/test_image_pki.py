@@ -56,16 +56,12 @@ EXTERNAL = {
 }
 RENDER = """
 from lib.openvpn import (
-    configure_server_https,
-    configure_server_tcp,
-    configure_server_udp,
+    configure_servers,
 )
 from lib.pki import init_pki
 
 init_pki(cfg)
-configure_server_udp(cfg)
-configure_server_https(cfg)
-configure_server_tcp(cfg)
+configure_servers(cfg)
 """
 
 

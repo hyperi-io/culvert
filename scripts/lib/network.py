@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 from scalo.logger import logger
 
+from lib.config import openvpn_listeners
 from lib.process import run
 
 
@@ -199,16 +200,11 @@ def _csv_cidrs(raw: str) -> list[str]:
 
 def _tunnel_subnets(cfg) -> list[tuple[str, str]]:
     """Name and CIDR of every subnet a tunnel hands out."""
-    listeners = [
-        (cfg.udp_enabled, "UDP", cfg.udp_network, cfg.udp_netmask),
-        (cfg.https_enabled, "HTTPS", cfg.https_network, cfg.https_netmask),
-        (cfg.tcp_enabled, "TCP", cfg.tcp_network, cfg.tcp_netmask),
-    ]
     # The prefix length comes from the netmask, so it matches what is handed out.
     subnets = [
-        (name, f"{network}/{_prefixlen(network, netmask)}")
-        for enabled, name, network, netmask in listeners
-        if enabled
+        (each.label, f"{each.network}/{_prefixlen(each.network, each.netmask)}")
+        for each in openvpn_listeners(cfg)
+        if each.enabled
     ]
     # wg-quick adds no NAT of its own.
     if cfg.protocol in ("wireguard", "both"):
