@@ -5,12 +5,10 @@ The test tiers, their tooling and their cleanup, laid out like this:
 ```text
 tests/
 |-- unit/           # Python unit tests (pytest)
-|-- smoke/          # Container startup smoke test (BATS)
-|-- integration/    # Docker-based integration tests (BATS)
+|-- integration/    # OpenBao fetch against a real server, run by hand (pytest)
 |-- e2e/            # Full VPN connectivity over docker-compose (pytest)
 |-- k8s/            # Published Helm chart on a live cluster (pytest, opt-in)
 |-- fixtures/       # Test data and mock files
-|-- helpers/        # Shared BATS helpers
 |-- cleanup.py      # Remove infrastructure an interrupted run left behind
 |-- doc_values.py   # Read the Helm values the Kubernetes walkthrough documents
 |-- tidy.py         # Session-end cleanup registry used by e2e and k8s
@@ -36,16 +34,13 @@ python3 -m pytest tests/unit/test_config.py -v
 python3 -m pytest tests/unit/ --cov=scripts/lib --cov-report=term
 ```
 
-## Integration Tests (`tests/integration/`)
+## OpenBao Test (`tests/integration/`)
 
-Test container functionality in Docker environment.
-
-- Framework: BATS + Docker
-- Purpose: Test container startup, PKI initialisation, config generation
-- Dependencies: Docker, bats-core
+`test_openbao_pki.py` fetches a PKI from a real OpenBao. It skips unless
+`OPENBAO_ADDR` and `OPENBAO_TOKEN` are set, so no CI job runs it.
 
 ```bash
-./tests/run-integration.sh
+pytest tests/integration/ -v
 ```
 
 ## E2E Tests (`tests/e2e/`)
@@ -53,7 +48,7 @@ Test container functionality in Docker environment.
 Test full VPN connectivity against a self-contained docker-compose stack
 (server + client + target containers brought up by `conftest.py`).
 `test_wireguard_fleet.py` brings up its own two WireGuard servers on one key and
-one peers file.
+one peers file. `test_shared_pki.py` runs two servers on one PKI volume.
 
 `test_kernel_firewall.py` and `test_kernel_wireguard.py` call the shipped
 functions inside culvert's own image and read the result back with
@@ -104,7 +99,7 @@ created it, so you can tell at a glance what a stray object belongs to:
 | docker e2e revocation | `culvert-test-e2e-revocation-server`, `-pki`, `-alice`, `-bob`, `-wg` |
 | docker e2e routing control | `culvert-test-e2e-routing-server`, `-receiver`, `-client-a`, `-client-b`, `-admin`, `-admin-unrouted`, `-nonadmin` |
 | docker e2e OIDC sign-in | `culvert-test-e2e-oidc-server`, `-dex`, `-client` |
-| integration (BATS) | `culvert-test-integration-<test file>`, one per test file |
+| docker e2e shared PKI | `culvert-test-e2e-shared-pki-first`, `-second` |
 | cluster | `culvert-test-k8s-client`, `culvert-test-k8s-target`, release `culvert-test` |
 
 Both tiers sweep their leftovers BEFORE they build, so a run that was killed
@@ -120,7 +115,6 @@ To tidy up immediately rather than waiting for the next run:
 ```bash
 python3 tests/cleanup.py                 # every tier
 python3 tests/cleanup.py docker          # e2e compose stacks only
-python3 tests/cleanup.py integration     # BATS integration containers only
 python3 tests/cleanup.py k8s             # cluster objects only
 ```
 
@@ -130,13 +124,13 @@ not delete the namespace: a namespace still Terminating when the next run starts
 makes every pod creation fail, which reads as a cluster fault rather than as
 leftover state.
 
-`tests/run-all.sh` runs every suite:
+`tests/run-all.sh` runs the unit and e2e tiers:
 
 ```bash
 # Unit tests only (fast, no Docker)
 python3 -m pytest tests/unit/ -v
 
-# All test suites
+# Unit and e2e
 ./tests/run-all.sh
 ```
 

@@ -14,10 +14,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #===============================================================================
 # Logging
 #===============================================================================
-log_info()  { echo -e "\033[0;32m[INFO]\033[0m $*"; }
-log_warn()  { echo -e "\033[1;33m[WARN]\033[0m $*"; }
-log_error() { echo -e "\033[0;31m[ERROR]\033[0m $*" >&2; }
-log_header() { echo -e "\n\033[1;36m========== $* ==========\033[0m\n"; }
+log_info()  { printf '\033[0;32m[INFO]\033[0m %s\n' "$*"; }
+log_warn()  { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
+log_error() { printf '\033[0;31m[ERROR]\033[0m %s\n' "$*" >&2; }
+log_header() { printf '\n\033[1;36m========== %s ==========\033[0m\n\n' "$*"; }
 
 #===============================================================================
 # Main
@@ -65,18 +65,6 @@ main() {
         log_info "Unit tests: PASSED"
     else
         log_error "Unit tests: FAILED"
-        failed=1
-    fi
-
-    #---------------------------------------------------------------------------
-    # Integration Tests
-    #---------------------------------------------------------------------------
-    log_header "Integration Tests"
-
-    if "${SCRIPT_DIR}/run-integration.sh" ${verbose}; then
-        log_info "Integration tests: PASSED"
-    else
-        log_error "Integration tests: FAILED"
         failed=1
     fi
 

@@ -868,6 +868,14 @@ class TestDnsDomainValidation:
 class TestValidatorErrorPrefix:
     """Validator error messages must use CULVERT_ prefix."""
 
+    def test_an_unknown_protocol_is_rejected(self, clean_env, monkeypatch):
+        import pytest
+
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_PROTOCOL", "invalid")
+        with pytest.raises(SystemExit):
+            Config.from_settings().validate()
+
     def test_invalid_port_error_uses_new_prefix(self, clean_env, monkeypatch):
         """Validator errors use CULVERT_ prefix, not DFE_VPN_."""
         import io

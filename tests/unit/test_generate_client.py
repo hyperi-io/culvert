@@ -141,13 +141,17 @@ class TestOpenVpnConfigs:
 
     def test_configs_embed_the_client_material(self, run, pki):
         out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
-        text = (out / f"{CLIENT}-udp-split.ovpn").read_text(encoding="utf-8")
 
-        assert f"<ca>\n{pki.ca_cert_pem}</ca>" in text
-        assert f"<cert>\n{pki.client_cert_pem}</cert>" in text
-        assert f"<tls-crypt-v2>\n{TC_KEY}</tls-crypt-v2>" in text
-        assert "BEGIN PRIVATE KEY" in text
-        assert f"verify-x509-name {SERVER_CN} name" in text
+        for path in sorted(out.glob("*.ovpn")):
+            text = path.read_text(encoding="utf-8")
+            assert f"<ca>\n{pki.ca_cert_pem}</ca>" in text, path.name
+            assert f"<cert>\n{pki.client_cert_pem}</cert>" in text, path.name
+            assert f"<tls-crypt-v2>\n{TC_KEY}</tls-crypt-v2>" in text, path.name
+            assert "BEGIN PRIVATE KEY" in text, path.name
+            assert f"verify-x509-name {SERVER_CN} name" in text, path.name
+            lines = text.splitlines()
+            for directive in ("client", "tls-version-min 1.3", "cipher AES-256-GCM"):
+                assert directive in lines, path.name
 
     def test_certificate_text_dump_is_not_embedded(self, run):
         """Only the PEM block goes in. The dump above it is not a certificate."""
@@ -242,6 +246,10 @@ class TestProxyMode:
             assert "http-proxy" not in text
             assert "remote 127.0.0.1 1195 tcp" in text
             assert "PROXY MODE" in text
+            assert ("redirect-gateway" in text) is (mode == "full")
+        # The direct configs beside them are not marked as going through one.
+        direct = (out / f"{CLIENT}-https-split.ovpn").read_text(encoding="utf-8")
+        assert "PROXY MODE" not in direct
 
     def test_stunnel_connects_through_the_proxy(self, run):
         out = run(

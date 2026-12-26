@@ -113,7 +113,17 @@ class TestSignatureDigest:
             env={**SERVER, **key},
         )
         signed["client"] = _certificate("issued/alice.crt")
+        keys = f"{PKI}/private/server.key {PKI}/private/alice.key"
+        assert shell(NET, f"stat -c %a {keys}").stdout.split() == ["600", "600"]
+        shell(NET, f"cp {PKI}/issued/alice.crt /tmp/alice.crt")
         shell(NET, "revoke-client alice", env={**SERVER, **key})
+        refused = shell(
+            NET,
+            f"openssl verify -crl_check -CAfile {PKI}/ca.crt"
+            f" -CRLfile {PKI}/crl.pem /tmp/alice.crt",
+            check=False,
+        )
+        assert "certificate revoked" in refused.stdout + refused.stderr
         signed["crl after revoke"] = _crl()
         shell(NET, "update-crl", env={**SERVER, **key})
         signed["crl after update"] = _crl()
