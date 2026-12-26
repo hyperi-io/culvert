@@ -90,7 +90,7 @@ One listener (`CULVERT_METRICS_ADDR`, default `0.0.0.0:9090`) serves `/livez`, `
 
 A chart deploy that sets `CULVERT_METRICS_ENABLED=false` also sets the scalo-service value `telemetry.prometheus.scrape: false`. The pod then carries no `prometheus.io` annotations, so no collector scrapes a `/metrics` that answers 404 and records `up=0`.
 
-A child process that dies is restarted alone, after 1 s doubling to 30 s. A sixth death within 5 minutes ends the container. `/livez` and `/readyz` fail while one is down, and `vpn_child_restarts_total{child}` counts restarts.
+A child process that dies is restarted alone, after 1 s doubling to 30 s. A sixth death within 5 minutes ends the container, and `/livez` and `/readyz` fail while one is down. The OIDC sign-in helper does neither: with the IdP down it's restarted for as long as it takes, and only OIDC sign-in fails. `vpn_child_restarts_total{child}` counts restarts.
 
 Alert on three metrics. `vpn_crl_seconds_until_expiry` goes negative once the CRL expires, and OpenVPN then rejects every client, valid ones included, with `certificate expired`. The auto-refresh keeps it topped up, so a falling value means the refresh is failing. A refresh that doesn't rewrite the CRL logs a warning, and under 7 days of CRL life left logs at error.
 

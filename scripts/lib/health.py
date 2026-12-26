@@ -50,7 +50,7 @@ def set_children(manager) -> None:
 
 
 def mark_serving(manager) -> bool:
-    """Flip started, and ready only when every child launched and is still up.
+    """Flip started, and ready only when every essential child launched and is up.
 
     Returns whether the server was marked ready. A child that failed to start
     leaves readiness off and, once started is set, fails liveness too.
@@ -65,7 +65,7 @@ def mark_serving(manager) -> bool:
 
 
 def _vpn_live() -> bool:
-    """Liveness: pass while still initialising, then require every child and the VPN."""
+    """Liveness: pass while initialising, then require essential children and VPN."""
     if not health.is_started():
         return True
     if _children is not None:

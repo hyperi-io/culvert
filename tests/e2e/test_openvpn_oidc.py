@@ -17,11 +17,13 @@ import os
 import re
 import shlex
 import subprocess
+import time
 from urllib.parse import urljoin
 
 import pytest
 from conftest import OIDC_PROJECT, compose_cmd, tidy_stack
 from helpers import (
+    connect_openvpn,
     container_logs,
     disconnect_openvpn,
     docker_exec,
@@ -35,6 +37,7 @@ pytestmark = pytest.mark.e2e
 SERVER = f"{OIDC_PROJECT}-server"
 CLIENT = f"{OIDC_PROJECT}-client"
 SERVER_TUNNEL_IP = "10.8.0.1"
+TCP_TUNNEL_IP = "10.8.1.1"
 PASSWORD = "culvert-e2e"
 MEMBER = "alice"
 OUTSIDER = "mallory"
@@ -236,3 +239,76 @@ class TestOidcSignIn:
         _sign_in(MEMBER, cert=OTHER_CERT)
 
         _assert_tunnel()
+
+
+def _server_started_at() -> str:
+    shown = ["docker", "inspect", "-f", "{{.State.StartedAt}} {{.State.Running}}"]
+    done = subprocess.run(
+        [*shown, SERVER], capture_output=True, encoding="utf-8", check=True, timeout=30
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def no_idp(stack, tmp_path):
+    """Start the server with its IdP down and a certificate-only TCP listener."""
+    local = tmp_path / "corporate.local.yaml"
+    local.write_text("oauth2_tcp_enabled: false\n", encoding="utf-8")
+    subprocess.run(compose_cmd(OIDC_PROJECT, "stop", "dex"), check=True, timeout=120)
+    _up("--no-deps", "--force-recreate", "server", local=str(local))
+    yield
+    disconnect_openvpn(container=CLIENT)
+    _up("dex", "server")
+
+
+class TestUnreachableIdp:
+    """An IdP outage takes OIDC sign-in down, and nothing else."""
+
+    def test_the_server_outlasts_it_and_sign_in_returns(self, no_idp):
+        # The seventh death is past the six that end a server for any other child.
+        until(
+            lambda: container_logs(SERVER).count("oauth2-udp is down") > 6,
+            "the sign-in helper is still being restarted",
+            seconds=150,
+            context=_server_tail,
+        )
+        started = _server_started_at()
+        assert started.endswith("true")
+        docker_exec(SERVER, "curl -sf http://localhost:9090/livez")
+        docker_exec(SERVER, "curl -sf http://localhost:9090/readyz")
+
+        # Sign-in fails closed: TLS completes, and no tunnel or sign-in URL follows.
+        docker_exec(
+            CLIENT,
+            f"openvpn --config /etc/vpn/clients/{MEMBER}-udp-split.ovpn"
+            f" --setenv IV_SSO webauth --daemon --log /tmp/{MEMBER}.log",
+        )
+        until(
+            lambda: "Peer Connection Initiated" in _client_log(MEMBER),
+            "the client completes the TLS handshake",
+            seconds=30,
+            context=_server_tail,
+        )
+        time.sleep(10)
+        assert "WEB_AUTH" not in _client_log(MEMBER)
+        address = docker_exec(CLIENT, "ip -4 addr show dev tun0", check=False)
+        assert "inet " not in address.stdout
+        disconnect_openvpn(container=CLIENT)
+
+        connect_openvpn(f"{MEMBER}-tcp-split.ovpn", container=CLIENT)
+        wait_for_tunnel("tun0", container=CLIENT)
+        ping = f"ping -c 1 -W 5 {TCP_TUNNEL_IP}"
+        assert docker_exec(CLIENT, ping, check=False).returncode == 0
+        disconnect_openvpn(container=CLIENT)
+
+        _up("--no-deps", "dex")
+        listening = "exec 3<>/dev/tcp/127.0.0.1/9000"
+        until(
+            lambda: docker_exec(SERVER, listening, check=False).returncode == 0,
+            "the sign-in helper listens",
+            context=_server_tail,
+        )
+        _sign_in(MEMBER)
+
+        _assert_tunnel()
+        assert _server_started_at() == started

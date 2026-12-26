@@ -16,6 +16,7 @@ configs, and configures OpenVPN management interfaces.
 import secrets
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import yaml
@@ -298,6 +299,9 @@ def start_oauth2(cfg, proc_manager) -> None:
     being shell-backgrounded and orphaned. Call it after the OpenVPN listeners
     are launched: an instance dials its management socket once and exits when
     it is not there.
+
+    An instance also exits when the IdP can't be reached, so it never ends the
+    server. Sign-in on its listener fails until it is back.
     """
     if not cfg.any_oauth2:
         return
@@ -312,14 +316,16 @@ def start_oauth2(cfg, proc_manager) -> None:
         # Both flags, so a config left in a volume can't bring a listener back.
         if listener.oauth2 and config_path.exists():
             socket = Path(f"/run/vpn/management-{name}.sock")
+            # Started without one too: it exits, and the supervisor tries again.
             if not _appears(socket, MANAGEMENT_SOCKET_SECONDS):
-                logger.error(f"oauth2-{name} not started, no socket at {socket}")
-                proc_manager.failed_starts[f"oauth2-{name}"] = "no management socket"
-                continue
+                logger.error(f"No management socket yet for oauth2-{name} at {socket}")
             proc_manager.start(
                 f"oauth2-{name}",
                 ["openvpn-auth-oauth2", "--config", str(config_path)],
                 daemon=True,
+                # Left behind, it would be dialled instead of the listener's own.
+                on_kill=partial(relay_socket(socket).unlink, missing_ok=True),
+                essential=False,
             )
             logger.info(f"  oauth2-{name} started (port {port})")
             started += 1

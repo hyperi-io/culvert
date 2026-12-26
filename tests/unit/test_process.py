@@ -382,15 +382,24 @@ class TestRestart:
         assert manager.restarts == {"openvpn-tcp": 1}
 
     @pytest.mark.parametrize(
-        ("script", "cleared"),
-        [("kill -KILL $$", ["tun0"]), ("exit 3", [])],
-        ids=["killed", "exits"],
+        ("script", "essential", "cleared"),
+        [
+            ("kill -KILL $$", True, ["tun0"]),
+            ("exit 3", True, []),
+            ("exit 3", False, ["tun0"]),
+        ],
+        ids=["killed", "exits", "optional-exits"],
     )
-    def test_what_a_killed_child_left_behind_is_cleared(self, manager, script, cleared):
-        """A child that exits by itself has tidied up after itself."""
+    def test_what_a_dead_child_left_behind_is_cleared(
+        self, manager, script, essential, cleared
+    ):
+        """An essential child that exits by itself has tidied up after itself."""
         calls: list[str] = []
         child = manager.start(
-            "openvpn-udp", ["sh", "-c", script], on_kill=lambda: calls.append("tun0")
+            "openvpn-udp",
+            ["sh", "-c", script],
+            on_kill=lambda: calls.append("tun0"),
+            essential=essential,
         )
         child.wait(timeout=10)
 
@@ -419,6 +428,19 @@ class TestRestart:
         assert stopped.value.code == 1
         assert manager.restarts == {"stunnel": 2}
         assert steady.poll() is not None
+
+    def test_a_child_the_server_runs_without_never_ends_it(self, manager, monkeypatch):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_LIMIT", 2)
+        monkeypatch.setattr(lib.process, "RESTART_MAX_SECONDS", 0.05)
+        steady = manager.start("openvpn-udp", ["sleep", "30"])
+        manager.start("oauth2-udp", ["false"], daemon=True, essential=False)
+
+        self._supervise(manager, lambda: manager.restarts.get("oauth2-udp", 0) > 4)
+
+        assert steady.poll() is None
+        assert manager.unhealthy() == []
 
     def test_deaths_outside_the_window_are_forgotten(self, manager, monkeypatch):
         import lib.process

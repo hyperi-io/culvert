@@ -350,6 +350,8 @@ class ProcessManager:
         self._commands: dict[
             str, tuple[list[str], bool, str, Callable[[], None] | None]
         ] = {}
+        # Children the server runs without.
+        self._optional: set[str] = set()
         self._deaths: dict[str, list[float]] = {}
         self._restart_at: dict[str, float] = {}
         self._setup_signal_handlers()
@@ -443,7 +445,7 @@ class ProcessManager:
         """Start again each child that is down and has waited long enough.
 
         A child is restarted alone, so the other tunnels stay up. Exits non-zero
-        once one child has died too often inside the window.
+        once one essential child has died too often inside the window.
         """
         if self.shutdown_requested:
             return
@@ -455,13 +457,16 @@ class ProcessManager:
             due = self._restart_at.get(name)
             if due is None:
                 # A negative code is a signal, so the child tidied nothing up.
-                if on_kill and proc and (proc.poll() or 0) < 0:
+                # An optional child may crash with any code and tidy nothing.
+                optional = name in self._optional
+                if on_kill and proc and ((proc.poll() or 0) < 0 or optional):
                     on_kill()
                 self._schedule_restart(name, now)
             elif now >= due:
                 del self._restart_at[name]
                 self.restarts[name] = self.restarts.get(name, 0) + 1
-                self.start(name, cmd, daemon, log_file, on_kill)
+                essential = name not in self._optional
+                self.start(name, cmd, daemon, log_file, on_kill, essential)
 
     def _schedule_restart(self, name: str, now: float) -> None:
         """Count one death of a child, and set when it is started again."""
@@ -474,7 +479,7 @@ class ProcessManager:
         self._deaths[name] = deaths
         proc = self.processes.get(name)
         how = self.failed_starts.get(name) or f"exit code {proc and proc.poll()}"
-        if len(deaths) > RESTART_LIMIT:
+        if len(deaths) > RESTART_LIMIT and name not in self._optional:
             logger.error(
                 f"{name} is down ({how}), the {len(deaths)}th time in"
                 f" {RESTART_WINDOW_SECONDS} s. Ending the server."
@@ -491,6 +496,7 @@ class ProcessManager:
         daemon: bool = False,
         log_file: str = "",
         on_kill: Callable[[], None] | None = None,
+        essential: bool = True,
     ) -> subprocess.Popen | None:
         """Start a process, track it, and send its output where log_mode says.
 
@@ -503,11 +509,16 @@ class ProcessManager:
             cmd: Its argv.
             daemon: Whether file mode gives it a log.
             log_file: The log's name in log_dir, {name}.log when empty.
-            on_kill: Clears what the child left when a signal killed it.
+            on_kill: Clears what the child left when a signal killed it, or on
+                any exit of an optional child.
+            essential: False for a child the server runs without: it is restarted
+                for as long as it takes, and health ignores it.
 
         """
         logger.info(f"Starting {name}...", command=" ".join(cmd))
         self._commands[name] = (cmd, daemon, log_file, on_kill)
+        if not essential:
+            self._optional.add(name)
         mode = getattr(self.config, "log_mode", "file")
         log_f = None
         if mode == "both" or (mode == "file" and daemon):
@@ -560,13 +571,13 @@ class ProcessManager:
                 tee.join(max(0.0, deadline - time.monotonic()))
 
     def unhealthy(self) -> list[str]:
-        """Names of children that failed to start or have since exited, sorted.
+        """Names of essential children that failed to start or have since exited.
 
         Liveness and readiness read this, so one dead child fails the pod instead
         of hiding behind the processes that are still running.
         """
         exited = {n for n, p in self.processes.items() if p.poll() is not None}
-        return sorted(exited | self.failed_starts.keys())
+        return sorted((exited | self.failed_starts.keys()) - self._optional)
 
     def shutdown(self, exit_code: int = 0) -> None:
         """Gracefully shutdown all processes and exit with exit_code.

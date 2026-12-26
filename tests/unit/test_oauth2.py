@@ -21,9 +21,11 @@ class FakeProcessManager:
     def __init__(self):
         self.processes = {}
         self.started = {}
+        self.essential = {}
 
-    def start(self, name, cmd, daemon=False):
+    def start(self, name, cmd, daemon=False, on_kill=None, essential=True):
         self.started[name] = cmd
+        self.essential[name] = essential
         self.processes[name] = object()
         return self.processes[name]
 
@@ -52,6 +54,7 @@ class TestStartOAuth2Supervision:
         assert "config-tcp.yaml" in pm.started["oauth2-tcp"][2]
         # HTTPS listener disabled -> no instance registered.
         assert "oauth2-https" not in pm.started
+        assert pm.essential == {"oauth2-udp": False, "oauth2-tcp": False}
 
     def test_stale_config_for_disabled_listener_is_not_started(self, monkeypatch):
         """A config file left over for a now-disabled OAuth2 listener is ignored."""
@@ -87,18 +90,19 @@ class TestStartOAuth2Supervision:
         oauth2.start_oauth2(cfg, pm)
         assert pm.started == {}
 
-    def test_a_listener_with_no_management_socket_is_a_failed_start(
-        self, monkeypatch, manager
+    def test_a_listener_with_no_management_socket_still_gets_its_helper(
+        self, monkeypatch
     ):
+        """The supervisor restarts it until the listener is there to dial."""
         monkeypatch.setattr(oauth2.Path, "mkdir", lambda self, *a, **k: None)
         monkeypatch.setattr(oauth2.Path, "exists", lambda self: self.suffix == ".yaml")
         monkeypatch.setattr(oauth2, "MANAGEMENT_SOCKET_SECONDS", 0)
         cfg = Config(udp_enabled=True, oauth2_udp_enabled=True)
+        pm = FakeProcessManager()
 
-        oauth2.start_oauth2(cfg, manager)
+        oauth2.start_oauth2(cfg, pm)
 
-        assert manager.failed_starts == {"oauth2-udp": "no management socket"}
-        assert manager.processes == {}
+        assert list(pm.started) == ["oauth2-udp"]
 
 
 class TestOAuth2ConfigSchema:
