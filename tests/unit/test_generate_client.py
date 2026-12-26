@@ -794,7 +794,6 @@ def test_proxy_validation(proxy, ok):
 def test_a_failed_signing_leaves_no_key_to_block_the_retry(
     run, pki, easyrsa, monkeypatch
 ):
-    monkeypatch.setattr(run.module, "EASYRSA_DIR", easyrsa)
     monkeypatch.setenv("FAKE_EASYRSA_FAIL", "sign-req")
     lines: list[str] = []
     sink = logger.add(lines.append, level="ERROR", format="{message}")

@@ -33,7 +33,6 @@ so it gets one independent peer per slot.
 """
 
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -54,10 +53,9 @@ from lib.clients import (  # noqa: E402
 )
 from lib.config import Config  # noqa: E402
 from lib.pki import (  # noqa: E402
-    EASYRSA_DIR,
     client_tc_key_path,
+    easyrsa,
     easyrsa_algorithm_env,
-    easyrsa_env,
     validate_client_name,
 )
 from lib.process import (  # noqa: E402
@@ -104,8 +102,6 @@ def generate_certificate(
     logger.debug("Generating client certificate...", client=client_name, days=cert_days)
 
     env = {
-        **os.environ,
-        **easyrsa_env(pki_dir),
         **easyrsa_algorithm_env(key_type, key_size),
         "EASYRSA_CERT_EXPIRE": str(cert_days),
         "EASYRSA_REQ_CN": client_name,
@@ -125,16 +121,7 @@ def generate_certificate(
             ["gen-req", client_name, "nopass"],
             ["sign-req", "client", client_name],
         ):
-            subprocess.run(
-                ["./easyrsa", *step],
-                cwd=EASYRSA_DIR,
-                env=env,
-                check=True,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
+            easyrsa(pki_dir, *step, env=env)
     except subprocess.CalledProcessError as exc:
         logger.error(f"Easy-RSA {exc.cmd[1]} failed: {exc.stderr.strip()}")
         for path in written:
@@ -150,7 +137,7 @@ def generate_tc_client_key(client_name: str, pki_dir: Path) -> None:
     logger.debug("Generating tls-crypt-v2 client key...")
     key_path = client_tc_key_path(pki_dir, client_name)
     key_path.parent.mkdir(mode=0o700, exist_ok=True)
-    subprocess.run(
+    run(
         [
             "openvpn",
             "--tls-crypt-v2",
@@ -159,8 +146,7 @@ def generate_tc_client_key(client_name: str, pki_dir: Path) -> None:
             "tls-crypt-v2-client",
             str(key_path),
         ],
-        check=True,
-        capture_output=True,
+        capture=True,
     )
     key_path.chmod(0o600)
 

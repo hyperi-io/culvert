@@ -820,6 +820,24 @@ class TestRegenerateLocalCrl:
 
         return json.loads((cfg.pki_dir / "crl.pem").read_text(encoding="utf-8"))
 
+    def test_two_easyrsa_runs_never_share_the_pki(self, local_cfg, easyrsa):
+        """The server's refresh and revoke-client rewrite the same index files."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from lib.pki import regenerate_local_crl
+
+        # Fails when another run of it is still inside the PKI.
+        (easyrsa / "easyrsa").write_text(
+            '#!/bin/sh\nmkdir "$EASYRSA_PKI/busy" || exit 1\nsleep 0.3\n'
+            ': > "$EASYRSA_PKI/crl.pem"\nrmdir "$EASYRSA_PKI/busy"\n',
+            encoding="utf-8",
+        )
+
+        with ThreadPoolExecutor(2) as pool:
+            ran = list(pool.map(regenerate_local_crl, [local_cfg, local_cfg]))
+
+        assert ran == [True, True]
+
     def test_the_refresh_loop_passes_the_configured_lifetime(self, local_cfg, easyrsa):
         """A process that never initialised the PKI still gets CULVERT_CRL_DAYS."""
         from lib.pki import crl_refresher

@@ -26,8 +26,6 @@ This will:
 """
 
 import argparse
-import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,9 +49,8 @@ from lib.management import (  # noqa: E402
     kill_client_sessions,
 )
 from lib.pki import (  # noqa: E402
-    EASYRSA_DIR,
     client_tc_key_path,
-    easyrsa_env,
+    easyrsa,
     is_tc_client_key,
     legacy_client_tc_key_path,
     regenerate_local_crl,
@@ -141,21 +138,9 @@ def revoke_client(client_name: str, crl_days: int, missing_ok: bool = False) -> 
     logger.warning(f"Revoking client: {client_name}")
     logger.warning("This action cannot be undone!")
 
-    # Set up environment for easy-rsa
-    env = os.environ.copy()
-    env.update(easyrsa_env(PKI_DIR))
-
     # Revoke certificate
     logger.debug("Revoking certificate...")
-    result = subprocess.run(
-        ["./easyrsa", "revoke", client_name],
-        cwd=EASYRSA_DIR,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    result = easyrsa(PKI_DIR, "revoke", client_name, check=False)
     if result.returncode != 0:
         raise RevocationError(f"Easy-RSA did not revoke it: {result.stderr.strip()}")
 

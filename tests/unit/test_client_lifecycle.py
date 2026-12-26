@@ -77,7 +77,6 @@ def stack(tmp_path, issue_cert, easyrsa, clean_env, monkeypatch):
 
     generate = _load("generate-client.py", "generate_client_lifecycle")
     revoke = _load("revoke-client.py", "revoke_client_lifecycle")
-    monkeypatch.setattr(revoke, "EASYRSA_DIR", easyrsa)
     monkeypatch.setattr(revoke, "_wg_interface_up", lambda: False)
 
     def issue(name: str) -> None:

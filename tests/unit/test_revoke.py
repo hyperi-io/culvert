@@ -268,7 +268,6 @@ class TestOpenVpnRevocation:
     @pytest.fixture
     def alice(self, cli, easyrsa, monkeypatch):
         """An issued certificate for alice, with Easy-RSA swapped for the stand-in."""
-        monkeypatch.setattr(cli.module, "EASYRSA_DIR", easyrsa)
         issued = cli.pki / "issued"
         issued.mkdir()
         (issued / "alice.crt").write_text("cert", encoding="utf-8")

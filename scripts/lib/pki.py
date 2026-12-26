@@ -31,7 +31,7 @@ from pathlib import Path
 
 from scalo.logger import logger
 
-from lib.process import read_or_none, run, write_file_atomic
+from lib.process import exclusive_lock, read_or_none, run, write_file_atomic
 
 # Easy-RSA is not on PATH, so it is run from its install directory.
 EASYRSA_DIR = Path("/usr/share/easy-rsa")
@@ -58,6 +58,28 @@ def easyrsa_algorithm_env(key_type: str, key_size: str) -> dict[str, str]:
     if key_type == "ec":
         return {"EASYRSA_ALGO": "ec", "EASYRSA_CURVE": key_size}
     return {"EASYRSA_ALGO": "rsa", "EASYRSA_KEY_SIZE": key_size}
+
+
+def easyrsa(
+    pki_dir: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+    capture: bool = True,
+) -> subprocess.CompletedProcess:
+    """Run one Easy-RSA command, never two at once on a PKI.
+
+    The server's CRL refresh and revoke-client run in separate processes and
+    rewrite the same index and CRL.
+    """
+    with exclusive_lock(Path(pki_dir) / "easyrsa.lock"):
+        return run(
+            ["./easyrsa", *args],
+            check=check,
+            capture=capture,
+            cwd=EASYRSA_DIR,
+            env={**os.environ, **easyrsa_env(pki_dir), **(env or {})},
+        )
 
 
 def checks_crl(cfg) -> bool:
@@ -594,22 +616,17 @@ def init_pki_local(cfg) -> None:
     """Initialize local PKI with Easy-RSA."""
     logger.info("Initializing local Easy-RSA PKI...")
 
-    easyrsa = EASYRSA_DIR
-    if not easyrsa.exists():
-        logger.error(f"Easy-RSA not found at {easyrsa}")
+    if not EASYRSA_DIR.exists():
+        logger.error(f"Easy-RSA not found at {EASYRSA_DIR}")
         sys.exit(1)
 
-    # Set Easy-RSA environment
-    os.environ.update(
-        {
-            **easyrsa_env(cfg.pki_dir),
-            **easyrsa_algorithm_env(cfg.key_type, cfg.key_size),
-            "EASYRSA_REQ_CN": cfg.ca_cn,
-            "EASYRSA_CA_EXPIRE": str(cfg.ca_expire_days),
-            "EASYRSA_CERT_EXPIRE": str(cfg.cert_expire_days),
-            "EASYRSA_CRL_DAYS": str(cfg.crl_days),
-        }
-    )
+    env = {
+        **easyrsa_algorithm_env(cfg.key_type, cfg.key_size),
+        "EASYRSA_REQ_CN": cfg.ca_cn,
+        "EASYRSA_CA_EXPIRE": str(cfg.ca_expire_days),
+        "EASYRSA_CERT_EXPIRE": str(cfg.cert_expire_days),
+        "EASYRSA_CRL_DAYS": str(cfg.crl_days),
+    }
 
     # `easyrsa init-pki` is deliberately NOT run. All it creates is the three
     # directories below, and it insists on REMOVING the PKI directory first -
@@ -635,18 +652,18 @@ def init_pki_local(cfg) -> None:
     # Risk accepted: the CA key is stored unencrypted, because the CRL refresh
     # signs with it unattended every crl_refresh_hours. External PKI
     # (CULVERT_PKI_MODE=external) keeps the CA key off this server.
-    run(["./easyrsa", "build-ca", "nopass"], cwd=easyrsa)
+    easyrsa(cfg.pki_dir, "build-ca", "nopass", env=env, capture=False)
 
     # Generate server cert
-    os.environ["EASYRSA_REQ_CN"] = cfg.server_cn
-    run(["./easyrsa", "gen-req", "server", "nopass"], cwd=easyrsa)
-    run(["./easyrsa", "sign-req", "server", "server"], cwd=easyrsa)
+    env["EASYRSA_REQ_CN"] = cfg.server_cn
+    easyrsa(cfg.pki_dir, "gen-req", "server", "nopass", env=env, capture=False)
+    easyrsa(cfg.pki_dir, "sign-req", "server", "server", env=env, capture=False)
 
     # Generate tls-crypt-v2 key
     generate_tc_key(cfg.pki_dir)
 
     # Generate CRL
-    run(["./easyrsa", "gen-crl"], cwd=easyrsa)
+    easyrsa(cfg.pki_dir, "gen-crl", env=env, capture=False)
 
     for key in (cfg.pki_dir / "private").glob("*.key"):
         key.chmod(0o600)
@@ -761,16 +778,10 @@ def regenerate_local_crl(cfg) -> bool:
     Shared by the server's refresh loop, update-crl and revoke-client. Reads
     cfg.pki_dir and cfg.crl_days.
     """
-    env = {
-        **os.environ,
-        **easyrsa_env(cfg.pki_dir),
-        # Passed on every run: a process that did not initialise the PKI has no
-        # EASYRSA_CRL_DAYS, and Easy-RSA then falls back to its own 180 days.
-        "EASYRSA_CRL_DAYS": str(cfg.crl_days),
-    }
-    result = run(
-        ["./easyrsa", "gen-crl"], check=False, capture=True, cwd=EASYRSA_DIR, env=env
-    )
+    # Passed on every run: a process that did not initialise the PKI has no
+    # EASYRSA_CRL_DAYS, and Easy-RSA then falls back to its own 180 days.
+    env = {"EASYRSA_CRL_DAYS": str(cfg.crl_days)}
+    result = easyrsa(cfg.pki_dir, "gen-crl", env=env, check=False)
     if result.returncode == 0:
         # gen-crl creates a missing crl.pem as 0600, which OpenVPN cannot read
         # once it has dropped to nobody.
