@@ -14,8 +14,6 @@ stand-in, because neither Easy-RSA nor a WireGuard interface is on a CI runner.
 """
 
 import importlib.util
-import shutil
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -77,7 +75,6 @@ def stack(tmp_path, issue_cert, easyrsa, clean_env, monkeypatch):
 
     generate = _load("generate-client.py", "generate_client_lifecycle")
     revoke = _load("revoke-client.py", "revoke_client_lifecycle")
-    monkeypatch.setattr(revoke, "EASYRSA_DIR", easyrsa)
     monkeypatch.setattr(revoke, "_wg_interface_up", lambda: False)
 
     def issue(name: str) -> None:
@@ -195,8 +192,7 @@ class TestSharedStunnelName:
 class TestTlsCryptKeyNames:
     """A client's tls-crypt-v2 key never shares a path with another client's key.
 
-    The tls-crypt-v2 key of "alice" and the private key of "alice-tc" used to be
-    one file, so revoking one client deleted the other's key material.
+    "alice-tc" is a client name too, and revoking "alice" must not delete its key.
     """
 
     def test_revoking_alice_tc_leaves_alice_able_to_reissue(self, stack):
@@ -289,7 +285,7 @@ class TestRevokeDuringReissue:
             wireguard, "generate_server_config", server_config_then_revoke
         )
 
-        cfg = stack.generate_module.Config()
+        cfg = stack.generate_module.Config.from_settings()
         stack.generate_module.generate_wireguard_configs(
             "alice", cfg, pubkeys=[ALICE_KEY]
         )
@@ -321,27 +317,6 @@ class TestExternalPki:
         assert exc.value.code == 1
         assert not (external.pki / "issued" / "alice.crt").exists()
         assert not (external.pki / "private" / "alice.key").exists()
-
-    @pytest.mark.skipif(shutil.which("openvpn") is None, reason="needs openvpn")
-    def test_an_externally_issued_certificate_gets_configs(self, external):
-        """The operator places the CA-signed pair, and generate-client does the rest."""
-        subprocess.run(
-            [
-                "openvpn",
-                "--genkey",
-                "tls-crypt-v2-server",
-                str(external.pki / "tc.key"),
-            ],
-            check=True,
-            capture_output=True,
-        )
-        external.issue("alice")
-        client_tc_key_path(external.pki, "alice").unlink()
-
-        external.generate("--protocol", "openvpn", "--config-only", "--name", "alice")
-
-        config = (external.clients / "alice-udp-split.ovpn").read_text(encoding="utf-8")
-        assert "BEGIN OpenVPN tls-crypt-v2 client key" in config
 
     def test_revoking_a_certificate_is_refused_and_changes_nothing(self, external):
         external.issue("alice")

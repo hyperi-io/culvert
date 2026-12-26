@@ -38,12 +38,14 @@ There are two workflows: `ci.yml` (the main pipeline, delegating to the shared h
 
 | Trigger | Action |
 |---|---|
-| Pull request to main | Lint, test, e2e and amd64 image build, no push |
-| Push to main, no `Release: true` trailer | Validate-only: no tag, no publish |
-| Push to main with a `Release: true` trailer | Semantic-release, multi-arch build, push to GHCR |
+| Pull request to main | e2e, then lint, test and amd64 image build, no push |
+| Push to main, no `Release: true` trailer | Validate-only: no e2e, no tag, no publish |
+| Push to main with a `Release: true` trailer | e2e, then semantic-release, multi-arch build, push to GHCR |
 | `workflow_dispatch` (`from-head=true`) | Same publish path, triggered by hand |
-| Dependency Check (weekly, Mon 09:00 UTC) | PR when the pinned `openvpn-auth-oauth2` is behind |
+| Dependency Check (weekly, Mon 09:00 UTC) | PR when a pinned binary is behind |
 
-The `e2e` job runs the kernel firewall, WireGuard, server start and OIDC sign-in tests.
+A pinned binary is `openvpn-auth-oauth2` or `wstunnel`, and a release counts once it has waited 7 days.
+
+The `e2e` job runs the whole e2e tier as two legs side by side, and one of them also runs the OpenBao PKI fetch. The matrix in `.github/workflows/ci.yml` names the tests in each.
 
 A release pushes the image as `vX.Y.Z`, `latest` and `sha-<first 8 hex of the commit>`, and the Helm chart as `oci://ghcr.io/hyperi-io/charts/culvert` at `X.Y.Z`. [supply-chain.md](supply-chain.md) lists where each third-party binary comes from.

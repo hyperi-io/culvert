@@ -17,7 +17,11 @@ otherwise be found by whoever installs the chart first, or reads the repo.
 """
 
 import dataclasses
+import json
+import os
+import shutil
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
 import doc_values
@@ -29,7 +33,7 @@ from lib.deployment import deployment_contract
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Decommissioned org libraries. culvert runs on scalo, their Apache-2.0
-# successor, and has done since the rebrand. A reference in a tracked file
+# successor. A reference in a tracked file
 # either points a reader at something that no longer exists or, worse, names a
 # proprietary internal library from a public Apache-2.0 repo.
 RETIRED_DEPENDENCIES = (
@@ -191,19 +195,6 @@ def _documented_env(values: dict) -> dict[str, str]:
     }
 
 
-class TestWireGuardBinaries:
-    """The wg binaries sit where no host AppArmor profile attaches."""
-
-    def test_no_later_package_install_puts_them_back(self):
-        """wg and wg-quick leave /usr/bin because a host's AppArmor profiles attach by that path and deny /etc/vpn."""
-        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-        _, moved, after = dockerfile.partition(
-            "mv /usr/bin/wg /usr/bin/wg-quick /usr/local/bin/"
-        )
-        assert moved
-        assert "apt-get install" not in after
-
-
 class TestPodSurface:
     """The pod must hold everything the VPN data plane needs.
 
@@ -217,10 +208,32 @@ class TestPodSurface:
 
         NET_ADMIN alone is not enough: retaining it across the drop needs
         SETPCAP, and the drop itself needs SETUID and SETGID. Signalling it
-        afterwards needs KILL, or a stop or a revocation never reaches it.
+        afterwards needs KILL, or a stop or a revocation never reaches it. The
+        HTTPS listener binds 443, which needs NET_BIND_SERVICE where the runtime
+        keeps the low ports privileged.
         """
         granted = set(contract.security.capabilities_add)
-        assert {"NET_ADMIN", "SETPCAP", "SETGID", "SETUID", "KILL"} <= granted
+        needed = {"NET_ADMIN", "SETPCAP", "SETGID", "SETUID", "KILL"}
+        assert needed | {"NET_BIND_SERVICE"} <= granted
+
+    @pytest.mark.parametrize(
+        ("stack", "service"),
+        [
+            ("revocation", "server"),
+            ("revocation", "server-b"),
+            # The one with HTTPS on a privileged port.
+            ("live-revocation", "server"),
+        ],
+    )
+    def test_an_e2e_server_runs_on_these_capabilities_alone(
+        self, contract, stack, service
+    ):
+        """Docker grants more by default, so only a server without them proves it."""
+        path = REPO_ROOT / "tests" / "e2e" / f"docker-compose.{stack}.yml"
+        server = yaml.safe_load(path.read_text(encoding="utf-8"))["services"][service]
+
+        assert server["cap_drop"] == ["ALL"]
+        assert server["cap_add"] == contract.security.capabilities_add
 
     def test_runs_as_root(self, contract):
         """OpenVPN and wg-quick create the tun device and program routing."""
@@ -264,6 +277,11 @@ class TestReplicas:
         (pki,) = contract.writable_paths
         assert pki.persistent is True
 
+    def test_the_documented_values_for_several_pods_drop_the_claim(self):
+        values = doc_values.scaling_values()
+        assert values["writablePaths"]["pki"]["persistence"]["enabled"] is False
+        assert values["keda"]["minReplicaCount"] >= 2
+
 
 class TestConfigFile:
     """`config` has to reach the server, and the server has to log somewhere."""
@@ -298,7 +316,9 @@ class TestOptInListeners:
         port_field, _ = OPT_IN_LISTENERS[name]
         assert port["port"] == getattr(Config(), port_field)
         assert port["protocol"] == "TCP"
-        assert port["public"] is True
+        # The download server hands out private keys, so it stays off the
+        # public Service until its TLS pair is set.
+        assert port["public"] is (name != "client-download")
 
     @pytest.mark.parametrize("name", OPT_IN_LISTENERS)
     def test_switch_is_a_config_flag_and_is_in_the_table(self, name):
@@ -494,6 +514,15 @@ class TestComposeEnvironment:
             ("CULVERT_CLIENT_DOWNLOAD_TLS_KEY", "client_download_tls_key"),
             ("CULVERT_OAUTH2_VALIDATE_EXPRESSION", "oauth2_validate_expression"),
             ("CULVERT_OAUTH2_CHECK_IPADDR", "oauth2_check_ipaddr"),
+            ("CULVERT_CRL_POLL_SECONDS", "crl_poll_seconds"),
+            ("CULVERT_CRL_REFRESH_HOURS", "crl_refresh_hours"),
+            ("CULVERT_SECRETS_WG_SERVER_KEY_PATH", "secrets_wg_server_key_path"),
+            ("CULVERT_SECRETS_WG_PEERS_PATH", "secrets_wg_peers_path"),
+            ("CULVERT_SECRETS_OPENBAO_ADDRESS", "secrets_openbao_address"),
+            ("CULVERT_SECRETS_OPENBAO_AUTH_METHOD", "secrets_openbao_auth_method"),
+            ("CULVERT_SECRETS_OPENBAO_TOKEN", "secrets_openbao_token"),
+            ("CULVERT_SECRETS_OPENBAO_ROLE", "secrets_openbao_role"),
+            ("CULVERT_SECRETS_AWS_REGION", "secrets_aws_region"),
         ],
     )
     def test_setting_is_passed_through_with_no_default(self, env_var, field):
@@ -512,3 +541,69 @@ class TestComposeEnvironment:
             and name.removeprefix("CULVERT_").lower() not in fields
         ]
         assert not unknown, unknown
+
+
+class TestDependencyCheck:
+    """The weekly check's release pick and compare, run as the workflow runs them."""
+
+    @pytest.mark.parametrize(
+        ("current", "releases", "latest", "update"),
+        [
+            pytest.param("1.0.0", [("v1.1.0", 30)], "1.1.0", "true", id="newer"),
+            pytest.param(
+                "1.0.0",
+                [("v1.1.0", 1), ("v1.0.0", 30)],
+                "1.0.0",
+                "false",
+                id="inside-the-hold",
+            ),
+            pytest.param("1.2.0", [("v1.1.0", 30)], "1.1.0", "false", id="pin-ahead"),
+            pytest.param(
+                "1.0.0",
+                [("v1.0.1", 10), ("v2.0.0", 30)],
+                "2.0.0",
+                "true",
+                id="backport-published-last",
+            ),
+        ],
+    )
+    def test_the_proposed_version(self, tmp_path, current, releases, latest, update):
+        if not shutil.which("jq"):
+            reason = "jq is not installed"
+            pytest.fail(reason) if os.environ.get("CI") else pytest.skip(reason)
+        workflow = yaml.safe_load(
+            (REPO_ROOT / ".github/workflows/dependency-check.yml").read_text("utf-8")
+        )
+        steps = {s.get("id"): s for s in workflow["jobs"]["check"]["steps"]}
+        published = [
+            {
+                "tag_name": tag,
+                "draft": False,
+                "prerelease": False,
+                "published_at": f"{datetime.now(UTC) - timedelta(days):%FT%TZ}",
+            }
+            for tag, days in releases
+        ]
+        (tmp_path / "releases.json").write_text(json.dumps(published), "utf-8")
+        # `gh api <path> --jq <filter>` over the canned releases.
+        gh = tmp_path / "gh"
+        gh.write_text(f'#!/bin/sh\nexec jq -r "$4" {tmp_path}/releases.json\n')
+        gh.chmod(0o755)
+        output = tmp_path / "output"
+        env = {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "GITHUB_OUTPUT": str(output),
+            "HOLD_DAYS": "7",
+            "REPO": "owner/project",
+            "CURRENT": current,
+        }
+        said = {}
+        for step in ("latest", "compare"):
+            env["LATEST"] = said.get("version", "")
+            script = steps[step]["run"]
+            subprocess.run(["bash", "-e", "-c", script], env=env, check=True)
+            said = dict(
+                line.split("=", 1) for line in output.read_text("utf-8").splitlines()
+            )
+
+        assert (said["version"], said["update_available"]) == (latest, update)

@@ -15,11 +15,10 @@ run and want the containers, volumes, networks, pods and Helm release gone NOW,
 without waiting for the next run to do it.
 
     python3 tests/cleanup.py                 # every tier
-    python3 tests/cleanup.py docker          # e2e compose stacks only
-    python3 tests/cleanup.py integration     # BATS integration containers only
+    python3 tests/cleanup.py docker          # compose stacks only
     python3 tests/cleanup.py k8s             # cluster objects only
 
-The docker and k8s cleanups are the same code the test run uses, imported
+The e2e and k8s cleanups are the same code the test run uses, imported
 rather than reimplemented, so they cannot drift from what the fixtures do.
 """
 
@@ -33,10 +32,7 @@ from pathlib import Path
 from types import ModuleType
 
 TESTS_DIR = Path(__file__).resolve().parent
-
-# The BATS tier names containers directly rather than through compose, so it is
-# swept by name prefix instead of by a compose project label.
-INTEGRATION_PREFIX = "culvert-test-integration"
+OPENBAO_STACK = TESTS_DIR / "integration" / "docker-compose.openbao.yml"
 
 
 def _load(name: str, path: Path) -> ModuleType:
@@ -55,45 +51,13 @@ def _load(name: str, path: Path) -> ModuleType:
 
 
 def clean_docker() -> None:
-    """Tear down both compose stacks and remove anything named for the tier."""
+    """Tear down the compose stacks and remove anything named for them."""
     sys.path[:0] = [str(TESTS_DIR), str(TESTS_DIR / "e2e")]
     e2e = _load("culvert_e2e_conftest", TESTS_DIR / "e2e" / "conftest.py")
     e2e.tidy_all()
+    down = ["docker", "compose", "-f", str(OPENBAO_STACK), "down", "-v"]
+    subprocess.run([*down, "--remove-orphans"], check=False, timeout=120)
     print("docker: compose stacks down, tier-named containers/volumes/networks removed")
-
-
-def clean_integration() -> None:
-    """Remove the containers, volumes and network the BATS tier creates."""
-    sweeps = (
-        # -v: anonymous volumes are hash-named, so the name sweep below misses them.
-        (["docker", "ps", "-aq"], ["docker", "rm", "-fv"]),
-        (["docker", "volume", "ls", "-q"], ["docker", "volume", "rm", "-f"]),
-        (["docker", "network", "ls", "-q"], ["docker", "network", "rm"]),
-    )
-    removed = 0
-    for list_cmd, remove_cmd in sweeps:
-        listing = subprocess.run(
-            [*list_cmd, "--filter", f"name={INTEGRATION_PREFIX}"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=60,
-        )
-        ids = listing.stdout.split()
-        if ids:
-            removed += len(ids)
-            subprocess.run(
-                [*remove_cmd, *ids],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=120,
-            )
-    print(f"integration: removed {removed} object(s) named {INTEGRATION_PREFIX}*")
 
 
 def clean_k8s() -> None:
@@ -113,7 +77,6 @@ def clean_k8s() -> None:
 
 CLEANERS = {
     "docker": clean_docker,
-    "integration": clean_integration,
     "k8s": clean_k8s,
 }
 

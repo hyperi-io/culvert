@@ -16,13 +16,17 @@ on a CI runner, and the part that differs between clients is the config text.
 import importlib.util
 import re
 import stat
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from lib import openvpn
+from lib.config import Config
 from lib.pki import client_tc_key_path
+from scalo.logger import logger
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "generate-client.py"
 
@@ -112,13 +116,15 @@ def run(tmp_path, pki, clean_env, monkeypatch):
     wg_conf = tmp_path / "server" / "wg0.conf"
     wg_conf.parent.mkdir()
 
-    class TmpConfig(module.Config):
-        def __init__(self):
-            super().__init__()
-            self.pki_dir = pki.dir
-            self.wg_conf = wg_conf
+    real_from_settings = Config.from_settings
 
-    monkeypatch.setattr(module, "Config", TmpConfig)
+    def from_settings():
+        cfg = real_from_settings()
+        cfg.pki_dir = pki.dir
+        cfg.wg_conf = wg_conf
+        return cfg
+
+    monkeypatch.setattr(Config, "from_settings", staticmethod(from_settings))
     return Runner(module, tmp_path / "clients", wg_conf, monkeypatch)
 
 
@@ -135,13 +141,17 @@ class TestOpenVpnConfigs:
 
     def test_configs_embed_the_client_material(self, run, pki):
         out = run("--protocol", "openvpn", "--config-only", "--name", CLIENT)
-        text = (out / f"{CLIENT}-udp-split.ovpn").read_text(encoding="utf-8")
 
-        assert f"<ca>\n{pki.ca_cert_pem}</ca>" in text
-        assert f"<cert>\n{pki.client_cert_pem}</cert>" in text
-        assert f"<tls-crypt-v2>\n{TC_KEY}</tls-crypt-v2>" in text
-        assert "BEGIN PRIVATE KEY" in text
-        assert f"verify-x509-name {SERVER_CN} name" in text
+        for path in sorted(out.glob("*.ovpn")):
+            text = path.read_text(encoding="utf-8")
+            assert f"<ca>\n{pki.ca_cert_pem}</ca>" in text, path.name
+            assert f"<cert>\n{pki.client_cert_pem}</cert>" in text, path.name
+            assert f"<tls-crypt-v2>\n{TC_KEY}</tls-crypt-v2>" in text, path.name
+            assert "BEGIN PRIVATE KEY" in text, path.name
+            assert f"verify-x509-name {SERVER_CN} name" in text, path.name
+            lines = text.splitlines()
+            for directive in ("client", "tls-version-min 1.3", "cipher AES-256-GCM"):
+                assert directive in lines, path.name
 
     def test_certificate_text_dump_is_not_embedded(self, run):
         """Only the PEM block goes in. The dump above it is not a certificate."""
@@ -236,6 +246,10 @@ class TestProxyMode:
             assert "http-proxy" not in text
             assert "remote 127.0.0.1 1195 tcp" in text
             assert "PROXY MODE" in text
+            assert ("redirect-gateway" in text) is (mode == "full")
+        # The direct configs beside them are not marked as going through one.
+        direct = (out / f"{CLIENT}-https-split.ovpn").read_text(encoding="utf-8")
+        assert "PROXY MODE" not in direct
 
     def test_stunnel_connects_through_the_proxy(self, run):
         out = run(
@@ -540,7 +554,7 @@ class TestRefusals:
         assert (pki.dir / "issued" / f"{CLIENT}.crt").read_bytes() == before
 
     def test_unknown_listener_is_a_programming_error(self, run, tmp_path):
-        cfg = run.module.Config()
+        cfg = Config.from_settings()
         with pytest.raises(ValueError, match="Unknown protocol"):
             run.module.generate_ovpn_config(
                 CLIENT, "split", tmp_path / "x.ovpn", "sctp", cfg
@@ -642,7 +656,9 @@ class TestSharedWireGuardKey:
         "args",
         [
             pytest.param(("--protocol", "wireguard"), id="wireguard"),
-            pytest.param((), id="all"),
+            # Without --config-only, external PKI stops an `all` run before the
+            # WireGuard guard matters.
+            pytest.param(("--config-only",), id="all"),
             pytest.param(
                 ("--protocol", "wireguard", "--pubkey", PUBKEY_1), id="pubkey"
             ),
@@ -659,6 +675,39 @@ class TestSharedWireGuardKey:
     def test_openvpn_files_are_still_issued(self, shared):
         out = shared("--protocol", "openvpn", "--config-only", "--name", CLIENT)
         assert (out / f"{CLIENT}-udp-split.ovpn").is_file()
+
+    @pytest.mark.parametrize("issued", [True, False], ids=["issued", "not-issued"])
+    def test_a_server_start_still_gets_them(
+        self, shared, pki, monkeypatch, tmp_path, issued
+    ):
+        """auto_generate_clients asks for nothing generate-client refuses."""
+        # The server names its own client after its CN, and has no CA key to sign one.
+        monkeypatch.setenv("CULVERT_SERVER_CN", CLIENT)
+        if not issued:
+            (pki.dir / "issued" / f"{CLIENT}.crt").unlink()
+        clients = tmp_path / "mounted"
+        clients.mkdir()
+        ran = []
+
+        def in_process(command, **_kwargs):
+            ran.append(command)
+            code = 0
+            try:
+                shared(*command[1:])
+            except SystemExit:
+                code = 1
+            return subprocess.CompletedProcess(command, code, "", "")
+
+        monkeypatch.setattr(openvpn, "CLIENTS_DIR", clients)
+        monkeypatch.setattr(openvpn, "run", in_process)
+        cfg = Config.from_settings()
+        cfg.pki_dir, cfg.protocol = pki.dir, "both"
+
+        openvpn.auto_generate_clients(cfg)
+
+        assert (clients / f"{CLIENT}-udp-split.ovpn").is_file() is issued
+        assert len(ran) == issued
+        assert not list(clients.rglob("wg*.conf"))
 
 
 class TestResultLine:
@@ -746,6 +795,9 @@ def test_wireguard_pubkey_validation(key, ok):
         ("h:", False),
         (":80", False),
         ("h:123456", False),
+        ("h:65535", True),
+        ("h:65536", False),
+        ("h:0", False),
         ("a" * 254 + ":80", False),
         ("h:80 extra", False),
     ],
@@ -753,3 +805,20 @@ def test_wireguard_pubkey_validation(key, ok):
 def test_proxy_validation(proxy, ok):
     """A proxy reaches the client config as one host:port line."""
     assert _module().validate_proxy(proxy) is ok
+
+
+def test_a_failed_signing_leaves_no_key_to_block_the_retry(
+    run, pki, easyrsa, monkeypatch
+):
+    monkeypatch.setenv("FAKE_EASYRSA_FAIL", "sign-req")
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="ERROR", format="{message}")
+    try:
+        with pytest.raises(SystemExit):
+            run.module.generate_certificate("carol", 30, pki.dir)
+    finally:
+        logger.remove(sink)
+
+    assert "sign-req failed: Easy-RSA error" in "".join(lines)
+    assert not (pki.dir / "private" / "carol.key").exists()
+    assert not (pki.dir / "reqs" / "carol.req").exists()

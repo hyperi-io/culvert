@@ -13,7 +13,6 @@ Merges key management, IP allocation, config generation, and
 interface lifecycle into a single module.
 """
 
-import fcntl
 import ipaddress
 import json
 import re
@@ -21,28 +20,21 @@ import subprocess
 import sys
 from collections import deque
 from collections.abc import Iterable
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scalo.logger import logger
 
-from lib.process import write_file_atomic, write_secret
+from lib.process import (
+    exclusive_lock,
+    run,
+    wg_show,
+    write_file_atomic,
+    write_secret,
+)
 
 if TYPE_CHECKING:
     from lib.wg_shared import LiveIdentity
-
-
-@contextmanager
-def _exclusive(lock_path: Path):
-    """Hold an exclusive flock on lock_path, across processes."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "w", encoding="utf-8") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lf, fcntl.LOCK_UN)
 
 
 def _alloc_lock(wg_dir: Path):
@@ -51,7 +43,7 @@ def _alloc_lock(wg_dir: Path):
     Concurrent generate-client / revoke-client runs would otherwise race and
     double-allocate an IP or clobber the peer list.
     """
-    return _exclusive(wg_dir / "allocations.lock")
+    return exclusive_lock(wg_dir / "allocations.lock")
 
 
 def peer_lifecycle_lock(pki_dir: Path):
@@ -61,7 +53,7 @@ def peer_lifecycle_lock(pki_dir: Path):
     issuer that read a peer just before a revoke would otherwise write the
     revoked key back into wg0.conf and the running interface.
     """
-    return _exclusive(pki_dir / "wireguard" / "lifecycle.lock")
+    return exclusive_lock(pki_dir / "wireguard" / "lifecycle.lock")
 
 
 # ---------------------------------------------------------------------------
@@ -83,11 +75,6 @@ def peer_id(client_name: str, slot: int) -> str:
     [a-zA-Z0-9_-].
     """
     return client_name if slot == 1 else f"{client_name}.{slot}"
-
-
-def peer_ids(client_name: str, slots: int) -> list[str]:
-    """Peer identities for every slot a client is issued."""
-    return [peer_id(client_name, n) for n in range(1, slots + 1)]
 
 
 def slot_infix(slot: int) -> str:
@@ -156,6 +143,15 @@ def existing_peer_ids(pki_dir: Path, client_name: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def derive_public_key(private_key: str) -> str:
+    """Derive the public key, with the private one on stdin and never in argv."""
+    return (
+        subprocess.check_output(["wg", "pubkey"], input=private_key.encode())
+        .decode()
+        .strip()
+    )
+
+
 def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
     """Generate server keypair if not exists. Returns (private_key, public_key)."""
     wg_dir = pki_dir / "wireguard"
@@ -173,11 +169,7 @@ def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
     (wg_dir / "peers").mkdir(exist_ok=True)
 
     private = subprocess.check_output(["wg", "genkey"]).decode().strip()
-    public = (
-        subprocess.check_output(["wg", "pubkey"], input=private.encode())
-        .decode()
-        .strip()
-    )
+    public = derive_public_key(private)
 
     write_secret(priv_path, private + "\n")
     pub_path.write_text(public + "\n")
@@ -189,12 +181,7 @@ def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
 def generate_client_keys() -> tuple[str, str]:
     """Generate a client keypair. Returns (private_key, public_key)."""
     private = subprocess.check_output(["wg", "genkey"]).decode().strip()
-    public = (
-        subprocess.check_output(["wg", "pubkey"], input=private.encode())
-        .decode()
-        .strip()
-    )
-    return private, public
+    return private, derive_public_key(private)
 
 
 def load_or_generate_client_keys(
@@ -217,11 +204,7 @@ def load_or_generate_client_keys(
 
     if not rotate and key_path.exists():
         private = key_path.read_text().strip()
-        public = (
-            subprocess.check_output(["wg", "pubkey"], input=private.encode())
-            .decode()
-            .strip()
-        )
+        public = derive_public_key(private)
         # Rewrite the .pub from the private key so a missing or stale public
         # half self-heals rather than desyncing from the peer.
         pub_path.write_text(public + "\n")
@@ -300,16 +283,8 @@ def check_kernel_module() -> bool:
     if Path("/sys/module/wireguard").exists():
         return True
     try:
-        subprocess.run(
-            ["ip", "link", "add", "wg-test", "type", "wireguard"],
-            check=True,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["ip", "link", "del", "wg-test"],
-            check=True,
-            capture_output=True,
-        )
+        run(["ip", "link", "add", "wg-test", "type", "wireguard"], capture=True)
+        run(["ip", "link", "del", "wg-test"], capture=True)
         return True
     except subprocess.CalledProcessError, FileNotFoundError:
         return False
@@ -395,6 +370,9 @@ def render_server_config(
         f"ListenPort = {listen_port}",
         f"PrivateKey = {private_key}",
         f"MTU = {mtu}",
+        # wg-quick runs this before it loads a peer, so no wg0 with peers goes
+        # unmarked. A later start finds wg0 by the mark.
+        f"PreUp = ip link set dev %i alias {INTERFACE_ALIAS}",
     ]
 
     if post_up:
@@ -521,18 +499,30 @@ def generate_https_tunnel_client_config(
     # wstunnel accepts any certificate unless verification is asked for.
     tls_flags = " --tls-verify-certificate"
     if tls_server_name and tls_server_name != server_endpoint:
-        tls_flags += f" --tls-sni-override {tls_server_name}"
+        tls_flags += f" --tls-sni-override '{tls_server_name}'"
+    # Every value is single-quoted, so no shell expands or globs one. None of
+    # them can hold a quote.
+    command = (
+        "wstunnel client"
+        f" -L 'udp://127.0.0.1:51820:127.0.0.1:{server_port}'"
+        f"{tls_flags}"
+        f" 'wss://{server_endpoint}:{wstunnel_port}'"
+    )
+    # In the environment, so the secret stays out of the client's process list.
+    posix, powershell = command, command
     if path_prefix:
-        tls_flags += f" --http-upgrade-path-prefix {path_prefix}"
+        secret = f"WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX='{path_prefix}'"
+        posix = f"{secret} {command}"
+        powershell = f"$env:{secret}; {command}"
 
     header = [
         "# WireGuard over HTTPS (wstunnel required)",
         "#",
-        "# Start wstunnel before activating this WireGuard config:",
-        f"#   wstunnel client"
-        f" -L udp://127.0.0.1:51820:127.0.0.1:{server_port}"
-        f"{tls_flags}"
-        f" wss://{server_endpoint}:{wstunnel_port}",
+        "# Start wstunnel before activating this WireGuard config.",
+        "# Linux and macOS:",
+        f"#   {posix}",
+        "# Windows PowerShell:",
+        f"#   {powershell}",
         "#",
         "# The WireGuard Endpoint below connects to the local wstunnel listener.",
         "# wstunnel carries the UDP tunnel inside WebSocket/TLS, so it travels",
@@ -580,6 +570,32 @@ def generate_https_tunnel_client_config(
 # Interface lifecycle (used by entrypoint)
 # ---------------------------------------------------------------------------
 
+# The alias wg0.conf puts on wg0. The kernel keeps it with the interface.
+INTERFACE_ALIAS = "culvert"
+
+
+def write_server_config(cfg, private_key: str) -> None:
+    """Write wg0.conf from the peers this server has issued.
+
+    It goes to cfg.wg_conf, the file the server loads, with the operator's
+    PostUp and PostDown hooks. Written elsewhere a new peer can't connect and a
+    revoked one comes back on restart, and without the hooks the next wg-quick
+    up drops the operator's rules. Call it under peer_lifecycle_lock.
+    """
+    wg_dir = cfg.pki_dir / "wireguard"
+    content = generate_server_config(
+        private_key=private_key,
+        network=cfg.wg_network,
+        listen_port=cfg.wg_port,
+        mtu=cfg.wg_mtu,
+        peers_dir=wg_dir / "peers",
+        alloc_file=wg_dir / "allocations.json",
+        post_up=cfg.wg_post_up,
+        post_down=cfg.wg_post_down,
+    )
+    # wg0.conf embeds the server private key - 0600 from creation.
+    write_secret(cfg.wg_conf, content)
+
 
 def setup_wireguard(cfg) -> LiveIdentity | None:
     """Set up WireGuard interface and configuration.
@@ -600,26 +616,10 @@ def setup_wireguard(cfg) -> LiveIdentity | None:
 
         return setup_shared_wireguard(cfg)
 
-    peers_dir = cfg.pki_dir / "wireguard" / "peers"
-    alloc_file = cfg.pki_dir / "wireguard" / "allocations.json"
-
     with peer_lifecycle_lock(cfg.pki_dir):
         server_priv, server_pub = generate_server_keys(cfg.pki_dir)
         logger.info(f"WireGuard server public key: {server_pub}")
-
-        config_content = generate_server_config(
-            private_key=server_priv,
-            network=cfg.wg_network,
-            listen_port=cfg.wg_port,
-            mtu=cfg.wg_mtu,
-            peers_dir=peers_dir,
-            alloc_file=alloc_file,
-            post_up=cfg.wg_post_up,
-            post_down=cfg.wg_post_down,
-        )
-
-        # wg0.conf embeds the server private key - 0600 from creation.
-        write_secret(cfg.wg_conf, config_content)
+        write_server_config(cfg, server_priv)
     logger.info(f"WireGuard config written to {cfg.wg_conf}")
 
 
@@ -644,7 +644,7 @@ def sync_running_interface(conf_path: Path) -> bool:
 
     """
     try:
-        shown = subprocess.run(["wg", "show", "wg0"], capture_output=True)
+        shown = wg_show()
     except FileNotFoundError:
         logger.debug("wg is not installed - no WireGuard interface to sync")
         return False
@@ -652,13 +652,7 @@ def sync_running_interface(conf_path: Path) -> bool:
         logger.debug("WireGuard interface wg0 is not up - nothing to sync")
         return False
 
-    stripped = subprocess.run(
-        ["wg-quick", "strip", str(conf_path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    stripped = run(["wg-quick", "strip", str(conf_path)], check=False, capture=True)
     if stripped.returncode != 0:
         raise WireGuardSyncError(
             f"could not read {conf_path}: {stripped.stderr.strip()}"
@@ -666,13 +660,11 @@ def sync_running_interface(conf_path: Path) -> bool:
 
     # The stripped form carries the server private key, and some hosts' AppArmor
     # stops wg opening a key file by path, so it goes in on stdin.
-    result = subprocess.run(
+    result = run(
         ["wg", "syncconf", "wg0", "/dev/stdin"],
-        input=stripped.stdout,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        check=False,
+        capture=True,
+        stdin_text=stripped.stdout,
     )
 
     if result.returncode != 0:
@@ -683,16 +675,84 @@ def sync_running_interface(conf_path: Path) -> bool:
     return True
 
 
+def _interface_alias() -> str | None:
+    """Return wg0's alias, empty when it has none, or None when there is no wg0."""
+    try:
+        shown = run(
+            ["ip", "-j", "link", "show", "dev", "wg0"], check=False, capture=True
+        )
+    except FileNotFoundError:
+        return None
+    if shown.returncode != 0:
+        return None
+    return json.loads(shown.stdout)[0].get("ifalias", "")
+
+
+def _delete_interface() -> None:
+    """Delete wg0, exiting when the kernel keeps it."""
+    removed = run(["ip", "link", "del", "dev", "wg0"], check=False, capture=True)
+    if removed.returncode != 0:
+        logger.error(f"Could not remove wg0: {removed.stderr.strip()}")
+        sys.exit(1)
+
+
+def _public_key_in(path: Path) -> str | None:
+    """Return the public key for the private key in path, or None without one."""
+    try:
+        return derive_public_key(path.read_text(encoding="utf-8").strip())
+    except OSError, UnicodeDecodeError, subprocess.CalledProcessError:
+        return None
+
+
+def _holds_server_key(cfg) -> bool:
+    """Whether wg0 runs on a private key this server has kept."""
+    shown = wg_show("public-key")
+    if shown.returncode != 0:
+        return False
+    own = cfg.pki_dir / "wireguard"
+    return any(
+        _public_key_in(path) == shown.stdout.strip()
+        for path in (own / "server_private.key", own / "shared" / "server.key")
+    )
+
+
+def remove_marked_interface() -> None:
+    """Delete the wg0 an earlier run marked as culvert's.
+
+    A network namespace can outlive the server, as a pod's does, and the kernel
+    goes on serving the old peers. This takes no settings, so a start that fails
+    to load them serves nothing either. No setting renames wg0.
+    """
+    if _interface_alias() == INTERFACE_ALIAS:
+        logger.warning("Removing the wg0 interface an earlier run left behind")
+        _delete_interface()
+
+
+def remove_leftover_interface(cfg) -> None:
+    """Deal with a wg0 that carries no mark, as an earlier release left it.
+
+    It goes when it holds this server's key. Any other wg0 stops a WireGuard
+    start and is otherwise left alone.
+    """
+    if _interface_alias() is None:
+        return
+    if _holds_server_key(cfg):
+        logger.warning("Removing the wg0 interface an earlier run left behind")
+        _delete_interface()
+    elif cfg.protocol in ("wireguard", "both"):
+        logger.error(
+            "A wg0 interface that culvert can't identify as its own already exists."
+            " It is still up and still serving its peers. Remove it with"
+            " `ip link del dev wg0` in this network namespace, or recreate the"
+            " namespace."
+        )
+        sys.exit(1)
+
+
 def start_wireguard(cfg) -> None:
     """Start the WireGuard interface using wg-quick."""
     logger.info(f"Starting WireGuard on port {cfg.wg_port}")
-    result = subprocess.run(
-        ["wg-quick", "up", str(cfg.wg_conf)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    result = run(["wg-quick", "up", str(cfg.wg_conf)], check=False, capture=True)
     if result.returncode != 0:
         logger.error(f"Failed to start WireGuard: {result.stderr}")
         sys.exit(1)
@@ -803,41 +863,19 @@ def start_wg_connection_monitor(cfg, interval: int = 15) -> None:
             time.sleep(interval)
 
             try:
-                hs_result = subprocess.run(
-                    ["wg", "show", "wg0", "latest-handshakes"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5,
-                )
+                hs_result = wg_show("latest-handshakes", timeout=5)
                 if hs_result.returncode != 0:
                     continue
 
                 handshakes = parse_wg_handshakes(hs_result.stdout)
                 now = int(time.time())
 
-                # Get transfer stats
-                tx_result = subprocess.run(
-                    ["wg", "show", "wg0", "transfer"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5,
-                )
+                tx_result = wg_show("transfer", timeout=5)
                 transfers = {}
                 if tx_result.returncode == 0:
                     transfers = parse_wg_transfer(tx_result.stdout)
 
-                ep_result = subprocess.run(
-                    ["wg", "show", "wg0", "endpoints"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5,
-                )
+                ep_result = wg_show("endpoints", timeout=5)
                 endpoints = {}
                 if ep_result.returncode == 0:
                     endpoints = parse_wg_endpoints(ep_result.stdout)

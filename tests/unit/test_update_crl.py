@@ -175,13 +175,33 @@ class TestExternalPki:
         assert not marker.exists()
         assert proc.poll() is None
 
-    def test_no_crl_path_exits_1(self, update_crl, external, monkeypatch, easyrsa):
+    @pytest.mark.parametrize(
+        ("crl_path", "mounted", "said"),
+        [
+            pytest.param("", False, "no CULVERT_SECRETS_CRL_PATH", id="unset"),
+            pytest.param("none", False, "No CRL is checked", id="waived"),
+            pytest.param("none", True, "is still enforced", id="waived-but-mounted"),
+        ],
+    )
+    def test_no_crl_path_exits_1(
+        self, update_crl, external, monkeypatch, easyrsa, crl_path, mounted, said
+    ):
+        from scalo.logger import logger
+
         _, pki = external
-        monkeypatch.delenv("CULVERT_SECRETS_CRL_PATH")
-        with pytest.raises(SystemExit) as exc_info:
-            update_crl.main()
+        monkeypatch.setenv("CULVERT_SECRETS_CRL_PATH", crl_path)
+        if mounted:
+            (pki / "crl.pem").write_text("a list", encoding="utf-8")
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                update_crl.main()
+        finally:
+            logger.remove(sink)
         assert exc_info.value.code == 1
-        assert not (pki / "crl.pem").exists()
+        assert (pki / "crl.pem").exists() is mounted
+        assert said in "".join(lines)
 
     def test_a_crl_from_another_ca_is_refused(
         self, update_crl, external, issue_cert, write_crl, easyrsa
@@ -259,6 +279,39 @@ class TestReloadOnNewRevocations:
 
     def test_a_missing_pid_is_not_the_server(self, update_crl, tmp_path):
         assert update_crl.reload_server(4242, proc=tmp_path) is False
+
+    @pytest.mark.parametrize(
+        ("command", "told"),
+        [
+            pytest.param(b"", True, id="default-command"),
+            pytest.param(b"server\0", True, id="server"),
+            pytest.param(b"init-pki-only\0", False, id="another-command"),
+        ],
+    )
+    def test_only_a_server_command_line_is_signalled(
+        self, update_crl, server, tmp_path, command, told
+    ):
+        proc, marker = server
+        entry = tmp_path / "proc" / str(proc.pid)
+        entry.mkdir(parents=True)
+        (entry / "cmdline").write_bytes(b"python3\0/entrypoint.py\0" + command)
+
+        assert update_crl.reload_server(proc.pid, proc=tmp_path / "proc") is told
+
+        if told:
+            assert _wait_for(marker)
+
+    def test_a_server_that_cannot_be_signalled_is_not_told(self, update_crl, tmp_path):
+        """It can exit between the look and the signal."""
+        import subprocess
+
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        entry = tmp_path / str(gone.pid)
+        entry.mkdir()
+        (entry / "cmdline").write_bytes(b"python3\0/entrypoint.py\0server\0")
+
+        assert update_crl.reload_server(gone.pid, proc=tmp_path) is False
 
     def test_an_external_crl_with_a_new_revocation_reloads(
         self, update_crl, monkeypatch, issue_cert, write_crl, tmp_path, server, easyrsa

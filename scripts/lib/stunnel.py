@@ -13,13 +13,25 @@ forwards to OpenVPN on an internal localhost port, so the VPN travels as an
 ordinary HTTPS session and gets out of networks that only permit web traffic.
 """
 
-import os
-import shutil
+import re
 from pathlib import Path
 
 from scalo.logger import logger
 
 from lib.openvpn import generate_config
+
+
+def _drop_log_file(conf: Path, template: Path) -> None:
+    """Take `output` out of a rendered config, as an operator's template can set it.
+
+    stunnel drops to nobody and then can't open a log file of root's.
+    """
+    lines = conf.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [each for each in lines if not re.match(r"\s*output\s*=", each)]
+    if len(kept) == len(lines):
+        return
+    logger.warning(f"Ignoring `output` in {template}: the supervisor writes the log")
+    conf.write_text("".join(kept), encoding="utf-8")
 
 
 def configure_stunnel(cfg) -> None:
@@ -63,19 +75,7 @@ def configure_stunnel(cfg) -> None:
     }
 
     generate_config(template, cfg.stunnel_conf, variables)
-
-    # Create the stunnel log writable by the dropped-privilege stunnel user.
-    # Match the logrotate target (0640 nobody nogroup) rather than leaving it
-    # world-writable. The chown is best-effort because it is not permitted
-    # where stunnel does not actually run (e.g. unit tests not running as
-    # root), and there the 0640 applies to the invoking user instead.
-    stunnel_log = cfg.log_dir / "stunnel.log"
-    stunnel_log.touch(exist_ok=True)
-    os.chmod(stunnel_log, 0o640)
-    try:
-        shutil.chown(stunnel_log, user="nobody", group="nogroup")
-    except PermissionError, LookupError, OSError:
-        pass
+    _drop_log_file(cfg.stunnel_conf, template)
 
     logger.info(
         f"stunnel configured: port {cfg.https_port}"

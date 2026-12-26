@@ -7,10 +7,10 @@
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
 import re
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pytest
 from lib.stunnel import configure_stunnel
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +26,7 @@ class FakeStunnelCfg:
     stunnel_conf: Path = field(default_factory=lambda: Path("/tmp/stunnel.conf"))
     server_https_conf: Path = field(default_factory=lambda: Path("/tmp/server"))
     log_dir: Path = field(default_factory=lambda: Path("/tmp/log"))
+    log_mode: str = "file"
 
 
 class TestConfigureStunnel:
@@ -102,13 +103,6 @@ class TestConfigureStunnel:
         assert str(cert_file) in content
         assert str(key_file) in content
         assert "1195" in content
-        # Log file created at 0640 (matches the logrotate target) even on
-        # the non-root path where the nobody:nogroup chown fails
-        stunnel_log = log_dir / "stunnel.log"
-        assert stunnel_log.exists()
-        import stat
-
-        assert stat.S_IMODE(stunnel_log.stat().st_mode) == 0o640
 
 
 class TestRealStunnelTemplate:
@@ -120,13 +114,18 @@ class TestRealStunnelTemplate:
     A broken shipped template would sail past a synthetic fixture.
     """
 
-    def _render(self, tmp_path, https_port=443, internal_port=1195):
+    def _render(
+        self, tmp_path, https_port=443, internal_port=1195, log_mode="file", edit=None
+    ):
         template = REPO_ROOT / "config" / "stunnel-server.conf.template"
         assert template.exists(), f"shipped template missing at {template}"
 
         server_dir = tmp_path / "server"
         server_dir.mkdir()
-        shutil.copy(template, server_dir / "stunnel-server.conf.template")
+        mounted = template.read_text(encoding="utf-8")
+        if edit:
+            mounted = mounted.replace(*edit, 1)
+        (server_dir / template.name).write_text(mounted, encoding="utf-8")
 
         log_dir = tmp_path / "log"
         log_dir.mkdir()
@@ -136,6 +135,7 @@ class TestRealStunnelTemplate:
         key_file.write_text("KEY")
 
         cfg = FakeStunnelCfg()
+        cfg.log_mode = log_mode
         cfg.https_port = https_port
         cfg.https_internal_port = internal_port
         cfg.server_https_conf = server_dir / "server-https.conf"
@@ -147,6 +147,11 @@ class TestRealStunnelTemplate:
         configure_stunnel(cfg)
         assert cfg.stunnel_conf.exists()
         return cfg.stunnel_conf.read_text(), cert_file, key_file
+
+    def test_aes_256_is_the_one_suite(self, tmp_path):
+        content, _, _ = self._render(tmp_path)
+        offered = re.findall(r"(?m)^ciphersuites\s*=\s*(\S+)$", content)
+        assert offered == ["TLS_AES_256_GCM_SHA384"]
 
     def test_no_unsubstituted_variables_remain(self, tmp_path):
         """An unsubstituted ${VAR} would make stunnel fail at startup."""
@@ -177,6 +182,22 @@ class TestRealStunnelTemplate:
             rf"(?m)^\s*cert\s*=\s*{re.escape(str(cert_file))}\s*$", content
         )
         assert re.search(rf"(?m)^\s*key\s*=\s*{re.escape(str(key_file))}\s*$", content)
+
+    @pytest.mark.parametrize("mode", ["file", "stdout", "both"])
+    def test_stunnel_opens_no_log_of_its_own(self, tmp_path, mode):
+        """It reopens one as nobody, so the supervisor takes its stderr."""
+        content, _, _ = self._render(tmp_path, log_mode=mode)
+
+        assert not re.search(r"(?m)^output\s*=", content)
+        assert re.search(r"(?m)^foreground\s*=\s*yes$", content)
+
+    def test_a_mounted_templates_log_file_is_taken_out(self, tmp_path):
+        """A template from an earlier release names one, and stunnel then exits."""
+        earlier = "output = /var/log/vpn/stunnel.log\ncert ="
+        content, _, _ = self._render(tmp_path, edit=("cert =", earlier))
+
+        assert not re.search(r"(?m)^\s*output\s*=", content)
+        assert re.search(r"(?m)^cert\s*=", content)
 
     def test_requires_tls_13(self, tmp_path):
         """The listener must not negotiate below TLS 1.3."""

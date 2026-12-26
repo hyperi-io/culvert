@@ -60,6 +60,9 @@ to your actual LAN:
 -e CULVERT_PUSH_ROUTES=192.168.50.0/24
 ```
 
+Connected clients can't reach each other. To reach one of your own machines
+from another over the VPN, set `CULVERT_CLIENT_ISOLATION=false`.
+
 Want everything routed through home instead (for example to use its
 public IP)? Switch to full tunnel:
 
@@ -105,12 +108,18 @@ If copying files off the volume is a nuisance, turn on the download server:
 
 It lists and serves every `.ovpn`, WireGuard `.conf` and per-client `.zip` in
 the clients volume on port 8443, and each request needs the header
-`Authorization: Bearer <token>`. It binds to the container's loopback unless
+`Authorization: Bearer <token>`. It's for the operator alone, because the one
+token reaches every client's files, and a browser can't send it. Put that header
+line in a file of mode 0600 and hand curl the file, so the token stays off the
+command line: `curl -H @token.header http://127.0.0.1:8443/`.
+
+The server binds to the container's loopback unless
 `CULVERT_CLIENT_DOWNLOAD_BIND` says otherwise, so reaching it from the host
 takes `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and `-p 127.0.0.1:8443:8443/tcp`.
-It speaks plain HTTP unless `CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and
-`CULVERT_CLIENT_DOWNLOAD_TLS_KEY` are set, so put a TLS-terminating proxy in
-front before exposing it further. The repo's compose file passes the bind
+With no TLS pair the server speaks `http://`, which is for the host itself. With
+`CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and `CULVERT_CLIENT_DOWNLOAD_TLS_KEY` set it
+speaks only `https://`, on the host too, by the name on that certificate. From
+anywhere else, use that pair or a TLS proxy in front. The repo's compose file passes the bind
 address and the TLS pair through. Its commented `8443` port line publishes on
 every host interface, so prefix it with `127.0.0.1:` unless TLS is on.
 

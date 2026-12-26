@@ -20,6 +20,21 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: "1"
+
+  # Two clients of an interface on net, for what net forwards between them.
+  peer-a:
+    <<: *culvert
+    container_name: culvert-test-e2e-kernel-peer-a
+    cap_add:
+      - NET_ADMIN
+
+  peer-b:
+    <<: *culvert
+    container_name: culvert-test-e2e-kernel-peer-b
+    cap_add:
+      - NET_ADMIN
 
   noadmin:
     <<: *culvert

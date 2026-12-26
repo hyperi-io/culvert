@@ -48,11 +48,14 @@ RUNTIME_COUNTERS = {name for name in RUNTIME_FAMILIES if name.endswith("_total")
 
 # The names and label keys consumers query. Changing either breaks them.
 VPN_FAMILIES = {
+    "vpn_child_restarts_total": {"child"},
     "vpn_bytes_received_total": set(),
     "vpn_bytes_sent_total": set(),
     "vpn_connected_clients": {"listener", "protocol"},
     "vpn_connected_clients_total": set(),
     "vpn_connection_utilisation": set(),
+    "vpn_crl_fetch_failures_total": {"source"},
+    "vpn_crl_next_update_timestamp_seconds": {"source"},
     "vpn_crl_seconds_until_expiry": set(),
     "vpn_max_clients": set(),
     "vpn_openvpn_up": set(),
@@ -388,6 +391,7 @@ class TestCrlExpiryGauge:
         adapter = m.init_metrics(
             max_clients=10,
             protocol="openvpn",
+            capacity={},
             pki_dir=str(tmp_path),
         )
         scrape = adapter.get_metrics().decode()
@@ -398,6 +402,88 @@ class TestCrlExpiryGauge:
                 value = float(line.split()[1])
         assert value is not None, "gauge missing from the scrape"
         assert 59.9 < value / 86400 < 60.1
+
+    def test_the_next_update_and_failed_fetches_name_their_source(
+        self, tmp_path, write_crl, monkeypatch
+    ):
+        from datetime import UTC, datetime, timedelta
+
+        import lib.pki
+        from lib import metrics as m
+
+        monkeypatch.setattr(lib.pki, "crl_fetch", lib.pki.CrlFetch())
+        next_update = datetime.now(UTC).replace(microsecond=0) + timedelta(days=60)
+        write_crl(tmp_path / "crl.pem", next_update)
+
+        adapter = m.init_metrics(
+            max_clients=10,
+            protocol="openvpn",
+            capacity={},
+            pki_dir=str(tmp_path),
+            crl_source="openbao",
+        )
+
+        def sample(family: str) -> float:
+            for line in adapter.get_metrics().decode().splitlines():
+                if line.startswith(f'{family}{{source="openbao"}} '):
+                    return float(line.split()[1])
+            raise AssertionError(f"{family} is missing from the scrape")
+
+        assert sample("vpn_crl_next_update_timestamp_seconds") == pytest.approx(
+            next_update.timestamp()
+        )
+        assert sample("vpn_crl_fetch_failures_total") == 0
+        lib.pki.crl_fetch.record(False, "openbao")
+        lib.pki.crl_fetch.record(False, "openbao")
+        assert sample("vpn_crl_fetch_failures_total") == 2
+
+    def test_restarts_are_counted_by_child(self):
+        from lib import metrics as m
+
+        restarts: dict[str, int] = {}
+        adapter = m.init_metrics(
+            max_clients=10, protocol="openvpn", capacity={}, child_restarts=restarts
+        )
+        restarts["openvpn-tcp"] = 2
+        adapter.get_metrics()
+        restarts["openvpn-tcp"] = 3
+
+        scrape = adapter.get_metrics().decode()
+
+        assert 'vpn_child_restarts_total{child="openvpn-tcp"} 3.0' in scrape
+
+    @pytest.mark.parametrize(
+        ("protocol", "capacity", "expected"),
+        [
+            pytest.param("openvpn", {"udp": 40, "tcp": 10}, "0.5", id="openvpn"),
+            pytest.param(
+                "both", {"udp": 40, "tcp": 40, "wg0": 10}, "0.9", id="wireguard"
+            ),
+            # TCP's status file is there, and no running tunnel is named for it.
+            pytest.param("openvpn", {"udp": 40}, "0.25", id="not-running"),
+        ],
+    )
+    def test_utilisation_is_of_the_fullest_running_tunnel(
+        self, tmp_path, monkeypatch, protocol, capacity, expected
+    ):
+        from lib import metrics as m
+
+        row = "CLIENT_LIST\tuser{}\t1.2.3.4:5\t10.8.0.2\t\t1\t1\tnow\n"
+        files = {}
+        for listener, clients in (("udp", 10), ("tcp", 5)):
+            status = tmp_path / f"status-{listener}.log"
+            status.write_text(
+                "".join(row.format(i) for i in range(clients)), encoding="utf-8"
+            )
+            files[str(status)] = listener
+        monkeypatch.setattr(m, "OPENVPN_STATUS_FILES", files)
+        monkeypatch.setattr(m, "_collect_wg_peer_count", lambda: 9)
+
+        adapter = m.init_metrics(max_clients=40, protocol=protocol, capacity=capacity)
+        scrape = adapter.get_metrics().decode()
+
+        assert f"vpn_connection_utilisation {expected}\n" in scrape
+        assert "vpn_max_clients 40.0" in scrape
 
     def test_absent_pki_dir_does_not_break_the_scrape(self):
         """No pki_dir configured must not raise on update."""
@@ -441,7 +527,9 @@ class TestScrapeAdapter:
         """No wg0 (or no wg at all) reads as zero peers, not a failed scrape."""
         from lib import metrics as m
 
-        adapter = m.init_metrics(max_clients=10, protocol="both", pki_dir="")
+        adapter = m.init_metrics(
+            max_clients=10, protocol="both", capacity={}, pki_dir=""
+        )
         scrape = adapter.get_metrics().decode()
 
         assert 'vpn_connected_clients{listener="wg0",protocol="wireguard"} 0.0' in (
@@ -461,7 +549,7 @@ class TestScrapeAdapter:
         """Setting a labelled gauge without its labels fails inside the backend."""
         from lib import metrics as m
 
-        m.init_metrics(max_clients=10, protocol="openvpn", pki_dir="")
+        m.init_metrics(max_clients=10, protocol="openvpn", capacity={}, pki_dir="")
         m._gauge_set(m._g_connected, 1)
         m._gauge_set(None, 1)
 
@@ -511,7 +599,9 @@ class TestInfoGauge:
         (tmp_path / "COMMIT").write_text(f"{BUILD_COMMIT}\n", encoding="utf-8")
         monkeypatch.setattr(m, "BUILD_INFO_DIR", tmp_path)
 
-        adapter = m.init_metrics(max_clients=10, protocol="openvpn", pki_dir="")
+        adapter = m.init_metrics(
+            max_clients=10, protocol="openvpn", capacity={}, pki_dir=""
+        )
         scrape = adapter.get_metrics().decode()
 
         samples = []
@@ -528,8 +618,8 @@ class TestInfoGauge:
 class TestRuntimeMetricsOverOtlp:
     """The scrape's process and runtime families reach an OTLP reader.
 
-    The collector no longer scrapes culvert pods, so the push is the only path
-    these families have off the pod.
+    Where no collector scrapes the pod, the push is the only path these families
+    have off it.
     """
 
     @pytest.fixture
@@ -634,6 +724,7 @@ m.BUILD_INFO_DIR = Path(os.environ["PROBE_BUILD_INFO_DIR"])
 adapter = m.init_metrics(
     max_clients=10,
     protocol="both",
+    capacity={},
     otel_enabled=True,
     otel_endpoint="http://127.0.0.1:9",
 )
@@ -643,6 +734,9 @@ m.update_metrics()
 m._c_bytes_rx.inc(1)
 m._c_bytes_tx.inc(1)
 m._gauge_set(m._g_crl_expiry, 1)
+m._gauge_set(m._g_crl_next_update, 1, source="local")
+m._c_crl_fetch_failures.labels(source="local").inc(1)
+m._c_child_restarts.labels(child="stunnel").inc(1)
 
 result = {"vpn": collect(vpn_reader), "runtime": None}
 runtime_provider = getattr(m, "_runtime_provider", None)
@@ -777,7 +871,6 @@ class TestOtelEndpointSetting:
                 otel_enabled=True,
                 otel_endpoint=endpoint,
                 otel_protocol="http",
-                otel_insecure=False,
             )
             # _mgr is optional and its _backend is typed as the base class, so
             # narrow both. Either assert failing leaves no provider to shut down.
@@ -797,4 +890,6 @@ class TestOtelEndpointSetting:
                     }
                 ]
             finally:
-                backend._provider.shutdown(timeout_millis=1000)
+                # Not _provider.shutdown(): scalo's atexit hook would repeat it
+                # and print a warning.
+                mgr.stop_auto_update()

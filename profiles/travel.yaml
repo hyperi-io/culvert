@@ -12,7 +12,6 @@ wg_https_tunnel_enabled: true
 full_tunnel: true   # a split tunnel leaks which sites you reach directly
 
 # The mobile profile's values, inlined so this file stands alone.
-network_profile: mobile
 sndbuf: 393216
 rcvbuf: 393216
 tun_mtu: 1400

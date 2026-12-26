@@ -108,9 +108,6 @@ services:
       # - CULVERT_WG_HTTPS_TUNNEL_PORT
       # - CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX
 
-      # A label only: docs/performance.md.
-      - CULVERT_NETWORK_PROFILE
-
       - CULVERT_SNDBUF
       - CULVERT_RCVBUF
       - CULVERT_TUN_MTU
@@ -163,6 +160,13 @@ services:
       - CULVERT_SECRETS_TC_KEY_PATH
       - CULVERT_SECRETS_WG_SERVER_KEY_PATH
       - CULVERT_SECRETS_WG_PEERS_PATH
+      - CULVERT_SECRETS_OPENBAO_ADDRESS
+      - CULVERT_SECRETS_OPENBAO_AUTH_METHOD
+      - CULVERT_SECRETS_OPENBAO_TOKEN
+      - CULVERT_SECRETS_OPENBAO_ROLE
+      - CULVERT_SECRETS_AWS_REGION
+      - CULVERT_CRL_POLL_SECONDS
+      - CULVERT_CRL_REFRESH_HOURS
 
       # OIDC: docs/use-case-corporate.md.
       - CULVERT_OAUTH2_ENABLED
@@ -204,7 +208,7 @@ services:
   # Opt-in image updates: docker compose --profile watchtower up -d.
   watchtower:
     # docker.sock is root on the host: keep this profile opt-in and the tag pinned.
-    image: nickfedor/watchtower:1.25.0@sha256:319ead263bd498962c50c15fa7ba829cbbda002ca59a059847e72b3668c7f907
+    image: nickfedor/watchtower:1.25.1@sha256:9d46211c4dcdb089b8a7e5245feb4be86e5c7c8ea099c13366cbd73db46106b6
     container_name: watchtower
     restart: unless-stopped
     profiles:

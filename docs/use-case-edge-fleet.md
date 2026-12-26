@@ -162,8 +162,8 @@ filtering chain. With the `edge-fleet` profile it enforces:
 
 - Replies always pass: established and related flows are accepted, so an
   appliance reaching the receiver still gets its answers back.
-- Appliances can't reach each other: `CULVERT_CLIENT_ISOLATION` is on,
-  so client-to-client traffic is dropped.
+- Appliances can't reach each other: `CULVERT_CLIENT_ISOLATION` is on by
+  default, with or without routing control.
 - Appliances initiate to the receiver and nowhere else: `CULVERT_ALLOWED_DESTINATIONS`
   is the receiver CIDR, and clients may initiate to those destinations and no others.
   An entry can name one port as `CIDR:PORT/PROTO`, so `10.20.0.0/16:8080/tcp`
@@ -208,10 +208,10 @@ a compromised one with `revoke-client`, or at your CA under external PKI.
 Run it on the Kubernetes chart - see
 [use-case-kubernetes.md](use-case-kubernetes.md). It runs one replica by default,
 so a single pod holds every appliance's client-IP allocation. With
-[several pods](use-case-kubernetes.md#8-several-pods) reverse admin has to go
+[several pods](use-case-kubernetes.md#7-several-pods) reverse admin has to go
 through the pod that holds the appliance. Keep `publicService.externalTrafficPolicy: Local`, as the install
-values there do, so the pod sees each appliance's original source address, which
-the connection log, `CULVERT_OAUTH2_CHECK_IPADDR` and the WireGuard shared-key warning need.
+values there do, so the connection log has each appliance's original source
+address.
 
 Related pages:
 

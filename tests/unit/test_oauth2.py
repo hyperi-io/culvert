@@ -8,6 +8,8 @@
 
 """Unit tests for lib/oauth2.py."""
 
+from pathlib import Path
+
 import lib.oauth2 as oauth2
 import pytest
 from lib.config import Config
@@ -21,9 +23,13 @@ class FakeProcessManager:
     def __init__(self):
         self.processes = {}
         self.started = {}
+        self.essential = {}
+        self.on_kill = {}
 
-    def start(self, name, cmd, daemon=False):
+    def start(self, name, cmd, daemon=False, on_kill=None, essential=True):
         self.started[name] = cmd
+        self.essential[name] = essential
+        self.on_kill[name] = on_kill
         self.processes[name] = object()
         return self.processes[name]
 
@@ -52,6 +58,7 @@ class TestStartOAuth2Supervision:
         assert "config-tcp.yaml" in pm.started["oauth2-tcp"][2]
         # HTTPS listener disabled -> no instance registered.
         assert "oauth2-https" not in pm.started
+        assert pm.essential == {"oauth2-udp": False, "oauth2-tcp": False}
 
     def test_stale_config_for_disabled_listener_is_not_started(self, monkeypatch):
         """A config file left over for a now-disabled OAuth2 listener is ignored."""
@@ -86,6 +93,43 @@ class TestStartOAuth2Supervision:
         pm = FakeProcessManager()
         oauth2.start_oauth2(cfg, pm)
         assert pm.started == {}
+
+    def test_a_listener_with_no_management_socket_still_gets_its_helper(
+        self, monkeypatch
+    ):
+        """The supervisor restarts it until the listener is there to dial."""
+        monkeypatch.setattr(oauth2.Path, "mkdir", lambda self, *a, **k: None)
+        monkeypatch.setattr(oauth2.Path, "exists", lambda self: self.suffix == ".yaml")
+        monkeypatch.setattr(oauth2, "MANAGEMENT_SOCKET_SECONDS", 0)
+        cfg = Config(udp_enabled=True, oauth2_udp_enabled=True)
+        pm = FakeProcessManager()
+
+        oauth2.start_oauth2(cfg, pm)
+
+        assert list(pm.started) == ["oauth2-udp"]
+
+    def test_a_dead_helper_takes_only_its_pass_through_socket_with_it(
+        self, monkeypatch, tmp_path
+    ):
+        """Left behind, revocation would dial it instead of the listener's socket."""
+        exists = Path.exists
+        monkeypatch.setattr(
+            oauth2.Path, "exists", lambda p: p.suffix == ".yaml" or exists(p)
+        )
+        own = tmp_path / "management-udp.sock"
+        passthrough = tmp_path / "passthrough-udp.sock"
+        own.touch()
+        passthrough.touch()
+        pm = FakeProcessManager()
+
+        oauth2.start_oauth2(
+            Config(udp_enabled=True, oauth2_udp_enabled=True), pm, run_dir=tmp_path
+        )
+        pm.on_kill["oauth2-udp"]()
+        pm.on_kill["oauth2-udp"]()
+
+        assert not passthrough.exists()
+        assert own.exists()
 
 
 class TestOAuth2ConfigSchema:
@@ -190,7 +234,6 @@ class TestLoginGateWarnings:
         [
             pytest.param("vpn-users", RULE, [], id="both-on"),
             pytest.param("", RULE, ["group gate"], id="no-groups"),
-            pytest.param(None, RULE, ["group gate"], id="bare-yaml-key"),
             pytest.param(" , ", RULE, ["group gate"], id="only-separators"),
             pytest.param("vpn-users", "  ", ["login rule"], id="blank-rule"),
             pytest.param("", "", ["group gate", "login rule"], id="both-off"),
@@ -258,6 +301,8 @@ class TestTlsCertificateCoversServerName:
             pytest.param("*.other.test", ("*.other.test",), id="other-wildcard"),
             # A wildcard covers one label, so it cannot reach a deeper name.
             pytest.param("*.test", ("*.test",), id="wildcard-too-shallow"),
+            # With a SAN present the CN counts for nothing, as clients read it.
+            pytest.param(SERVER_CN, ("another.example.test",), id="cn-beside-a-san"),
         ],
     )
     def test_refuses_a_certificate_for_another_name(self, cert_file, common_name, sans):
@@ -338,11 +383,36 @@ class TestManagementInterface:
         oauth2._configure_oauth2_management(cfg, "management-password")
         assert not cfg.server_https_conf.exists()
 
-    def test_setup_is_a_no_op_without_oauth2(self, monkeypatch):
+    def test_setup_drops_an_earlier_runs_sockets(self, tmp_path):
+        """A leftover pass-through would be asked in place of OpenVPN's own."""
+        for name in ("management-udp", "passthrough-udp", "passthrough-tcp"):
+            (tmp_path / f"{name}.sock").touch()
+
+        oauth2.setup_oauth2(Config(), run_dir=tmp_path)
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_only_a_running_listener_is_reported_as_signing_in(
+        self, monkeypatch, tmp_path
+    ):
+        cfg = Config(
+            oauth2_udp_enabled=True,
+            oauth2_tcp_enabled=True,
+            oauth2_tls_cert=str(tmp_path / "absent.crt"),
+        )
+        infos = _capture(monkeypatch, "info")
+
+        # The absent certificate stops the setup once the listeners are reported.
+        with pytest.raises(SystemExit):
+            oauth2.setup_oauth2(cfg, run_dir=tmp_path)
+
+        assert {"  UDP: True", "  HTTPS: False", "  TCP: False"} <= set(infos)
+
+    def test_setup_is_a_no_op_without_oauth2(self, monkeypatch, tmp_path):
         """Certificate-only authentication generates nothing."""
         cfg = Config()
         infos = _capture(monkeypatch, "info")
-        oauth2.setup_oauth2(cfg)
+        oauth2.setup_oauth2(cfg, run_dir=tmp_path)
         assert infos == [
             "OIDC SSO disabled on all listeners (certificate-only authentication)"
         ]

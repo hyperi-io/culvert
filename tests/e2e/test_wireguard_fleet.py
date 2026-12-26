@@ -15,14 +15,12 @@ then removed from the peers file while the other client stays.
 import subprocess
 import time
 from collections.abc import Callable
-from pathlib import Path
 
 import pytest
-from conftest import FLEET_PROJECT, tidy_stack
-from helpers import docker_exec
+from conftest import FLEET_PROJECT, compose_cmd, tidy_stack
+from helpers import container_logs, docker_exec, until
 from tidy import register_teardown
 
-COMPOSE_FILE = Path(__file__).parent / "docker-compose.wireguard-fleet.yml"
 ADMIN = f"{FLEET_PROJECT}-admin"
 SERVERS = {"a": f"{FLEET_PROJECT}-server-a", "b": f"{FLEET_PROJECT}-server-b"}
 SERVER_IPS = {"a": "172.30.2.10", "b": "172.30.2.11"}
@@ -35,16 +33,8 @@ TUNNEL_SERVER = "10.8.3.1"
 RULE = "-p udp -m udp --sport 51820 -m length --length 176 -j DROP"
 
 
-def _compose(*args: str) -> list[str]:
-    command = ["docker", "compose", "-f", str(COMPOSE_FILE), "-p", FLEET_PROJECT]
-    return [*command, *args]
-
-
-def _until(condition: Callable[[], bool], what: str, seconds: int = 90) -> None:
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, f"never happened: {what}"
-        time.sleep(1)
+def _until(condition: Callable[[], bool], what: str) -> None:
+    until(condition, what, seconds=90)
 
 
 def _ping(client: str) -> bool:
@@ -81,16 +71,18 @@ def _point_at(client: str, server_key: str, server: str) -> None:
 
 
 def _logs(server: str) -> str:
-    done = subprocess.run(
-        ["docker", "logs", SERVERS[server]],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-        timeout=30,
+    return container_logs(SERVERS[server])
+
+
+def _served_by_b(fleet) -> None:
+    """Point MOVER at server b and wait until b holds its session."""
+    key = fleet["clients"][MOVER]
+    _point_at(MOVER, fleet["server"], "b")
+    # Only data makes a client with a live session start a new one, so ping first.
+    _until(
+        lambda: _ping(MOVER) and _wg(SERVERS["b"], "latest-handshakes")[key] != "0",
+        "the client is served by server b",
     )
-    return done.stdout + done.stderr
 
 
 @pytest.fixture(scope="module")
@@ -100,14 +92,12 @@ def fleet():
     register_teardown(f"compose {FLEET_PROJECT}", lambda: tidy_stack(FLEET_PROJECT))
     try:
         others = ("peers-admin", "client-a", "client-b")
-        subprocess.run(
-            _compose("up", "--build", "-d", *others), check=True, timeout=420
-        )
+        up = compose_cmd(FLEET_PROJECT, "up", "--build", "-d", *others)
+        subprocess.run(up, check=True, timeout=420)
         docker_exec(
             ADMIN,
             "umask 077 && wg genkey > /shared/server.key"
-            " && wg pubkey < /shared/server.key > /shared/server.pub"
-            " && touch /shared/unused",
+            " && wg pubkey < /shared/server.key > /shared/server.pub",
         )
         server_key = docker_exec(ADMIN, "cat /shared/server.pub").stdout.strip()
         keys = {}
@@ -119,11 +109,9 @@ def fleet():
             for client, address in CLIENTS.items()
         }
         _publish_peers("\n".join(blocks.values()))
-        subprocess.run(
-            _compose("up", "--build", "--wait", "-d", "server-a", "server-b"),
-            check=True,
-            timeout=420,
-        )
+        servers = ("server-a", "server-b")
+        up = compose_cmd(FLEET_PROJECT, "up", "--build", "--wait", "-d", *servers)
+        subprocess.run(up, check=True, timeout=420)
         for client, address in CLIENTS.items():
             docker_exec(
                 client,
@@ -170,17 +158,13 @@ class TestWireGuardFleet:
     def test_a_client_moves_between_the_servers(self, fleet):
         key = fleet["clients"][MOVER]
         assert _wg(SERVERS["b"], "latest-handshakes")[key] == "0"
-        _point_at(MOVER, fleet["server"], "b")
-        # Only data makes a client with a live session start a new one, so ping first.
-        _until(
-            lambda: _ping(MOVER) and _wg(SERVERS["b"], "latest-handshakes")[key] != "0",
-            "the client is served by server b",
-        )
+        _served_by_b(fleet)
         assert _ping(STAYER)
 
     def test_a_server_never_starts_a_handshake(self, fleet):
         """A server with data for a silent client is what tries to."""
         server = SERVERS["b"]
+        _served_by_b(fleet)
         docker_exec(MOVER, "ip link set wg0 down")
         docker_exec(server, f"ping -c 1 -W 1 {CLIENTS[MOVER]}", check=False)
 
@@ -197,6 +181,8 @@ class TestWireGuardFleet:
 
     def test_a_restarted_server_is_reached_again(self, fleet):
         """A one-server tunnel recovers on the client's handshake alone."""
+        key = fleet["clients"][MOVER]
+        _served_by_b(fleet)
         subprocess.run(
             ["docker", "restart", SERVERS["b"]],
             capture_output=True,
@@ -204,6 +190,7 @@ class TestWireGuardFleet:
             timeout=90,
         )
         _until(lambda: _ping(MOVER), "the client reconnects to the restarted server")
+        assert _wg(SERVERS["b"], "latest-handshakes")[key] != "0"
 
     def test_a_bad_peers_file_keeps_the_last_list(self, fleet):
         _publish_peers(fleet["blocks"][STAYER] + "PostUp = touch /tmp/owned\n")

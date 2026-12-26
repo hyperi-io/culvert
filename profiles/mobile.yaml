@@ -1,7 +1,5 @@
 # Tuning for constrained or extra-encapsulated paths: docs/performance.md. Load with CULVERT_PROFILE=mobile.
 
-network_profile: mobile   # label only
-
 # ChaCha20 first leaves the CNSA 2.0 / FIPS suite: docs/performance.md.
 data_ciphers: "CHACHA20-POLY1305:AES-256-GCM"
 

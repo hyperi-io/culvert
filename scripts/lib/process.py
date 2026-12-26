@@ -13,6 +13,7 @@ shutdown, plus the run() command helper and directory/
 log rotation setup functions.
 """
 
+import fcntl
 import os
 import signal
 import stat
@@ -21,7 +22,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
@@ -35,8 +37,35 @@ DRAIN_POLL_SECONDS = 1.0
 # Children with a SIGHUP reload. Any other child dies of the signal.
 RELOADS_ON_SIGHUP = frozenset({"stunnel"})
 
-# What a secret argument reads as in a log line.
-MASK = "[CREDENTIAL_FIELD_REDACTED]"
+# A child that dies is started again, waiting twice as long after each death.
+RESTART_FIRST_SECONDS = 1
+RESTART_MAX_SECONDS = 30
+# An essential child dying more often than this inside the window ends the
+# container, so its restart policy takes over.
+RESTART_LIMIT = 5
+RESTART_WINDOW_SECONDS = 300
+SUPERVISE_SECONDS = 0.5
+
+
+def restart_delay(deaths: int) -> float:
+    """Seconds to wait before starting a child that has died this often lately."""
+    return min(RESTART_FIRST_SECONDS * 2 ** (deaths - 1), RESTART_MAX_SECONDS)
+
+
+def _tee(source: BinaryIO, log: BinaryIO | None) -> None:
+    """Copy a child's output to stdout and its log until the child closes it."""
+    with source:
+        for line in iter(lambda: source.readline(65536), b""):
+            for sink in (sys.stdout.buffer, log):
+                if sink is None:
+                    continue
+                # A full disk or a closed stream must not stop the pipe being
+                # read, or the child blocks on it.
+                try:
+                    sink.write(line)
+                    sink.flush()
+                except OSError, ValueError:
+                    pass
 
 
 def run(
@@ -45,6 +74,8 @@ def run(
     capture: bool = False,
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
+    stdin_text: str | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a command from its argv, never through a shell.
 
@@ -63,7 +94,24 @@ def run(
         errors="replace",
         cwd=cwd,
         env=env,
+        input=stdin_text,
+        timeout=timeout,
     )
+
+
+def wg_show(*field: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Run `wg show wg0`, for the whole interface or one field of it."""
+    return run(
+        ["wg", "show", "wg0", *field], check=False, capture=True, timeout=timeout
+    )
+
+
+def read_or_none(path: Path) -> bytes | None:
+    """Return a file's bytes, or None when it can't be read."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
 
 
 def write_secret(path: Path | str, content: str) -> None:
@@ -77,6 +125,18 @@ def write_secret(path: Path | str, content: str) -> None:
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(content)
+
+
+@contextmanager
+def exclusive_lock(lock_path: Path) -> Generator[None]:
+    """Hold an exclusive flock on lock_path, across processes and threads."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def write_file_atomic(path: Path, data: bytes, mode: int) -> None:
@@ -161,8 +221,7 @@ def setup_log_rotation(
     """Write the logrotate config for the server's logs, returning it and its state.
 
     copytruncate, because OpenVPN, stunnel and the daemon logs keep an O_APPEND
-    descriptor open and never reopen it. The status files are not logs: OpenVPN
-    rewrites them in place every few seconds, so they are not listed.
+    descriptor open and never reopen it.
     """
     log_dir = Path(cfg.log_dir)
     logs = " ".join(
@@ -241,6 +300,14 @@ def setup_scripts(cfg) -> None:
             logger.info(f"Made hook script executable: {script}")
 
 
+def clear_openvpn_status() -> None:
+    """Delete an earlier run's status files, so its sessions count nowhere."""
+    from lib.metrics import OPENVPN_STATUS_FILES
+
+    for path in OPENVPN_STATUS_FILES:
+        Path(path).unlink(missing_ok=True)
+
+
 def connected_clients() -> int:
     """Count OpenVPN sessions in the status files and recently active WireGuard peers."""
     from lib.metrics import (
@@ -256,9 +323,7 @@ def connected_clients() -> int:
         if status is not None:
             total += status.client_count
     try:
-        shown = run(
-            ["wg", "show", "wg0", "latest-handshakes"], check=False, capture=True
-        )
+        shown = wg_show("latest-handshakes")
     except FileNotFoundError:
         return total
     if shown.returncode == 0:
@@ -283,7 +348,21 @@ class ProcessManager:
         self.stop_timeout = CHILD_STOP_SECONDS
         # The server sets it to end the sessions a changed CRL revokes.
         self.end_revoked: Callable[[], None] | None = None
+        # Restarts so far by child, which the metrics read.
+        self.restarts: dict[str, int] = {}
         self._daemon_logs: dict[str, BinaryIO] = {}
+        self._tees: dict[str, threading.Thread] = {}
+        # What each child was started with, when it last died, and when it is
+        # due to be started again.
+        self._commands: dict[
+            str, tuple[list[str], bool, str, Callable[[], None] | None]
+        ] = {}
+        # Children the server runs without, and how often each has died since it
+        # last stayed up for a whole restart window.
+        self._optional: set[str] = set()
+        self._died_in_a_row: dict[str, int] = {}
+        self._deaths: dict[str, list[float]] = {}
+        self._restart_at: dict[str, float] = {}
         self._setup_signal_handlers()
 
     def _setup_signal_handlers(self) -> None:
@@ -365,61 +444,170 @@ class ProcessManager:
         """
         return self._send(name, self.processes[name], signal.SIGUSR1)
 
-    def wait_for_signals(self) -> NoReturn:
-        """Wait until a signal's handler ends the process.
-
-        pause() returns after any handled signal, a SIGHUP included.
-        """
+    def supervise(self) -> NoReturn:
+        """Keep every child running until a signal's handler ends the process."""
         while True:
-            signal.pause()
+            self.check_children()
+            time.sleep(SUPERVISE_SECONDS)
+
+    def check_children(self) -> None:
+        """Start again each child that is down and has waited long enough.
+
+        A child is restarted alone, so the other tunnels stay up. Exits non-zero
+        once one essential child has died too often inside the window.
+        """
+        if self.shutdown_requested:
+            return
+        now = time.monotonic()
+        for name, (cmd, daemon, log_file, on_kill) in list(self._commands.items()):
+            proc = self.processes.get(name)
+            failed = name in self.failed_starts
+            if not failed and proc and proc.poll() is None:
+                continue
+            due = self._restart_at.get(name)
+            if due is None:
+                # A negative code is a signal, so the child tidied nothing up.
+                # An optional child may crash with any code and tidy nothing.
+                # One that failed to start left nothing since its last death.
+                optional = name in self._optional
+                swept = failed or proc is None
+                if on_kill and not swept and ((proc.poll() or 0) < 0 or optional):
+                    # Whatever it raises, the other tunnels need the supervisor.
+                    try:
+                        on_kill()
+                    except Exception as e:
+                        logger.error(f"Could not clean up after {name}: {e}")
+                self._schedule_restart(name, now)
+            elif now >= due:
+                del self._restart_at[name]
+                self.restarts[name] = self.restarts.get(name, 0) + 1
+                essential = name not in self._optional
+                self.start(name, cmd, daemon, log_file, on_kill, essential)
+
+    def _schedule_restart(self, name: str, now: float) -> None:
+        """Count one death of a child, and set when it is started again."""
+        deaths = [
+            died
+            for died in self._deaths.get(name, [])
+            if now - died < RESTART_WINDOW_SECONDS
+        ]
+        deaths.append(now)
+        self._deaths[name] = deaths
+        proc = self.processes.get(name)
+        how = self.failed_starts.get(name) or f"exit code {proc and proc.poll()}"
+        if len(deaths) > RESTART_LIMIT and name not in self._optional:
+            logger.error(
+                f"{name} is down ({how}), the {len(deaths)}th time in"
+                f" {RESTART_WINDOW_SECONDS} s. Ending the server."
+            )
+            self.shutdown(1)
+        delay = restart_delay(len(deaths))
+        self._restart_at[name] = now + delay
+        # Slow deaths can stay under the limit in every window, so count the run.
+        in_a_row = self._died_in_a_row.get(name, 0) + 1 if len(deaths) > 1 else 1
+        self._died_in_a_row[name] = in_a_row
+        again = f"{name} is down ({how}), starting it again in {delay} s"
+        if name not in self._optional or in_a_row <= RESTART_LIMIT:
+            logger.error(again)
+        elif in_a_row == RESTART_LIMIT + 1:
+            logger.error(
+                f"{name} is down ({how}), {in_a_row} times in a row. It is restarted"
+                " for as long as it takes, and what it serves fails until it stays up."
+            )
+        else:
+            logger.warning(again)
 
     def start(
         self,
         name: str,
         cmd: list[str],
         daemon: bool = False,
-        secrets: frozenset[str] = frozenset(),
+        log_file: str = "",
+        on_kill: Callable[[], None] | None = None,
+        essential: bool = True,
     ) -> subprocess.Popen | None:
-        """Start a process and track it.
+        """Start a process, track it, and send its output where log_mode says.
 
-        Daemon output goes to an append-mode log file, never a PIPE: an
-        unread PIPE fills its 64K buffer and then blocks the child on
-        write (a busy oauth2/wstunnel daemon would stall mid-connection).
-        Arguments listed in ``secrets`` are masked in the log.
+        In file mode a daemon writes to its log and any other child to stdout.
+        stdout mode leaves every child on this process's stdout. Both mode reads
+        each child through a pipe and writes to the two.
+
+        Args:
+            name: What the child is tracked and restarted as.
+            cmd: Its argv.
+            daemon: Whether file mode gives it a log.
+            log_file: The log's name in log_dir, {name}.log when empty.
+            on_kill: Clears what the child left when a signal killed it, or on
+                any exit of an optional child.
+            essential: False for a child the server runs without: it is restarted
+                for as long as it takes, and health ignores it.
+
         """
-        logged = [MASK if arg in secrets else arg for arg in cmd]
-        logger.info(f"Starting {name}...", command=" ".join(logged))
+        logger.info(f"Starting {name}...", command=" ".join(cmd))
+        self._commands[name] = (cmd, daemon, log_file, on_kill)
+        if not essential:
+            self._optional.add(name)
+        mode = getattr(self.config, "log_mode", "file")
+        log_f = None
+        if mode == "both" or (mode == "file" and daemon):
+            log_f = self._open_log(name, log_file or f"{name}.log")
         stdout = stderr = None
-        if daemon:
-            log_dir = self.config.log_dir if self.config else Path("/var/log/vpn")
-            try:
-                log_f = (Path(log_dir) / f"{name}.log").open("ab")
-                os.fchmod(log_f.fileno(), 0o640)
-                self._daemon_logs[name] = log_f
-                stdout = log_f
-                stderr = subprocess.STDOUT
-            except OSError:
-                stdout = subprocess.DEVNULL
-                stderr = subprocess.DEVNULL
+        if mode == "both":
+            # Read by _tee from the start: an unread pipe blocks the child.
+            stdout, stderr = subprocess.PIPE, subprocess.STDOUT
+        elif mode == "file" and daemon:
+            stdout = stderr = subprocess.DEVNULL
+            if log_f:
+                stdout, stderr = log_f, subprocess.STDOUT
         try:
             proc = subprocess.Popen(cmd, stdout=stdout, stderr=stderr)
-            self.processes[name] = proc
-            self.failed_starts.pop(name, None)
-            logger.info(f"{name} started", pid=proc.pid)
-            return proc
         except Exception as e:
             logger.error(f"Failed to start {name}: {e}")
             self.failed_starts[name] = str(e)
             return None
+        if proc.stdout:
+            tee = threading.Thread(target=_tee, args=(proc.stdout, log_f), daemon=True)
+            tee.start()
+            self._tees[name] = tee
+        self.processes[name] = proc
+        self.failed_starts.pop(name, None)
+        logger.info(f"{name} started", pid=proc.pid)
+        return proc
+
+    def _open_log(self, name: str, log_file: str) -> BinaryIO | None:
+        """Open a child's log for appending, or return None when that fails."""
+        previous = self._daemon_logs.pop(name, None)
+        if previous:
+            self.flush_output()
+            previous.close()
+        log_dir = self.config.log_dir if self.config else Path("/var/log/vpn")
+        try:
+            log_f = (Path(log_dir) / log_file).open("ab")
+            os.fchmod(log_f.fileno(), 0o640)
+        except OSError:
+            return None
+        self._daemon_logs[name] = log_f
+        return log_f
+
+    def flush_output(self, timeout: float = 1.0) -> None:
+        """Wait for what exited children wrote to reach stdout and the logs."""
+        deadline = time.monotonic() + timeout
+        for name, tee in self._tees.items():
+            proc = self.processes.get(name)
+            # A live child's pipe stays open, so only an exited one is joined.
+            if proc and proc.poll() is not None:
+                tee.join(max(0.0, deadline - time.monotonic()))
 
     def unhealthy(self) -> list[str]:
-        """Names of children that failed to start or have since exited, sorted.
+        """Names of essential children that failed to start or have since exited.
 
         Liveness and readiness read this, so one dead child fails the pod instead
         of hiding behind the processes that are still running.
         """
-        exited = {n for n, p in self.processes.items() if p.poll() is not None}
-        return sorted(exited | self.failed_starts.keys())
+        # Copies: the probes call this while the supervisor starts a child.
+        children = list(self.processes.items())
+        exited = {n for n, p in children if p.poll() is not None}
+        return sorted((exited | set(self.failed_starts)) - self._optional)
 
     def shutdown(self, exit_code: int = 0) -> None:
         """Gracefully shutdown all processes and exit with exit_code.
@@ -448,7 +636,6 @@ class ProcessManager:
 
             remove_handshake_guard(self.config)
 
-        # Send SIGTERM to all processes
         for name, proc in self.processes.items():
             if proc.poll() is None:
                 self._send(name, proc, signal.SIGTERM)
@@ -473,6 +660,7 @@ class ProcessManager:
                 if self._send(name, proc, signal.SIGKILL):
                     proc.wait()
 
+        self.flush_output()
         for log_f in self._daemon_logs.values():
             try:
                 log_f.close()
@@ -480,14 +668,3 @@ class ProcessManager:
                 pass
         logger.info("All processes stopped")
         sys.exit(exit_code)
-
-    def wait_for_main(self, name: str) -> int:
-        """Wait for main process to exit."""
-        proc = self.processes.get(name)
-        if not proc:
-            return 1
-        try:
-            return proc.wait()
-        except KeyboardInterrupt:
-            self.shutdown()
-            return 0

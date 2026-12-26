@@ -136,7 +136,7 @@ manager = SecretsManager.from_config(
     }
 )
 
-result = manager.get_sync(secret_ref, provider="openbao")  # result.data -> bytes
+result = manager.get_sync(secret_ref, key="value", provider="openbao")  # result.data -> bytes
 manager.health_check_sync()  # dict of provider name -> bool
 await manager.close()  # async - pki.py runs it via asyncio.run
 ```

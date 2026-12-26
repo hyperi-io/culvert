@@ -29,10 +29,11 @@ connection metrics.
 
 import atexit
 import os
+import shlex
 import socket
-import subprocess
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,13 +42,54 @@ from scalo.logger import logger
 from scalo.metrics import create_metrics
 from scalo.metrics.groups import AppMetrics
 
-# Each listener's status file, as its server template names it, with
-# `status-version 3` beside it.
+from lib.config import openvpn_listeners
+from lib.process import wg_show
+
+# Each listener's status file, as the shipped templates name it, with
+# `status-version 3` beside it. Outside the log directory, which several
+# instances can share. A start replaces these with what it rendered.
 OPENVPN_STATUS_FILES = {
-    "/var/log/vpn/status.log": "udp",
-    "/var/log/vpn/status-https.log": "https",
-    "/var/log/vpn/status-tcp.log": "tcp",
+    "/run/vpn/status.log": "udp",
+    "/run/vpn/status-https.log": "https",
+    "/run/vpn/status-tcp.log": "tcp",
 }
+
+
+def _status_path(conf: Path) -> str | None:
+    """Return the file the config's last status line names, unquoted."""
+    found = None
+    for line in conf.read_text().splitlines():
+        if line.split()[:1] != ["status"]:
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            # OpenVPN rejects the line too, and says so when it starts.
+            continue
+        if words[1:]:
+            found = words[1]
+    return found
+
+
+def use_rendered_status_files(cfg) -> None:
+    """Take each listener's status file from its rendered server config.
+
+    An operator's own template can name any path.
+    """
+    found = {}
+    for listener in openvpn_listeners(cfg):
+        if not listener.enabled or not listener.conf.is_file():
+            continue
+        if path := _status_path(listener.conf):
+            found[path] = listener.name
+        else:
+            logger.warning(
+                f"{listener.conf} has no status line, so its clients are neither"
+                " counted nor drained"
+            )
+    OPENVPN_STATUS_FILES.clear()
+    OPENVPN_STATUS_FILES.update(found)
+
 
 # ---------------------------------------------------------------------------
 # Data types (used by parsers and tests)
@@ -200,14 +242,7 @@ def collect_openvpn_status(status_path: str, listener: str) -> OpenVPNStatus | N
 def _collect_wg_peer_count() -> int:
     """Get the number of WireGuard peers with recent handshakes."""
     try:
-        result = subprocess.run(
-            ["wg", "show", "wg0", "latest-handshakes"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-        )
+        result = wg_show("latest-handshakes", timeout=5)
         if result.returncode != 0:
             return 0
 
@@ -227,14 +262,7 @@ def _collect_wg_peer_count() -> int:
 def _collect_wg_transfer() -> tuple[int, int]:
     """Get total WireGuard rx/tx bytes."""
     try:
-        result = subprocess.run(
-            ["wg", "show", "wg0", "transfer"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-        )
+        result = wg_show("transfer", timeout=5)
         if result.returncode != 0:
             return 0, 0
 
@@ -253,6 +281,8 @@ def _collect_wg_transfer() -> tuple[int, int]:
 # Module-level state - set by init_metrics
 _mgr = None
 _max_clients: int = 100
+# How many clients each running tunnel holds, by listener name.
+_capacity: Mapping[str, int] = {}
 _protocol: str = "openvpn"
 _pki_dir: str = ""
 _update_lock = threading.Lock()
@@ -267,7 +297,16 @@ _c_bytes_tx = None
 _g_utilisation = None
 _g_max_clients = None
 _g_crl_expiry = None
+_g_crl_next_update = None
+_c_crl_fetch_failures = None
 _c_wg_endpoint_flaps = None
+# Where the CRL comes from, and how many of its failed fetches are counted.
+_crl_source: str = ""
+_crl_failures_seen = 0
+_c_child_restarts = None
+# The supervisor's restarts by child, and how many of them are counted.
+_child_restarts: dict[str, int] = {}
+_child_restarts_seen: dict[str, int] = {}
 
 # The MeterProvider pushing the runtime families, None unless OTel push is on.
 _runtime_provider = None
@@ -507,7 +546,6 @@ def _init_metrics(
     otel_enabled: bool,
     otel_endpoint: str,
     otel_protocol: str,
-    otel_insecure: bool,
 ) -> None:
     """Initialise MetricsManager with Prometheus or OTel backend."""
     global _mgr, _runtime_provider
@@ -515,6 +553,8 @@ def _init_metrics(
     global _g_connected, _g_connected_total
     global _c_bytes_rx, _c_bytes_tx
     global _g_utilisation, _g_max_clients, _g_crl_expiry, _c_wg_endpoint_flaps
+    global _g_crl_next_update, _c_crl_fetch_failures, _crl_failures_seen
+    global _c_child_restarts
 
     version, commit = _build_identity(BUILD_INFO_DIR)
     backend = "prometheus"
@@ -531,12 +571,6 @@ def _init_metrics(
                 "service_version": version,
             },
         }
-        if otel_insecure and otel_endpoint.startswith("https://"):
-            logger.warning(
-                "otel_insecure does not turn TLS off: the exporter takes TLS from "
-                "the endpoint, so name an http:// endpoint for plaintext",
-                endpoint=otel_endpoint,
-            )
         logger.info(
             "Metrics: OpenTelemetry + Prometheus",
             endpoint=otel_endpoint,
@@ -590,15 +624,34 @@ def _init_metrics(
     )
     _g_utilisation = _mgr.gauge(
         "vpn_connection_utilisation",
-        "Ratio of connected clients to max capacity",
+        "Connected clients over capacity, for the fullest running tunnel",
     )
-    _g_max_clients = _mgr.gauge("vpn_max_clients", "Maximum client capacity")
+    _g_max_clients = _mgr.gauge(
+        "vpn_max_clients", "Client cap of each OpenVPN listener"
+    )
     # Negative once expired. An expired CRL makes OpenVPN refuse every client,
     # so this is the metric to alert on rather than the refresh log.
     _g_crl_expiry = _mgr.gauge(
         "vpn_crl_seconds_until_expiry",
         "Seconds until the CRL nextUpdate, negative once it has passed",
     )
+    _g_crl_next_update = _mgr.gauge(
+        "vpn_crl_next_update_timestamp_seconds",
+        "The CRL nextUpdate as Unix time, by where the CRL comes from",
+        labels=["source"],
+    )
+    _c_crl_fetch_failures = _mgr.counter(
+        "vpn_crl_fetch_failures_total",
+        "Failed fetches of the CRL from the secrets provider",
+        labels=["source"],
+    )
+    _crl_failures_seen = 0
+    _c_child_restarts = _mgr.counter(
+        "vpn_child_restarts_total",
+        "Times a child process that died was started again",
+        labels=["child"],
+    )
+    _child_restarts_seen.clear()
     # Two devices sharing one WireGuard key take turns as the peer's endpoint.
     _c_wg_endpoint_flaps = _mgr.counter(
         "vpn_wireguard_endpoint_flaps_total",
@@ -632,10 +685,41 @@ def update_metrics() -> None:
         _update_metrics_locked()
 
 
+def _advance_crl_failures() -> None:
+    """Bring the failed-fetch counter up to the record, serving 0 before any."""
+    global _crl_failures_seen
+    if _c_crl_fetch_failures is None or not _crl_source:
+        return
+    from lib.pki import crl_fetch
+
+    total = crl_fetch.failures
+    try:
+        _c_crl_fetch_failures.labels(source=_crl_source).inc(total - _crl_failures_seen)
+        _crl_failures_seen = total
+    except Exception as e:
+        logger.debug(f"Counter update failed: {e}")
+
+
+def _advance_child_restarts() -> None:
+    """Bring each child's restart counter up to the supervisor's count."""
+    if _c_child_restarts is None:
+        return
+    for child, total in list(_child_restarts.items()):
+        try:
+            seen = _child_restarts_seen.get(child, 0)
+            _c_child_restarts.labels(child=child).inc(total - seen)
+            _child_restarts_seen[child] = total
+        except Exception as e:
+            logger.debug(f"Counter update failed: {e}")
+
+
 def _update_metrics_locked() -> None:
     total_clients = 0
     total_rx = 0
     total_tx = 0
+    connected: dict[str, int] = {}
+
+    _advance_child_restarts()
 
     # OpenVPN
     if _protocol in ("openvpn", "both"):
@@ -644,15 +728,22 @@ def _update_metrics_locked() -> None:
         _gauge_set(_g_openvpn_up, 1 if _check_openvpn() else 0)
 
         if _pki_dir:
-            from lib.pki import crl_seconds_until_expiry
+            from lib.pki import crl_next_update_time, crl_seconds_until_expiry
 
             remaining = crl_seconds_until_expiry(_pki_dir)
             if remaining is not None:
                 _gauge_set(_g_crl_expiry, remaining)
+            next_update = crl_next_update_time(_pki_dir)
+            if next_update is not None and _crl_source:
+                _gauge_set(
+                    _g_crl_next_update, next_update.timestamp(), source=_crl_source
+                )
+        _advance_crl_failures()
 
         for status_file, listener_name in OPENVPN_STATUS_FILES.items():
             status = collect_openvpn_status(status_file, listener_name)
             if status is not None:
+                connected[listener_name] = status.client_count
                 total_clients += status.client_count
                 total_rx += status.bytes_received
                 total_tx += status.bytes_sent
@@ -670,6 +761,7 @@ def _update_metrics_locked() -> None:
         _gauge_set(_g_wireguard_up, 1 if _check_wireguard() else 0)
 
         wg_peers = _collect_wg_peer_count()
+        connected["wg0"] = wg_peers
         total_clients += wg_peers
         _gauge_set(_g_connected, wg_peers, listener="wg0", protocol="wireguard")
 
@@ -680,10 +772,11 @@ def _update_metrics_locked() -> None:
     # Totals
     _gauge_set(_g_connected_total, total_clients)
     _gauge_set(_g_max_clients, _max_clients)
-    _gauge_set(
-        _g_utilisation,
-        total_clients / _max_clients if _max_clients > 0 else 0,
-    )
+    # The fullest one, so another tunnel's spare room can't hide a full listener.
+    filled = [
+        connected.get(name, 0) / room for name, room in _capacity.items() if room > 0
+    ]
+    _gauge_set(_g_utilisation, max(filled, default=0))
     _advance_byte_counter(_c_bytes_rx, "rx", total_rx)
     _advance_byte_counter(_c_bytes_tx, "tx", total_tx)
 
@@ -740,11 +833,13 @@ def _manager():
 def init_metrics(
     max_clients: int,
     protocol: str,
+    capacity: Mapping[str, int],
     otel_enabled: bool = False,
     otel_endpoint: str = "",
     otel_protocol: str = "grpc",
-    otel_insecure: bool = False,
     pki_dir: str = "",
+    crl_source: str = "",
+    child_restarts: dict[str, int] | None = None,
 ) -> ScrapeAdapter:
     """Initialise metrics collection.
 
@@ -752,19 +847,24 @@ def init_metrics(
     background update loop, and returns the adapter the observability
     port serves /metrics from.
 
-    pki_dir enables the CRL expiry gauge, and empty leaves it unreported.
+    pki_dir enables the CRL gauges, and empty leaves them unreported.
+    crl_source labels where the CRL comes from, and enables the failed-fetch
+    counter. child_restarts is the supervisor's live count by child. capacity
+    is how many clients each running tunnel holds, by listener name.
     """
-    global _max_clients, _protocol, _pki_dir
+    global _max_clients, _capacity, _protocol, _pki_dir, _crl_source, _child_restarts
     _max_clients = max_clients
+    _capacity = capacity
     _protocol = protocol
     _pki_dir = pki_dir
+    _crl_source = crl_source
+    _child_restarts = {} if child_restarts is None else child_restarts
 
     _init_metrics(
         "culvert",
         otel_enabled=otel_enabled,
         otel_endpoint=otel_endpoint,
         otel_protocol=otel_protocol,
-        otel_insecure=otel_insecure,
     )
 
     update_thread = threading.Thread(target=_metrics_update_loop, daemon=True)

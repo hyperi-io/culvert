@@ -99,6 +99,16 @@ class TestWebPortsSpeakTLS:
         )
         assert "TLSv1.3" in report, f"Expected TLS 1.3 on 443, got:\n{report}"
 
+    @pytest.mark.parametrize(
+        "options",
+        ["-tls1_2", "-tls1_3 -ciphersuites TLS_AES_128_GCM_SHA256"],
+        ids=["tls-1.2", "weaker-suite"],
+    )
+    def test_https_listener_refuses_anything_weaker(self, options):
+        report = tls_handshake(443, options=options)
+        assert "CONNECTION ESTABLISHED" not in report, report
+        assert "alert" in report, f"Expected the listener to refuse:\n{report}"
+
     def test_wstunnel_listener_completes_tls_handshake(self):
         """wstunnel on 4443 must serve WSS, so TLS must terminate there too."""
         report = tls_handshake(4443)
@@ -222,6 +232,47 @@ class TestWireGuardOverHTTPS:
                 f"Expected '{TARGET_RESPONSE}', got '{body}' with UDP 51820"
                 " blocked - WireGuard over HTTPS did not carry the traffic"
             )
+            # The same command and prefix, forwarding to the server's health port.
+            docker_exec(
+                CLIENT_CONTAINER,
+                "sed -n '/^# Linux and macOS:$/{n;s/^#   //p}'"
+                f" /etc/vpn/clients/{config_name} | sed -e 's/ --tls-verify-certificate//'"
+                """ -e "s|udp://[^']*|tcp://127.0.0.1:18090:127.0.0.1:9090|" """
+                "> /tmp/other.sh && (timeout 20 env sh /tmp/other.sh"
+                " >/tmp/other.log 2>&1 &) && sleep 2",
+            )
+            other = docker_exec(
+                CLIENT_CONTAINER,
+                "curl -sf --max-time 5 http://127.0.0.1:18090/livez",
+                check=False,
+            )
+            log = docker_exec(CLIENT_CONTAINER, "cat /tmp/other.log").stdout
+            assert other.returncode != 0 and "400" in log, f"{other.stdout}\n{log}"
+        finally:
+            disconnect_wireguard_https_tunnel(config_name)
+
+    @pytest.mark.parametrize(
+        ("prefix", "reached"),
+        [
+            pytest.param("", True, id="issued-prefix"),
+            pytest.param("not-the-prefix", False, id="wrong-prefix"),
+        ],
+    )
+    def test_the_documented_command_checks_the_server_and_sends_the_prefix(
+        self, plain_ports_blocked, prefix, reached
+    ):
+        authority = docker_exec(
+            SERVER_CONTAINER, "cat /etc/vpn/oauth2-tls/e2e-ca.crt"
+        ).stdout
+        docker_exec(CLIENT_CONTAINER, f"cat > /tmp/e2e-ca.crt <<'PEM'\n{authority}PEM")
+        config_name = f"{CLIENT_NAME}/wg-https-split.conf"
+        connect_wireguard_https_tunnel(config_name, ca="/tmp/e2e-ca.crt", prefix=prefix)
+        try:
+            body = curl_target()
+            client_log = docker_exec(
+                CLIENT_CONTAINER, "cat /tmp/wstunnel.log", check=False
+            ).stdout
+            assert (body == TARGET_RESPONSE) is reached, f"{body!r}\n{client_log}"
         finally:
             disconnect_wireguard_https_tunnel(config_name)
 

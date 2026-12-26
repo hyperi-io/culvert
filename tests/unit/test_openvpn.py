@@ -6,22 +6,22 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-import signal
+import json
 import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+import lib.health
 import lib.openvpn as openvpn_mod
+import lib.process
 import pytest
-from lib.config import Config
+from lib.config import Config, openvpn_listeners
 from lib.openvpn import (
     _apply_common_options,
     _strip_timestamps,
     auto_generate_clients,
-    configure_server_https,
-    configure_server_tcp,
-    configure_server_udp,
+    configure_servers,
     generate_config,
 )
 
@@ -37,15 +37,21 @@ class TestShippedServerTemplates:
     """Assertions against the templates that actually ship in the image."""
 
     @pytest.mark.parametrize("name", SERVER_TEMPLATES)
-    def test_hybrid_ml_kem_groups_come_first(self, name):
-        """Hybrid ML-KEM leads, and the classical groups stay for older clients."""
+    def test_the_control_channel_offer(self, name):
+        """Hybrid ML-KEM leads, classical groups stay, and AES-256 is the one suite."""
         text = (REPO_ROOT / "config" / name).read_text(encoding="utf-8")
-        groups = [
-            line.split(None, 1)[1].split(":")
-            for line in text.splitlines()
-            if line.startswith("tls-groups ")
-        ]
-        assert groups == [["SecP384r1MLKEM1024", "X25519MLKEM768", "secp384r1"]]
+        offered = {
+            key: [
+                line.split(None, 1)[1].split(":")
+                for line in text.splitlines()
+                if line.startswith(f"{key} ")
+            ]
+            for key in ("tls-groups", "tls-ciphersuites")
+        }
+        assert offered == {
+            "tls-groups": [["SecP384r1MLKEM1024", "X25519MLKEM768", "secp384r1"]],
+            "tls-ciphersuites": [["TLS_AES_256_GCM_SHA384"]],
+        }
 
     @pytest.mark.parametrize("name", SERVER_TEMPLATES)
     def test_no_windows_only_option_is_pushed(self, name):
@@ -96,6 +102,40 @@ class TestShippedServerTemplates:
         }
         assert directives.get("status-version") == ["3"], name
         assert directives["status"][0] in OPENVPN_STATUS_FILES, name
+        # A start deletes these, so none may sit where instances share logs.
+        assert directives["status"][0].startswith("/run/vpn/"), name
+
+    @pytest.mark.parametrize(
+        ("protocol", "name", "line"),
+        [
+            pytest.param("both", "own.log", "status {path} 10", id="bare"),
+            pytest.param("both", "my own.log", 'status "{path}" 10', id="quoted"),
+            pytest.param("both", "own.log", "status '{path}' # theirs", id="comment"),
+            # No OpenVPN listener, so nothing an earlier run left is counted.
+            pytest.param("wireguard", "own.log", "status {path} 10", id="wireguard"),
+        ],
+    )
+    def test_a_mounted_templates_status_file_is_still_counted(
+        self, tmp_path, monkeypatch, clean_env, protocol, name, line
+    ):
+        """An operator's own template can name any path."""
+        from lib import metrics
+        from lib.config import Config
+        from lib.process import connected_clients
+
+        shipped = dict(metrics.OPENVPN_STATUS_FILES)
+        monkeypatch.setattr(metrics, "OPENVPN_STATUS_FILES", shipped)
+        own = tmp_path / name
+        own.write_text("CLIENT_LIST\talice\t1.2.3.4:5\t10.8.0.2\n", encoding="utf-8")
+        conf = tmp_path / "server.conf"
+        conf.write_text(f"port 1194\n{line.format(path=own)}\n", encoding="utf-8")
+        cfg = Config(server_cn="vpn.example.com", server_conf=conf, protocol=protocol)
+
+        metrics.use_rendered_status_files(cfg)
+
+        counted = {} if protocol == "wireguard" else {str(own): "udp"}
+        assert metrics.OPENVPN_STATUS_FILES == counted
+        assert connected_clients() == len(counted)
 
     def test_https_listener_binds_loopback_only(self):
         """The stunnel-fronted listener must not be reachable directly.
@@ -304,22 +344,18 @@ class TestConfigGenerationTempFile:
 
         monkeypatch.setattr(openvpn_mod.tempfile, "NamedTemporaryFile", spy)
 
-        configure_server_udp(cfg)
+        configure_servers(cfg)
 
         assert captured["dir"] == server_dir
         assert cfg.server_conf.exists()
         assert "port 1194" in cfg.server_conf.read_text()
 
 
-# Listener name -> (configure function, template, Config field naming its output).
+# Listener name -> (template, Config field naming its output).
 LISTENERS = {
-    "udp": (configure_server_udp, "server.conf.template", "server_conf"),
-    "tcp": (configure_server_tcp, "server-tcp.conf.template", "server_tcp_conf"),
-    "https": (
-        configure_server_https,
-        "server-https.conf.template",
-        "server_https_conf",
-    ),
+    "udp": ("server.conf.template", "server_conf"),
+    "tcp": ("server-tcp.conf.template", "server_tcp_conf"),
+    "https": ("server-https.conf.template", "server_https_conf"),
 }
 
 
@@ -331,7 +367,7 @@ class TestShippedListenerRender:
         """A server directory holding copies of the shipped templates."""
         server = tmp_path / "server"
         server.mkdir()
-        for _, template, _ in LISTENERS.values():
+        for template, _ in LISTENERS.values():
             (server / template).write_text(
                 (REPO_ROOT / "config" / template).read_text(encoding="utf-8"),
                 encoding="utf-8",
@@ -354,8 +390,8 @@ class TestShippedListenerRender:
 
     @staticmethod
     def _render(listener, cfg):
-        configure, _, field = LISTENERS[listener]
-        configure(cfg)
+        _, field = LISTENERS[listener]
+        configure_servers(cfg)
         return getattr(cfg, field).read_text(encoding="utf-8")
 
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
@@ -363,6 +399,33 @@ class TestShippedListenerRender:
         """OpenVPN refuses a config that still carries a ${...} placeholder."""
         rendered = self._render(listener, self._cfg(server_dir))
         assert "${" not in rendered
+
+    def test_each_template_opens_the_device_its_listener_names(self, server_dir):
+        """A restart clears that device, so the two have to agree."""
+        cfg = self._cfg(server_dir)
+        configure_servers(cfg)
+
+        for listener in openvpn_listeners(cfg):
+            assert f"\ndev {listener.device}\n" in listener.conf.read_text("utf-8")
+
+    @pytest.mark.parametrize(
+        ("kind", "deleted"),
+        [("ovpn", True), ("tun", False), (None, False)],
+        ids=["dco", "another-kind", "absent"],
+    )
+    def test_only_a_dco_device_is_removed(self, monkeypatch, kind, deleted):
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            shown = json.dumps([{"linkinfo": {"info_kind": kind}}])
+            return subprocess.CompletedProcess(cmd, 1 if kind is None else 0, shown, "")
+
+        monkeypatch.setattr(openvpn_mod, "run", fake_run)
+
+        openvpn_mod.remove_dco_leftover("tun0")
+
+        assert (["ip", "link", "del", "dev", "tun0"] in calls) is deleted
 
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
     @pytest.mark.parametrize(
@@ -399,10 +462,11 @@ class TestShippedListenerRender:
         assert "port 11941" in self._render("tcp", cfg)
         assert "port 11942" in self._render("https", cfg)
 
+    @pytest.mark.parametrize("mode", ["stdout", "both"])
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
-    def test_stdout_log_mode_reaches_every_listener(self, server_dir, listener):
+    def test_stdout_log_mode_reaches_every_listener(self, server_dir, listener, mode):
         """A listener still logging to a file hides its failure inside the pod."""
-        rendered = self._render(listener, self._cfg(server_dir, log_mode="stdout"))
+        rendered = self._render(listener, self._cfg(server_dir, log_mode=mode))
         active = [
             line for line in rendered.splitlines() if line.startswith("log-append")
         ]
@@ -412,20 +476,6 @@ class TestShippedListenerRender:
     def test_file_log_mode_keeps_each_listeners_own_log(self, server_dir, listener):
         rendered = self._render(listener, self._cfg(server_dir, log_mode="file"))
         assert "\nlog-append /var/log/vpn/openvpn" in rendered
-
-    def test_both_log_mode_adds_a_file_log_when_the_template_has_none(self, tmp_path):
-        server = tmp_path / "server"
-        server.mkdir()
-        (server / "server.conf.template").write_text("port ${OPENVPN_UDP_PORT}\n")
-        cfg = Config(
-            server_conf=server / "server.conf",
-            log_mode="both",
-            log_dir=tmp_path / "log",
-        )
-        configure_server_udp(cfg)
-        assert f"log-append {tmp_path / 'log'}/openvpn.log" in (
-            cfg.server_conf.read_text(encoding="utf-8")
-        )
 
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
     def test_common_options_reach_every_listener(self, server_dir, listener):
@@ -446,8 +496,8 @@ class TestShippedListenerRender:
         cfg = self._cfg(
             server_dir, udp_enabled=False, tcp_enabled=False, https_enabled=False
         )
-        configure, _, field = LISTENERS[listener]
-        configure(cfg)
+        _, field = LISTENERS[listener]
+        configure_servers(cfg)
         assert not getattr(cfg, field).exists()
 
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
@@ -455,8 +505,8 @@ class TestShippedListenerRender:
         empty = tmp_path / "empty"
         empty.mkdir()
         cfg = self._cfg(empty)
-        configure, _, field = LISTENERS[listener]
-        configure(cfg)
+        _, field = LISTENERS[listener]
+        configure_servers(cfg)
         assert not getattr(cfg, field).exists()
         assert list(empty.iterdir()) == [], "a temp file was left behind"
 
@@ -465,7 +515,7 @@ class TestStartServerReadiness:
     """start_server reports ready only when every listener it needs is running."""
 
     class StoppedError(Exception):
-        """Raised in place of signal.pause() so the test regains control."""
+        """Raised in place of the supervisor's wait so the test regains control."""
 
     @pytest.fixture
     def serving(self, manager, tmp_path, monkeypatch):
@@ -474,22 +524,28 @@ class TestStartServerReadiness:
 
         from lib.health import health
 
-        def pause():
+        def waited(_seconds):
             raise self.StoppedError
 
         real_start = manager.start
         monkeypatch.setattr(
             manager,
             "start",
-            lambda name, cmd, daemon=False: real_start(name, ["sleep", "30"], daemon),
+            lambda name, cmd, daemon=False, **_kwargs: real_start(
+                name, ["sleep", "30"], daemon
+            ),
         )
-        monkeypatch.setattr(signal, "pause", pause)
+        monkeypatch.setattr(lib.process.time, "sleep", waited)
         monkeypatch.setattr(Path, "mkdir", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(openvpn_mod, "SERIALS_DIR", tmp_path)
+        # Readiness follows the children here, not an openvpn on this host.
+        monkeypatch.setattr(lib.health, "_children", manager)
+        monkeypatch.setattr(lib.health, "_check_vpn_alive", lambda: True)
         health.set_started(False)
         health.set_ready(False)
         cfg = SimpleNamespace(
             pki_mode="local",
+            protocol="openvpn",
             udp_enabled=False,
             udp_port=1194,
             udp_network="10.8.0.0",
@@ -505,9 +561,15 @@ class TestStartServerReadiness:
             oauth2_udp_enabled=False,
             oauth2_tcp_enabled=False,
             oauth2_https_enabled=False,
+            any_oauth2=False,
             stunnel_conf=tmp_path / "stunnel.conf",
             server_https_conf=tmp_path / "server-https.conf",
             https_internal_port=1195,
+            server_conf=tmp_path / "server.conf",
+            server_tcp_conf=tmp_path / "server-tcp.conf",
+            oauth2_udp_port=9000,
+            oauth2_https_port=9001,
+            oauth2_tcp_port=9002,
         )
         yield cfg, health
         health.set_started(False)
@@ -523,16 +585,16 @@ class TestStartServerReadiness:
     def test_a_handled_signal_leaves_the_server_waiting(
         self, serving, manager, monkeypatch
     ):
-        """pause() returns after a SIGHUP, and returning here ends the container."""
+        """A wait returns after a SIGHUP, and returning here ends the container."""
         cfg, _ = serving
         cfg.stunnel_conf.write_text("cert = x")
         handled = iter(["SIGHUP"])
 
-        def pause():
+        def waited(_seconds):
             if next(handled, None) is None:
                 raise self.StoppedError
 
-        monkeypatch.setattr(signal, "pause", pause)
+        monkeypatch.setattr(lib.process.time, "sleep", waited)
 
         with pytest.raises(self.StoppedError):
             openvpn_mod.start_server(cfg, manager)
@@ -587,11 +649,8 @@ class TestAutoGenerateClients:
 
         return _Refresh(cfg, clients, generated)
 
-    @pytest.mark.parametrize(("shared", "want"), [(False, "all"), (True, "openvpn")])
-    def test_a_shared_wireguard_key_generates_openvpn_files_only(
-        self, refresh, monkeypatch, shared, want
-    ):
-        """generate-client refuses WireGuard there, which would lose both."""
+    def test_both_protocols_are_asked_for_in_one_run(self, refresh, monkeypatch):
+        """A shared key's run uses the real script, in test_generate_client."""
         asked: list[str] = []
         monkeypatch.setattr(
             openvpn_mod,
@@ -601,12 +660,19 @@ class TestAutoGenerateClients:
                 or subprocess.CompletedProcess(cmd, 0, "", "")
             ),
         )
-        if shared:
-            refresh.cfg.pki_mode = "external"
-            refresh.cfg.secrets_wg_server_key_path = "wg/key"
-            refresh.cfg.secrets_wg_peers_path = "wg/peers"
         refresh()
-        assert asked == [want]
+        assert asked == ["all"]
+
+    def test_the_childs_warnings_reach_the_server_log(
+        self, refresh, monkeypatch, capsys
+    ):
+        """A run that succeeds still says what the operator has to do by hand."""
+        warned = subprocess.CompletedProcess([], 0, "", "WARNING No route written\n")
+        monkeypatch.setattr(openvpn_mod, "run", lambda _cmd, **_kwargs: warned)
+
+        refresh()
+
+        assert "No route written" in capsys.readouterr().err
 
     def test_a_changed_client_gets_every_regenerated_file(self, refresh):
         """The zip and the stunnel and WireGuard configs follow the .ovpn."""

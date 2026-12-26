@@ -8,7 +8,7 @@
 
 """Client config download server for culvert.
 
-Provides a simple web interface for employees to download their
+Provides a simple web interface for the operator to download the
 VPN client configs: OpenVPN .ovpn, WireGuard and stunnel .conf, and the
 per-client .zip that bundles them.
 """

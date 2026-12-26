@@ -24,20 +24,165 @@ from lib.config import (
 class TestMainValidatesBeforeRun:
     """main('server') must validate config before starting the server."""
 
-    def test_server_command_validates_then_runs(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("loads", "expected"),
+        [
+            pytest.param(
+                True, ["marked", "load", "clear", "validate", "run"], id="starts"
+            ),
+            # The old interface is gone before settings that may never load.
+            pytest.param(False, ["marked", "load"], id="settings-do-not-load"),
+        ],
+    )
+    def test_server_command_validates_then_runs(self, monkeypatch, loads, expected):
         entrypoint = importlib.import_module("entrypoint")
 
         calls = []
         cfg = Config(server_cn="vpn.example.com", protocol="wireguard")
-        monkeypatch.setattr(
-            entrypoint.Config, "from_settings", classmethod(lambda cls: cfg)
-        )
+
+        def load(cls):
+            calls.append("load")
+            if not loads:
+                raise SystemExit(1)
+            return cfg
+
+        monkeypatch.setattr(entrypoint.Config, "from_settings", classmethod(load))
         monkeypatch.setattr(cfg, "validate", lambda: calls.append("validate"))
         monkeypatch.setattr(entrypoint, "run_server", lambda c: calls.append("run"))
+        monkeypatch.setattr(
+            entrypoint, "remove_marked_interface", lambda: calls.append("marked")
+        )
+        monkeypatch.setattr(
+            entrypoint, "remove_leftover_interface", lambda c: calls.append("clear")
+        )
         monkeypatch.setattr("sys.argv", ["entrypoint", "server"])
 
+        if loads:
+            entrypoint.main()
+        else:
+            with pytest.raises(SystemExit):
+                entrypoint.main()
+        # A start that fails validation must not leave an old interface serving.
+        assert calls == expected
+
+
+class TestServerStartMetrics:
+    """What run_server leaves for the session counts and the metrics gauges."""
+
+    def test_old_status_files_go_and_each_tunnel_is_given_its_room(
+        self, monkeypatch, tmp_path, manager
+    ):
+        entrypoint = importlib.import_module("entrypoint")
+        # The fixture puts pytest's signal handlers back afterwards.
+        monkeypatch.setattr(entrypoint, "ProcessManager", lambda: manager)
+        stale = tmp_path / "status-tcp.log"
+        stale.write_text("CLIENT_LIST\told\n", encoding="utf-8")
+        monkeypatch.setattr("lib.metrics.OPENVPN_STATUS_FILES", {str(stale): "tcp"})
+        # Everything that touches the host: only what run_server passes on is read.
+        for name in (
+            "set_children",
+            "setup_directories",
+            "setup_log_rotation",
+            "start_log_rotation",
+            "setup_network",
+            "setup_routing_control",
+            "setup_forward_guards",
+            "init_pki",
+            "ensure_crl_readable",
+            "configure_stunnel",
+            "configure_servers",
+            "use_rendered_status_files",
+            "setup_scripts",
+            "auto_generate_clients",
+            "setup_oauth2",
+            "set_protocol",
+            "start_observability",
+            "RevocationCheck",
+            "start_crl_refresh",
+        ):
+            monkeypatch.setattr(entrypoint, name, lambda *a, **k: ())
+        given = {}
+        monkeypatch.setattr(
+            entrypoint,
+            "start_server",
+            lambda *a, **k: given.update(stale_at_start=stale.exists()),
+        )
+        monkeypatch.setattr(entrypoint, "init_metrics", lambda *a, **k: given.update(k))
+        cfg = Config(
+            server_cn="vpn.example.com",
+            tcp_enabled=True,
+            max_clients=20,
+            metrics_enabled=True,
+        )
+
+        entrypoint.run_server(cfg)
+
+        assert given["capacity"] == {"udp": 20, "tcp": 20}
+        assert given["stale_at_start"] is False
+
+
+class TestToolCommands:
+    """The container's commands that hand over to a tool, or only set up the PKI."""
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["generate-client", "--name", "alice"],
+            ["generate-client", "--status"],
+            ["revoke-client", "--protocol", "wireguard", "alice"],
+            ["update-crl"],
+        ],
+        ids=lambda argv: " ".join(argv),
+    )
+    def test_a_tool_gets_its_arguments_as_given(self, monkeypatch, argv):
+        entrypoint = importlib.import_module("entrypoint")
+        ran = []
+        monkeypatch.setattr(entrypoint.sys, "argv", ["/entrypoint.py", *argv])
+        monkeypatch.setattr(entrypoint.os, "execvp", lambda *a: ran.append(a))
+
         entrypoint.main()
-        assert calls == ["validate", "run"]
+
+        tool = f"/usr/local/bin/{argv[0]}"
+        assert ran == [(tool, [tool, *argv[1:]])]
+
+    @pytest.mark.parametrize(
+        ("setting", "value", "said"),
+        [
+            pytest.param("CULVERT_PKI_MODE", "extern", "CULVERT_PKI_MODE", id="mode"),
+            pytest.param("CULVERT_KEY_TYPE", "dsa", "CULVERT_KEY_TYPE", id="key-type"),
+            pytest.param("CULVERT_PKI_MODE", "local", None, id="good"),
+            # A server setting init-pki-only never reads.
+            pytest.param("CULVERT_UDP_PORT", "0", None, id="unrelated"),
+        ],
+    )
+    def test_init_pki_only_checks_the_pki_settings_alone(
+        self, monkeypatch, clean_env, setting, value, said
+    ):
+        """A mistyped mode would otherwise mint a CA of its own."""
+        from scalo.logger import logger
+
+        entrypoint = importlib.import_module("entrypoint")
+        made = []
+        monkeypatch.setattr(entrypoint.sys, "argv", ["/entrypoint.py", "init-pki-only"])
+        monkeypatch.setattr(entrypoint.scalo.logger, "setup", lambda **kwargs: None)
+        monkeypatch.setattr(entrypoint, "setup_directories", lambda cfg: None)
+        monkeypatch.setattr(entrypoint, "init_pki", made.append)
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv(setting, value)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            if said:
+                with pytest.raises(SystemExit) as stopped:
+                    entrypoint.main()
+                assert stopped.value.code == 1
+            else:
+                entrypoint.main()
+        finally:
+            logger.remove(sink)
+
+        assert len(made) == (said is None)
+        assert said is None or any(said in line for line in lines), lines
 
 
 class TestValidateIPv4:

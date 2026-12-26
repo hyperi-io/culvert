@@ -17,6 +17,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from scalo.logger import logger
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "revoke-client.py"
 
@@ -166,20 +167,86 @@ class TestMainRefusals:
             cli("--protocol", "wireguard", "alice")
         assert exc_info.value.code == 1
 
-    @pytest.mark.parametrize("protocol", ["wireguard", "all"])
+    @pytest.mark.parametrize("protocol", ["wireguard", "all", "openvpn"])
     def test_a_shared_wireguard_key_revokes_nothing_here(
         self, cli, revoke, monkeypatch, protocol
     ):
         """The peers file is the only peer list, so a local removal means nothing."""
         peer = _add_peer(revoke)
+        issued = cli.pki / "issued"
+        issued.mkdir()
+        (issued / "alice.crt").write_text("cert", encoding="utf-8")
         monkeypatch.setenv("CULVERT_PKI_MODE", "external")
         monkeypatch.setenv("CULVERT_SECRETS_WG_SERVER_KEY_PATH", "wg/key")
         monkeypatch.setenv("CULVERT_SECRETS_WG_PEERS_PATH", "wg/peers")
-        with pytest.raises(SystemExit) as exc_info:
-            cli("--protocol", protocol, "alice")
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                cli("--protocol", protocol, "alice")
+        finally:
+            logger.remove(sink)
         assert exc_info.value.code == 1
         assert peer.exists()
         assert not cli.server_conf.exists()
+        # Neither form of --protocol helps, so none is offered.
+        assert "your CA" in "".join(lines)
+        assert "--protocol" not in "".join(lines)
+
+    @pytest.mark.parametrize(
+        ("crl_path", "mounted", "settings", "said"),
+        [
+            pytest.param(
+                "/ca/crl.pem",
+                False,
+                {"PROVIDER": "file"},
+                "reads CULVERT_SECRETS_CRL_PATH every 60 s",
+                id="polled",
+            ),
+            pytest.param(
+                "kv/crl",
+                False,
+                {"PROVIDER": "openbao"},
+                "fetches CULVERT_SECRETS_CRL_PATH every 24 h. Run `update-crl`",
+                id="scheduled",
+            ),
+            pytest.param(
+                "kv/crl",
+                False,
+                {"PROVIDER": "openbao", "CRL_REFRESH_HOURS": "0"},
+                "Nothing refreshes the CRL here",
+                id="refresh-off",
+            ),
+            pytest.param("", True, {}, "rename the CA's new list", id="mounted"),
+            pytest.param("none", False, {}, "checks no CRL", id="waived"),
+            pytest.param(
+                "none", True, {}, "only lifts the need", id="waived-but-mounted"
+            ),
+        ],
+    )
+    def test_an_external_certificate_is_revoked_at_the_ca(
+        self, cli, monkeypatch, crl_path, mounted, settings, said
+    ):
+        """The promise made is one this server's CRL setting can keep."""
+        issued = cli.pki / "issued"
+        issued.mkdir()
+        (issued / "alice.crt").write_text("cert", encoding="utf-8")
+        if mounted:
+            (cli.pki / "crl.pem").write_text("crl", encoding="utf-8")
+        monkeypatch.setenv("CULVERT_PKI_MODE", "external")
+        monkeypatch.setenv("CULVERT_SECRETS_CRL_PATH", crl_path)
+        for name, value in settings.items():
+            prefix = "CULVERT_SECRETS_" if name == "PROVIDER" else "CULVERT_"
+            monkeypatch.setenv(prefix + name, value)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                cli("--protocol", "openvpn", "alice")
+        finally:
+            logger.remove(sink)
+        assert exc_info.value.code == 1
+        assert said in "".join(lines)
 
 
 class TestWireGuardRevocationScope:
@@ -256,7 +323,6 @@ class TestOpenVpnRevocation:
     @pytest.fixture
     def alice(self, cli, easyrsa, monkeypatch):
         """An issued certificate for alice, with Easy-RSA swapped for the stand-in."""
-        monkeypatch.setattr(cli.module, "EASYRSA_DIR", easyrsa)
         issued = cli.pki / "issued"
         issued.mkdir()
         (issued / "alice.crt").write_text("cert", encoding="utf-8")
@@ -342,13 +408,17 @@ class TestOpenVpnRevocation:
         assert not new.exists()
         assert old.exists() is old_stays
 
-    def test_a_failed_regeneration_exits_1(self, alice, monkeypatch):
+    @pytest.mark.parametrize("protocol", ["openvpn", "all"])
+    def test_a_failed_regeneration_exits_1(self, alice, revoke, monkeypatch, protocol):
         """A revocation the CRL does not yet carry is not enforced."""
+        peer = _add_peer(revoke)
         monkeypatch.setenv("FAKE_EASYRSA_FAIL", "gen-crl")
         with pytest.raises(SystemExit) as exc_info:
-            alice("--protocol", "openvpn", "alice")
+            alice("--protocol", protocol, "alice")
         assert exc_info.value.code == 1
         assert not (alice.pki / "crl.pem").exists()
+        # The WireGuard half still goes, with the CRL still to fix.
+        assert peer.exists() is (protocol == "openvpn")
 
 
 class TestResultLine:

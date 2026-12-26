@@ -128,7 +128,6 @@ class TestChildSupervision:
         "openvpn-https",
         "stunnel",
         "wstunnel",
-        "oauth2-udp",
     ]
 
     @pytest.fixture
@@ -138,6 +137,7 @@ class TestChildSupervision:
         monkeypatch.setattr(lib_health, "_check_vpn_alive", lambda: True)
         for name in self.CHILDREN:
             manager.start(name, ["sleep", "30"], daemon=True)
+        manager.start("oauth2-udp", ["sleep", "30"], daemon=True, essential=False)
         health.set_started()
         yield manager
         health.set_started(False)
@@ -152,20 +152,42 @@ class TestChildSupervision:
         supervised.processes[dead].wait(timeout=10)
         assert lib_health._vpn_live() is False
 
+    def test_the_sign_in_helper_being_down_fails_neither_probe(self, supervised):
+        lib_health.mark_serving(supervised)
+        supervised.processes["oauth2-udp"].kill()
+        supervised.processes["oauth2-udp"].wait(timeout=10)
+
+        assert lib_health._vpn_live() is True
+        assert health.is_ready() is True
+
     def test_a_child_that_never_started_fails_liveness(self, supervised):
         supervised.start("wstunnel", ["/nonexistent/binary/xyz123"], daemon=True)
         assert lib_health._vpn_live() is False
 
-    def test_mark_serving_is_ready_only_with_every_child_up(self, supervised):
-        assert lib_health.mark_serving(supervised) is True
-        assert health.is_ready() is True
+    def test_an_essential_child_down_fails_both_probes(self, obs_server, supervised):
+        health.set_started()
+        lib_health.mark_serving(supervised)
+        assert _get(obs_server, "/readyz")[0] == 200
 
-    def test_mark_serving_stays_not_ready_after_a_failed_start(self, supervised):
-        health.set_ready(False)
+        supervised.processes["stunnel"].kill()
+        supervised.processes["stunnel"].wait(timeout=10)
+
+        assert _get(obs_server, "/readyz")[0] == 503
+        assert _get(obs_server, "/livez")[0] == 503
+
+        supervised.start("stunnel", ["sleep", "30"], daemon=True)
+
+        assert _get(obs_server, "/readyz")[0] == 200
+
+    def test_ready_follows_a_child_that_was_down_at_start(self, supervised):
         supervised.start("stunnel", ["/nonexistent/binary/xyz123"], daemon=True)
-        assert lib_health.mark_serving(supervised) is False
+        lib_health.mark_serving(supervised)
         assert health.is_started() is True
         assert health.is_ready() is False
+
+        supervised.start("stunnel", ["sleep", "30"], daemon=True)
+
+        assert health.is_ready() is True
 
 
 class TestVpnChecksWithoutTheirTools:

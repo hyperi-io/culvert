@@ -28,7 +28,7 @@ from lib.config import Config
 from lib.download import start_client_download_server
 from lib.health import mark_serving, set_children, set_protocol, start_observability
 from lib.management import RevocationCheck
-from lib.metrics import init_metrics
+from lib.metrics import init_metrics, use_rendered_status_files
 from lib.network import (
     setup_forward_guards,
     setup_handshake_guard,
@@ -38,14 +38,13 @@ from lib.network import (
 from lib.oauth2 import setup_oauth2
 from lib.openvpn import (
     auto_generate_clients,
-    configure_server_https,
-    configure_server_tcp,
-    configure_server_udp,
+    configure_servers,
     start_server,
 )
-from lib.pki import init_pki, start_crl_refresh
+from lib.pki import crl_source, ensure_crl_readable, init_pki, start_crl_refresh
 from lib.process import (
     ProcessManager,
+    clear_openvpn_status,
     setup_directories,
     setup_log_rotation,
     setup_scripts,
@@ -53,7 +52,13 @@ from lib.process import (
 )
 from lib.stunnel import configure_stunnel
 from lib.wg_shared import start_peer_refresh
-from lib.wireguard import setup_wireguard, start_wg_connection_monitor, start_wireguard
+from lib.wireguard import (
+    remove_leftover_interface,
+    remove_marked_interface,
+    setup_wireguard,
+    start_wg_connection_monitor,
+    start_wireguard,
+)
 from lib.wstunnel import start_wstunnel
 from scalo.logger import logger
 
@@ -77,13 +82,17 @@ def run_server(cfg: Config) -> None:
     # OpenVPN setup
     if cfg.protocol in ("openvpn", "both"):
         init_pki(cfg)
-        configure_server_udp(cfg)
+        ensure_crl_readable(cfg)
         configure_stunnel(cfg)
-        configure_server_https(cfg)
-        configure_server_tcp(cfg)
+        configure_servers(cfg)
         setup_scripts(cfg)
         auto_generate_clients(cfg)
         setup_oauth2(cfg)
+
+    # Before any listener starts, so an earlier run's sessions count nowhere.
+    # With no OpenVPN listener there is no status file to count.
+    use_rendered_status_files(cfg)
+    clear_openvpn_status()
 
     # WireGuard setup
     if cfg.protocol in ("wireguard", "both"):
@@ -110,18 +119,18 @@ def run_server(cfg: Config) -> None:
             otel_enabled=cfg.otel_enabled,
             otel_endpoint=cfg.otel_endpoint,
             otel_protocol=cfg.otel_protocol,
-            otel_insecure=cfg.otel_insecure,
             pki_dir=str(cfg.pki_dir),
+            crl_source=crl_source(cfg),
+            child_restarts=proc_manager.restarts,
+            capacity=cfg.client_capacity,
         )
     start_observability(cfg.metrics_addr, metrics)
 
-    # Set whether or not the refresh runs: a SIGHUP from update-crl asks too.
     if cfg.protocol in ("openvpn", "both"):
+        # Set whether or not the loop runs: a SIGHUP from update-crl asks too.
         proc_manager.end_revoked = RevocationCheck(cfg, proc_manager)
-
-    # Both PKI modes need this. External mode re-fetches rather than
-    # regenerating, since the CA key that signs a CRL lives upstream.
-    if cfg.crl_refresh_hours > 0 and cfg.protocol in ("openvpn", "both"):
+        # Both PKI modes need this. External mode re-fetches rather than
+        # regenerating, since the CA key that signs a CRL lives upstream.
         start_crl_refresh(
             cfg, proc_manager, cfg.crl_refresh_hours, cfg.crl_poll_seconds
         )
@@ -137,15 +146,15 @@ def run_server(cfg: Config) -> None:
             tls_key=cfg.client_download_tls_key,
         )
 
-    # Start VPN processes (blocks). start_server flips started/ready once
-    # its listeners are launched. In WireGuard-only mode the kernel
-    # interface is up at this point, so flip here before waiting.
+    # Start VPN processes, then supervise them (blocks). start_server flips
+    # started/ready once its listeners are launched. In WireGuard-only mode the
+    # kernel interface is up at this point, so flip here.
     if cfg.protocol in ("openvpn", "both"):
         start_server(cfg, proc_manager)
     else:
-        logger.info("WireGuard-only mode -- waiting for signals")
+        logger.info("WireGuard-only mode")
         mark_serving(proc_manager)
-        proc_manager.wait_for_signals()
+        proc_manager.supervise()
 
 
 def main() -> None:
@@ -168,7 +177,18 @@ def main() -> None:
     )
     parser.add_argument("args", nargs="*", help="Command arguments")
 
+    # A tool parses its own flags, which this parser would reject.
+    command, *rest = sys.argv[1:] or ["server"]
+    if command in ("generate-client", "revoke-client", "update-crl"):
+        tool = f"/usr/local/bin/{command}"
+        os.execvp(tool, [tool, *rest])
+        return
+
     args = parser.parse_args()
+
+    if args.command == "server":
+        # Before anything that can fail, so a failed start serves no old peer.
+        remove_marked_interface()
 
     # Healthcheck runs without config loading (lightweight probe)
     if args.command == "healthcheck":
@@ -194,28 +214,17 @@ def main() -> None:
     cfg = Config.from_settings()
 
     if args.command == "server":
+        # A wg0 with no mark takes the settings to identify.
+        remove_leftover_interface(cfg)
         cfg.validate()
         run_server(cfg)
 
     elif args.command == "init-pki-only":
+        # A mistyped PKI mode would otherwise mint a CA of its own.
+        cfg.validate_pki()
         setup_directories(cfg)
         init_pki(cfg)
         logger.info("PKI initialized. Exiting.")
-
-    elif args.command == "generate-client":
-        os.execvp(
-            "/usr/local/bin/generate-client",
-            ["/usr/local/bin/generate-client"] + args.args,
-        )
-
-    elif args.command == "revoke-client":
-        os.execvp(
-            "/usr/local/bin/revoke-client",
-            ["/usr/local/bin/revoke-client"] + args.args,
-        )
-
-    elif args.command == "update-crl":
-        os.execvp("/usr/local/bin/update-crl", ["/usr/local/bin/update-crl"])
 
     elif args.command == "shell":
         os.execvp("/bin/bash", ["/bin/bash"])

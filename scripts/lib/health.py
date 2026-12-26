@@ -49,23 +49,20 @@ def set_children(manager) -> None:
     _children = manager
 
 
-def mark_serving(manager) -> bool:
-    """Flip started, and ready only when every child launched and is still up.
+def mark_serving(manager) -> None:
+    """Flip started and ready, once every child has been launched.
 
-    Returns whether the server was marked ready. A child that failed to start
-    leaves readiness off and, once started is set, fails liveness too.
+    The checks below then hold both probes to the children, so one that is down
+    fails them until it is back.
     """
     health.set_started()
-    down = manager.unhealthy()
-    if down:
+    if down := manager.unhealthy():
         logger.error(f"Not ready, child process down: {', '.join(down)}")
-        return False
     health.set_ready()
-    return True
 
 
 def _vpn_live() -> bool:
-    """Liveness: pass while still initialising, then require every child and the VPN."""
+    """Both probes: pass while initialising, then require essential children and VPN."""
     if not health.is_started():
         return True
     if _children is not None:
@@ -77,6 +74,7 @@ def _vpn_live() -> bool:
 
 
 health.register_live_check("vpn", _vpn_live)
+health.register_ready_check("vpn", _vpn_live)
 
 
 def start_observability(addr: str, metrics=None):

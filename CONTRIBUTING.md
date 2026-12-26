@@ -106,7 +106,7 @@ retired, so older references to that repo are stale.
 
 `hyperi-ci check` locally, `tests/run-all.sh` for the tiers.
 
-A passing CI run covers the unit tier, with coverage of `scripts/` held to hyperi-ci's default 80% floor, and on a pull request the kernel rule, WireGuard fleet, server start and OIDC sign-in tests from `tests/e2e/`. `.hyperi-ci.yaml` disables integration, e2e and k8s and leaves `ty` non-blocking. Run the rest yourself:
+A passing CI run covers the unit tier and holds coverage of `scripts/` to hyperi-ci's default 80% floor. A pull request or a release also runs the e2e tier and the OpenBao test, in the `e2e` job of `.github/workflows/ci.yml`. `.hyperi-ci.yaml` disables integration, e2e and k8s and leaves `ty` non-blocking. Run the k8s tier yourself, and the e2e tier before you push:
 
 ```bash
 pytest tests/e2e/ -m e2e -v     # needs Docker and TUN
@@ -124,7 +124,7 @@ fails without Docker rather than skipping.
 | Hand-edit `deploy/deployment-contract.json` or `deploy/compose/culvert.yaml` | Re-run `scripts/generate-deploy-artefacts.py` | Both render from the scalo deployment contract in `scripts/lib/deployment.py`, and a unit test compares the committed output against a fresh render |
 | Call `easyrsa init-pki` | Create the directories directly, as `scripts/lib/pki.py` does | On 3.2.x it removes the PKI directory unconditionally. That is a volume mount, so it fails outright, and where it succeeds it takes the CA ([issue #11](https://github.com/hyperi-io/culvert/issues/11)) |
 | Check a renamed doc's links on macOS | Let `tests/unit/test_docs_links.py` do it | It compares against `git ls-files`, so case matters. Every doc has to be linked from `docs/README.md`, which the same test checks |
-| Read a passing PR as proof the image runs | Confirm the Container job built | The Container job is the one that starts the image, so a base-image bump or a broken config can pass every other check and die at startup |
+| Read a passing push to `main` as proof the image runs | Check the `e2e` job ran its tests | A push without a release skips them and the job still passes |
 
 ### Startup order
 
@@ -184,7 +184,7 @@ config:
 ---
 flowchart LR
     accTitle: L4 Detail -- Startup sequence
-    accDescr: entrypoint.py runs four stages in order. Prepare loads config and sets up directories, log rotation and the network. Firewall installs routing control and then the forward guards. Protocols set up OpenVPN and WireGuard. Serve starts observability and any CRL refresh or client download, then runs the OpenVPN listeners, or waits for signals when WireGuard runs alone.
+    accDescr: entrypoint.py runs four stages in order. Prepare loads config and sets up directories, log rotation and the network. Firewall installs routing control and then the forward guards. Protocols set up OpenVPN and WireGuard. Serve starts observability and any CRL refresh or client download, then runs the OpenVPN listeners and their OIDC helpers. It then supervises every child process.
     subgraph s1["1 Prepare"]
         direction TB
         config("<b>Config and directories</b>") --> logrotation("<b>Log rotation</b>") --> network("<b>Network</b>")
@@ -199,7 +199,7 @@ flowchart LR
     end
     subgraph s4["4 Serve"]
         direction TB
-        observe("<b>Observability</b>") --> crl("<b>CRL refresh,<br/>client download</b>") --> block(["<b>Run OpenVPN</b><br/><span>or wait</span>"])
+        observe("<b>Observability</b>") --> crl("<b>CRL refresh,<br/>client download</b>") --> block(["<b>Run and supervise</b><br/><span>the children</span>"])
     end
     s1 --> s2 --> s3 --> s4
     class config,logrotation,network,routing,guards,ovpnsetup,wgsetup,observe,crl,block part
@@ -224,22 +224,22 @@ flowchart LR
 
 The OpenVPN branch initialises PKI, renders the UDP, HTTPS and TCP server configs from `config/*.template`, sets up stunnel, generates any auto-clients and configures OIDC. The OIDC helper starts in stage 4, after the OpenVPN listeners, because it dials their management sockets. The WireGuard branch brings up `wg0` through `wg-quick`, starts wstunnel and starts a connection monitor. `both` runs both branches in full.
 
-In WireGuard-only mode there is no OpenVPN process to block on, so the entrypoint marks itself started and ready and waits on signals. The kernel interface is up by then, which is why readiness flips there and not in the server starter.
+In WireGuard-only mode the entrypoint marks itself started and ready, then supervises wstunnel and ends the container as it does in the other modes. The kernel interface is up by then, which is why readiness flips there and not in the server starter.
 
 ### PKI invariants
 
 - `easyrsa init-pki` is never called. It creates three directories and insists on removing the PKI directory first, unconditionally on 3.2.x. That directory is a volume mount, so the removal fails, and where it could succeed it would take the CA and every certificate. 3.1.x's `init-pki soft` isn't a substitute, because 3.2.x reads that argument as a curve name. Culvert creates the directories itself, and `build-ca` won't overwrite an existing CA, so a half-built PKI fails loudly.
 - The `tls-crypt-v2` server key is minted locally unless a provider supplies one. A client's key derives from it, so two servers with different keys reject each other's clients. Once `CULVERT_SECRETS_TC_KEY_PATH` is set, a failed fetch is fatal, not a fall back to minting.
-- CRL refresh differs by mode. Local PKI regenerates from its CA. External PKI has no CA key, so it re-fetches. OpenVPN re-reads the CRL on every handshake, so a changed file needs no reload. The server reloads when the fetched CRL revokes a certificate the old one didn't, to end that session before it renegotiates, and the reload drops every connected client.
+- CRL refresh differs by mode. Local PKI regenerates from its CA. External PKI has no CA key, so it re-fetches from `CULVERT_SECRETS_CRL_PATH` and, with a refresh interval set, retries a failed fetch within minutes. OpenVPN re-reads the CRL on every handshake, so a changed file needs no reload. The server ends each session whose certificate the CRL revokes, and a new revocation also ends any session with no recorded serial. A listener it can't ask over the management socket is restarted when a revocation is new, which reconnects every client on it.
 
 ### iptables ordering
 
-NAT and MSS clamping go in the base `FORWARD` and `POSTROUTING` paths. Every policy rule lives in `CULVERT_FWD` (opt-in routing control: isolation, the egress allow-list, the downstream-admin gate) or `CULVERT_GUARD` (always on: drops forwarded traffic to link-local). Both are rebuilt on each start, so restarts can't stack duplicates.
+NAT and MSS clamping go in the base `FORWARD` and `POSTROUTING` paths. Forwarding policy lives in `CULVERT_GUARD` (on by default: drops forwarded traffic to link-local and between clients) or `CULVERT_FWD` (opt-in routing control: the egress allow-list and the downstream-admin gate). Reverse-admin NAT lives in `CULVERT_NAT`. With a shared WireGuard key, one `OUTPUT` rule drops the server's own handshake starts. All are rebuilt on each start, so restarts can't stack duplicates.
 
 1. `CULVERT_GUARD` is installed after `CULVERT_FWD`. Both insert at `FORWARD` position 1, so the last one installed is evaluated first, and the guard has to be.
 2. `CULVERT_FWD` is detached from `FORWARD` before it is flushed, built completely, and jumped last. A flushed chain that is still jumped falls through to the `FORWARD` policy.
-3. Client-to-client rules sit above the conntrack accept, so cross-tunnel traffic is decided without state and a RELATED packet can't slip between clients.
-4. Reverse-admin replies get a NAT `RETURN`, scoped to established flows. Without it the masquerade rewrites the client's reply to the server's address. The scope keeps a client that initiates towards the admin range masqueraded.
+3. Client-to-client is dropped in `CULVERT_GUARD`, which `FORWARD` reaches first, so no conntrack state lets a packet slip between clients. With isolation off and routing control on, `CULVERT_FWD` accepts it above its default deny.
+4. Reverse-admin replies get an `ACCEPT` in `CULVERT_NAT`, scoped to established flows. Without it the masquerade rewrites the client's reply to the server's address. The scope keeps a client that initiates towards the admin range masqueraded. Where a client has no route to the admin range, the admin's traffic is masqueraded to the server's tunnel address so the reply comes back.
 
 A failed rule install raises and the container exits. Chain creation and rule deletion stay tolerant, because both fail on a normal restart. The tunnels are IPv4 and `net.ipv4.ip_forward` is the one forwarding sysctl set, so there's no ip6tables setup.
 

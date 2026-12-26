@@ -39,6 +39,7 @@ permissions:
 
 jobs:
   ci:
+    needs: e2e
     uses: hyperi-io/hyperi-ci/.github/workflows/python-ci.yml@main
     with:
       # Build the image on pull requests too, so a PR cannot pass with an image
@@ -49,31 +50,69 @@ jobs:
       bump: ${{ inputs.bump || 'auto' }}
     secrets: inherit
 
-  # The e2e tests that need only Docker and the wireguard module: the rest of the tier stays local.
+  # `ci` needs these jobs, so they must pass rather than skip on a non-release push.
   e2e:
-    name: WireGuard e2e
-    if: github.event_name == 'pull_request'
+    name: e2e (${{ matrix.leg }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The connection tests share one stack, so one leg builds it.
+          - leg: revocation and connections
+            tests: >-
+              tests/e2e/test_revocation.py
+              tests/e2e/test_live_revocation.py
+              tests/e2e/test_routing_control.py
+              tests/e2e/test_openvpn_connect.py
+              tests/e2e/test_concurrent_clients.py
+              tests/e2e/test_https_tunnel.py
+              tests/e2e/test_wireguard_connect.py
+          - leg: the rest
+            tests: >-
+              tests/e2e/test_kernel_firewall.py
+              tests/e2e/test_kernel_wireguard.py
+              tests/e2e/test_image_pki.py
+              tests/e2e/test_shared_pki.py
+              tests/e2e/test_wireguard_fleet.py
+              tests/e2e/test_openvpn_oidc.py
+    env:
+      # An ordinary push passes these jobs without running them: its pull request ran them.
+      RUN_E2E: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, 'Release:') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_E2E == 'true'
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: env.RUN_E2E == 'true'
         with:
-          version: "0.13.10"
+          version: "0.14.0"
       # The tests skip without the module, so a runner that lacks it fails here.
-      - run: sudo modprobe wireguard
+      - if: env.RUN_E2E == 'true'
+        run: sudo modprobe wireguard
       - name: Host AppArmor profiles for wg
-        run: find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f\n'
-      - run: >-
-          uv run --locked pytest -v -rs -o addopts= -m e2e
-          tests/e2e/test_kernel_firewall.py
-          tests/e2e/test_kernel_wireguard.py
-          tests/e2e/test_image_pki.py
-          tests/e2e/test_wireguard_fleet.py
-          tests/e2e/test_revocation.py
-          tests/e2e/test_openvpn_connect.py::TestStartsWithoutAnAppArmorProfile
-          tests/e2e/test_openvpn_oidc.py
+        if: env.RUN_E2E == 'true'
+        run: |
+          found="$(find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f ')"
+          echo "::notice::wg AppArmor profiles on this runner: ${found:-none, so this run covers no host profile}"
+      - if: env.RUN_E2E == 'true'
+        env:
+          CULVERT_CI_TIERS: e2e
+        run: uv run --locked pytest -v -rs -o addopts= -m e2e ${{ matrix.tests }}
+      # The fetch from a throwaway OpenBao, which takes seconds, on one leg.
+      - name: OpenBao fetch
+        if: env.RUN_E2E == 'true' && matrix.leg == 'revocation and connections'
+        env:
+          CULVERT_CI_TIERS: integration
+          CULVERT_TEST_OPENBAO_ADDR: http://127.0.0.1:8200
+          CULVERT_TEST_OPENBAO_TOKEN: culvert-test
+        run: |
+          docker compose -f tests/integration/docker-compose.openbao.yml up -d --wait
+          uv run --locked pytest -v -rs -o addopts= tests/integration
+      - name: OpenBao down
+        if: always() && env.RUN_E2E == 'true' && matrix.leg == 'revocation and connections'
+        run: docker compose -f tests/integration/docker-compose.openbao.yml down -v

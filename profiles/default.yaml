@@ -1,7 +1,5 @@
 # General-purpose tuning baseline: docs/performance.md. Load with CULVERT_PROFILE=default.
 
-network_profile: default   # label only
-
 data_ciphers: "AES-256-GCM"
 
 # OpenVPN

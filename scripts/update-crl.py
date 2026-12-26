@@ -18,7 +18,6 @@ Usage: update-crl
 
 import os
 import signal
-import subprocess
 import sys
 from pathlib import Path
 
@@ -29,7 +28,12 @@ for _scripts_path in ["/etc/vpn/scripts", str(Path(__file__).parent)]:
 
 import scalo.logger  # noqa: E402
 from lib.config import Config  # noqa: E402
-from lib.pki import crl_refresher, revoked_serials  # noqa: E402
+from lib.pki import (  # noqa: E402
+    WAIVER_KEEPS_LIST,
+    crl_next_update_time,
+    crl_refresher,
+    revoked_serials,
+)
 from scalo.logger import logger  # noqa: E402
 
 # ===============================================================================
@@ -49,23 +53,11 @@ SERVER_PID = 1
 
 def get_crl_expiry() -> str:
     """Get CRL expiry date."""
-    crl_path = PKI_DIR / "crl.pem"
-    if not crl_path.exists():
+    if not (PKI_DIR / "crl.pem").exists():
         return "N/A"
-
-    result = subprocess.run(
-        ["openssl", "crl", "-in", str(crl_path), "-noout", "-nextupdate"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if result.returncode == 0:
-        # Output is like: nextUpdate=Dec 20 12:00:00 2025 GMT
-        for line in result.stdout.strip().split("\n"):
-            if "nextUpdate=" in line:
-                return line.split("=", 1)[1]
-    return "unknown"
+    due = crl_next_update_time(PKI_DIR)
+    # The form openssl prints, which pads a one-digit day with a space.
+    return f"{due:%b} {due.day:2} {due:%H:%M:%S %Y} GMT" if due else "unknown"
 
 
 def reload_server(pid: int | None = None, proc: Path = Path("/proc")) -> bool:
@@ -77,12 +69,18 @@ def reload_server(pid: int | None = None, proc: Path = Path("/proc")) -> bool:
     """
     pid = SERVER_PID if pid is None else pid
     try:
-        argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+        cmdline = (proc / str(pid) / "cmdline").read_bytes()
     except OSError:
         return False
-    if not any(arg.endswith(b"entrypoint.py") for arg in argv) or b"server" not in argv:
+    argv = [arg for arg in cmdline.split(b"\0") if arg]
+    script = [i for i, arg in enumerate(argv) if arg.endswith(b"entrypoint.py")]
+    # With no command the entrypoint runs the server.
+    if not script or argv[script[0] + 1 :][:1] not in ([], [b"server"]):
         return False
-    os.kill(pid, signal.SIGHUP)
+    try:
+        os.kill(pid, signal.SIGHUP)
+    except OSError:
+        return False
     return True
 
 
@@ -90,20 +88,28 @@ def update_crl(cfg) -> None:
     """Refresh the CRL the way cfg's PKI mode allows, then report its expiry."""
     refresher = crl_refresher(cfg)
     if refresher is None:
-        logger.error(
-            "CULVERT_PKI_MODE=external with no CULVERT_SECRETS_CRL_PATH, so there"
-            " is no CRL to fetch. Set it to where your CA publishes the CRL."
-        )
+        # No refresher with a path set means the path is the waiver.
+        if cfg.secrets_crl_path:
+            listed = (cfg.pki_dir / "crl.pem").exists()
+            logger.error(
+                "CULVERT_SECRETS_CRL_PATH is none, so there is nothing to fetch."
+                f" {WAIVER_KEEPS_LIST if listed else 'No CRL is checked.'}"
+            )
+        else:
+            logger.error(
+                "CULVERT_PKI_MODE=external with no CULVERT_SECRETS_CRL_PATH, so there"
+                " is no CRL to fetch. Set it to where your CA publishes the CRL."
+            )
         sys.exit(1)
     refresh, how = refresher
     logger.debug(f"Updating CRL, {how}...")
 
-    before = revoked_serials(cfg.pki_dir)
+    before = revoked_serials(cfg.pki_dir) or frozenset()
     # The library logs why a refresh failed.
     if not refresh(cfg):
         sys.exit(1)
 
-    newly = revoked_serials(cfg.pki_dir) - before
+    newly = (revoked_serials(cfg.pki_dir) or frozenset()) - before
     if newly:
         if reload_server():
             logger.info(
@@ -111,15 +117,15 @@ def update_crl(cfg) -> None:
             )
         else:
             logger.warning(
-                "CRL revokes new certificates, and no culvert server is PID 1 to"
-                " tell. Their sessions last until they renegotiate.",
+                "CRL revokes new certificates, and no culvert server at PID 1 could"
+                " be told. Their sessions last until they renegotiate.",
                 count=len(newly),
             )
 
     crl_path = PKI_DIR / "crl.pem"
     expiry = get_crl_expiry()
 
-    logger.info("CRL updated successfully", path=str(crl_path), expiry=str(expiry))
+    logger.info("CRL updated successfully", path=str(crl_path), expiry=expiry)
     print(f"CRL updated: {crl_path}, expires {expiry}")
 
 

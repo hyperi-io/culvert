@@ -13,12 +13,17 @@ and handles auto-generation of client configs.
 """
 
 import ipaddress
+import json
 import re
+import subprocess
+import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 from scalo.logger import logger
 
+from lib.config import Listener, openvpn_listeners
 from lib.management import SERIALS_DIR
 from lib.oauth2 import start_oauth2
 from lib.pki import checks_crl, migrate_client_tc_keys
@@ -109,14 +114,11 @@ def _apply_log_mode(content: str, cfg, listener: str = "") -> str:
     prefix = f"{listener}: " if listener else ""
     match = _LOG_APPEND.search(content)
 
-    if cfg.log_mode == "stdout":
-        if match:
-            content = _LOG_APPEND.sub("# log-append disabled (stdout mode)", content)
-        logger.info(f"{prefix}Logging mode: stdout (K8s)")
-    elif cfg.log_mode == "both":
-        if not match:
-            content += f"\nlog-append {cfg.log_dir}/openvpn.log\n"
-        logger.info(f"{prefix}Logging mode: stdout + file")
+    if cfg.log_mode in ("stdout", "both"):
+        # OpenVPN writes to one place, so the supervisor takes its stdout and
+        # writes any file.
+        content = _LOG_APPEND.sub("# log-append disabled", content)
+        logger.info(f"{prefix}Logging mode: {cfg.log_mode}")
     else:
         target = match.group(1) if match else f"{cfg.log_dir}/openvpn.log"
         logger.info(f"{prefix}Logging mode: file ({target})")
@@ -156,30 +158,31 @@ def _apply_common_options(content: str, cfg, listener: str = "") -> str:
     return content
 
 
-def configure_server_udp(cfg) -> None:
-    """Configure UDP OpenVPN server."""
-    if not cfg.udp_enabled:
-        logger.info("UDP listener disabled")
+def configure_server(cfg, listener: Listener) -> None:
+    """Render one listener's server config from its template."""
+    label = listener.label
+    if not listener.enabled:
+        logger.info(f"{label} listener disabled")
         return
 
-    logger.info("Configuring OpenVPN server (UDP)...")
+    logger.info(f"Configuring OpenVPN {label} server (port {listener.port})...")
 
-    template = cfg.server_conf.parent / "server.conf.template"
+    template = listener.conf.parent / listener.template
     if not template.exists():
-        logger.warning("UDP server template not found, skipping")
+        logger.warning(f"{label} server template not found, skipping")
         return
 
     variables = {
-        "OPENVPN_UDP_NETWORK": cfg.udp_network,
-        "OPENVPN_UDP_NETMASK": cfg.udp_netmask,
-        "OPENVPN_UDP_PORT": cfg.udp_port,
+        f"OPENVPN_{label}_NETWORK": listener.network,
+        f"OPENVPN_{label}_NETMASK": listener.netmask,
+        listener.port_variable: listener.port,
         **_common_variables(cfg),
     }
 
     # Create the temp file beside the destination so the final rename stays on
     # one filesystem (Path.rename cannot cross mounts; /tmp may be a tmpfs).
     with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".conf", delete=False, dir=cfg.server_conf.parent
+        mode="w", suffix=".conf", delete=False, dir=listener.conf.parent
     ) as f:
         tmp_path = Path(f.name)
 
@@ -187,140 +190,46 @@ def configure_server_udp(cfg) -> None:
         generate_config(template, tmp_path, variables)
 
         content = tmp_path.read_text()
-        content = _apply_log_mode(content, cfg)
-        content = _apply_common_options(content, cfg)
-        if cfg.full_tunnel:
-            logger.info("Full tunnel mode enabled")
+        content = _apply_log_mode(content, cfg, label)
+        content = _apply_common_options(content, cfg, label)
 
         tmp_path.write_text(content)
-        tmp_path.rename(cfg.server_conf)
+        tmp_path.rename(listener.conf)
+        logger.info(f"{label} server configured on port {listener.port}")
     finally:
         if tmp_path.exists():
             tmp_path.unlink()
 
 
-def configure_server_https(cfg) -> None:
-    """Configure HTTPS OpenVPN server (behind stunnel)."""
-    if not cfg.https_enabled:
-        logger.info("HTTPS listener disabled")
-        return
-
-    logger.info(
-        f"Configuring OpenVPN HTTPS server (internal port {cfg.https_internal_port})..."
-    )
-
-    template = cfg.server_https_conf.parent / "server-https.conf.template"
-    if not template.exists():
-        logger.warning("HTTPS server template not found, skipping")
-        return
-
-    variables = {
-        "OPENVPN_HTTPS_NETWORK": cfg.https_network,
-        "OPENVPN_HTTPS_NETMASK": cfg.https_netmask,
-        "OPENVPN_HTTPS_INTERNAL_PORT": cfg.https_internal_port,
-        **_common_variables(cfg),
-    }
-
-    # Same-filesystem temp file (see configure_server_udp).
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".conf", delete=False, dir=cfg.server_https_conf.parent
-    ) as f:
-        tmp_path = Path(f.name)
-
-    try:
-        generate_config(template, tmp_path, variables)
-
-        content = tmp_path.read_text()
-        content = _apply_log_mode(content, cfg, "HTTPS")
-        content = _apply_common_options(content, cfg, "HTTPS")
-
-        tmp_path.write_text(content)
-        tmp_path.rename(cfg.server_https_conf)
-        logger.info(
-            f"HTTPS OpenVPN configured on internal port {cfg.https_internal_port}"
-        )
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
-
-
-def configure_server_tcp(cfg) -> None:
-    """Configure TCP OpenVPN server."""
-    if not cfg.tcp_enabled:
-        logger.info("TCP listener disabled")
-        return
-
-    logger.info(f"Configuring OpenVPN TCP server (port {cfg.tcp_port})...")
-
-    template = cfg.server_tcp_conf.parent / "server-tcp.conf.template"
-    if not template.exists():
-        logger.warning("TCP server template not found, skipping")
-        return
-
-    variables = {
-        "OPENVPN_TCP_NETWORK": cfg.tcp_network,
-        "OPENVPN_TCP_NETMASK": cfg.tcp_netmask,
-        "OPENVPN_TCP_PORT": cfg.tcp_port,
-        **_common_variables(cfg),
-    }
-
-    # Same-filesystem temp file (see configure_server_udp).
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".conf", delete=False, dir=cfg.server_tcp_conf.parent
-    ) as f:
-        tmp_path = Path(f.name)
-
-    try:
-        generate_config(template, tmp_path, variables)
-
-        content = tmp_path.read_text()
-        content = _apply_log_mode(content, cfg, "TCP")
-        content = _apply_common_options(content, cfg, "TCP")
-
-        tmp_path.write_text(content)
-        tmp_path.rename(cfg.server_tcp_conf)
-        logger.info(f"TCP server configured on port {cfg.tcp_port}")
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+def configure_servers(cfg) -> None:
+    """Render the server config of every enabled listener."""
+    for listener in openvpn_listeners(cfg):
+        configure_server(cfg, listener)
 
 
 def start_server(cfg, proc_manager) -> None:
     """Start OpenVPN servers with proper process management."""
     logger.info("Starting OpenVPN server...")
     logger.info(f"  PKI Mode: {cfg.pki_mode}")
-    logger.info(
-        f"  UDP:   {'ENABLED' if cfg.udp_enabled else 'disabled'}"
-        f" (port {cfg.udp_port},"
-        f" network {cfg.udp_network}/{cfg.udp_netmask})"
-    )
-    logger.info(
-        f"  HTTPS: {'ENABLED' if cfg.https_enabled else 'disabled'}"
-        f" (port {cfg.https_port},"
-        f" network {cfg.https_network}/{cfg.https_netmask})"
-    )
-    logger.info(
-        f"  TCP:   {'ENABLED' if cfg.tcp_enabled else 'disabled'}"
-        f" (port {cfg.tcp_port},"
-        f" network {cfg.tcp_network}/{cfg.tcp_netmask})"
-    )
+    udp, https, tcp = openvpn_listeners(cfg)
+    for each in (udp, https, tcp):
+        logger.info(
+            f"  {each.label + ':':<6} {'ENABLED' if each.enabled else 'disabled'}"
+            f" (port {each.public_port}, network {each.network}/{each.netmask})"
+        )
 
-    any_oauth2 = (
-        cfg.oauth2_udp_enabled or cfg.oauth2_tcp_enabled or cfg.oauth2_https_enabled
-    )
-    if any_oauth2:
+    if cfg.any_oauth2:
         logger.info("  Authentication: Certificate + OIDC SSO")
     else:
         logger.info("  Authentication: Certificate only")
 
-    # Create run directory
     Path("/run/vpn").mkdir(exist_ok=True)
     # record-serial runs as nobody: it may create files here and not list them.
     SERIALS_DIR.mkdir(exist_ok=True)
     SERIALS_DIR.chmod(0o1733)
 
-    # Start HTTPS listener (with stunnel for TLS termination)
-    if cfg.https_enabled:
+    # stunnel terminates TLS in front of the HTTPS listener.
+    if https.enabled:
         if cfg.stunnel_conf.exists():
             proc_manager.start(
                 "stunnel",
@@ -335,47 +244,57 @@ def start_server(cfg, proc_manager) -> None:
             logger.error("stunnel config not found, so the HTTPS listener cannot work")
             proc_manager.failed_starts["stunnel"] = "config not found"
 
-        proc_manager.start(
-            "openvpn-https",
-            ["openvpn", "--config", str(cfg.server_https_conf)],
-            daemon=True,
-        )
-
-    # Start TCP listener
-    if cfg.tcp_enabled:
-        proc_manager.start(
-            "openvpn-tcp",
-            ["openvpn", "--config", str(cfg.server_tcp_conf)],
-            daemon=True,
-        )
+    for each in (https, tcp, udp):
+        if each.enabled:
+            proc_manager.start(
+                f"openvpn-{each.name}",
+                ["openvpn", "--config", str(each.conf)],
+                # In file mode the UDP listener keeps this process's stdout.
+                daemon=each is not udp,
+                log_file="openvpn.log" if each is udp else "",
+                on_kill=partial(remove_dco_leftover, each.device),
+            )
 
     # Listeners are all launched: flip started/ready only now, so the
     # liveness pgrep check and /readyz cannot report a server that has
     # not spawned its OpenVPN processes yet.
     from lib.health import mark_serving
 
-    # Start UDP listener (main process - we wait on this)
-    if cfg.udp_enabled:
-        proc_manager.start(
-            "openvpn-udp",
-            ["openvpn", "--config", str(cfg.server_conf)],
-            daemon=False,
-        )
-        start_oauth2(cfg, proc_manager)
-        mark_serving(proc_manager)
-        exit_code = proc_manager.wait_for_main("openvpn-udp")
-        if exit_code != 0:
-            logger.error(f"OpenVPN UDP exited with code {exit_code}")
-        proc_manager.shutdown(0 if exit_code == 0 else 1)
-    else:
-        # If UDP disabled, wait for signals
-        logger.info("UDP disabled, running with HTTPS/TCP listeners only")
-        start_oauth2(cfg, proc_manager)
-        mark_serving(proc_manager)
-        proc_manager.wait_for_signals()
+    start_oauth2(cfg, proc_manager)
+    mark_serving(proc_manager)
+    proc_manager.supervise()
 
 
 CLIENTS_DIR = Path("/etc/vpn/clients")
+
+
+def remove_dco_leftover(device: str) -> None:
+    """Delete the data channel offload device a killed listener left behind.
+
+    The kernel keeps it, and the next listener takes it over and exits on its
+    first client.
+    """
+    shown = run(
+        ["ip", "-j", "-d", "link", "show", "dev", device], check=False, capture=True
+    )
+    if shown.returncode != 0:
+        return
+    kind = json.loads(shown.stdout)[0].get("linkinfo", {}).get("info_kind")
+    if kind not in ("ovpn", "ovpn-dco"):
+        return
+    removed = run(["ip", "link", "del", "dev", device], check=False, capture=True)
+    if removed.returncode != 0:
+        logger.error(f"Could not remove {device}: {removed.stderr.strip()}")
+    else:
+        logger.info(f"Removed {device}, left by the killed listener")
+
+
+def _generate_client(args: list[str]) -> subprocess.CompletedProcess:
+    """Run generate-client, passing what it logged on to this server's log."""
+    command = ["/usr/local/bin/generate-client", *args]
+    result = run(command, check=False, capture=True)
+    sys.stderr.write(result.stderr or "")
+    return result
 
 
 def auto_generate_clients(cfg) -> None:
@@ -392,6 +311,12 @@ def auto_generate_clients(cfg) -> None:
 
     cert_path = cfg.pki_dir / "issued" / f"{client_name}.crt"
     cert_exists = cert_path.exists()
+    # External PKI keeps the CA key elsewhere, so nothing here can sign one.
+    if cfg.pki_mode == "external" and not cert_exists:
+        logger.info(
+            f"No certificate for {client_name}, so no client config is generated"
+        )
+        return
 
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
@@ -407,32 +332,11 @@ def auto_generate_clients(cfg) -> None:
         if cert_exists:
             generate_args.append("--config-only")
 
-        result = run(
-            ["/usr/local/bin/generate-client"] + generate_args,
-            check=False,
-            capture=True,
-        )
+        result = _generate_client(generate_args)
 
         if result.returncode != 0:
-            if cert_exists:
-                logger.info("Config-only generation failed, trying full generation...")
-                result = run(
-                    [
-                        "/usr/local/bin/generate-client",
-                        "--output",
-                        str(temp_path),
-                        "--protocol",
-                        proto_arg,
-                    ],
-                    check=False,
-                    capture=True,
-                )
-                if result.returncode != 0:
-                    logger.warning("Failed to generate client configs")
-                    return
-            else:
-                logger.warning("Failed to generate client configs")
-                return
+            logger.warning("Failed to generate client configs")
+            return
 
         # A zip is rebuilt on every run, so it follows a change and never causes one.
         regenerated = sorted(p for p in temp_path.rglob("*") if p.is_file())

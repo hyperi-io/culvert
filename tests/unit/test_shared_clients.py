@@ -29,7 +29,6 @@ from lib.wireguard import (
     existing_peer_ids,
     generate_server_config,
     peer_id,
-    peer_ids,
     slot_infix,
 )
 
@@ -217,9 +216,6 @@ class TestWireGuardSlotIdentity:
         assert peer_id("alice", 2) == "alice.2"
         assert peer_id("alice", 3) == "alice.3"
         assert slot_infix(2) == "2"
-
-    def test_peer_ids_covers_every_slot(self):
-        assert peer_ids("alice", 3) == ["alice", "alice.2", "alice.3"]
 
     def test_existing_peer_ids_finds_every_slot_on_disk(self, tmp_path: Path):
         """Revocation reads disk, not the configured count."""

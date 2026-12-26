@@ -6,6 +6,7 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
+import io
 import shutil
 import signal
 import stat
@@ -22,6 +23,7 @@ from lib.process import (
     write_file_atomic,
     write_secret,
 )
+from scalo.logger import logger
 
 
 class TestWriteFileAtomic:
@@ -249,16 +251,6 @@ class TestProcessManager:
         proc = manager.start("bad", ["/nonexistent/binary/xyz123"], daemon=True)
         assert proc is None
 
-    def test_wait_for_main_returns_exit_code(self, manager):
-        """wait_for_main returns process exit code."""
-        manager.start("quick-exit", ["true"], daemon=False)
-        code = manager.wait_for_main("quick-exit")
-        assert code == 0
-
-    def test_wait_for_main_nonexistent_returns_1(self, manager):
-        """Waiting on unknown process returns 1."""
-        assert manager.wait_for_main("nonexistent") == 1
-
     def test_shutdown_requested_flag(self, manager):
         """shutdown_requested starts as False."""
         assert manager.shutdown_requested is False
@@ -311,6 +303,256 @@ class TestDaemonLogs:
         assert not (tmp_path / "absent").exists()
 
 
+class TestLogMode:
+    """log_mode decides where every child's output goes, daemon or not."""
+
+    @pytest.mark.parametrize(
+        ("mode", "daemon", "on_stdout", "in_file"),
+        [
+            pytest.param("file", True, False, True, id="file-daemon"),
+            # Not a daemon: OpenVPN's own log-append writes its file.
+            pytest.param("file", False, True, False, id="file-main"),
+            pytest.param("stdout", True, True, False, id="stdout-daemon"),
+            pytest.param("stdout", False, True, False, id="stdout-main"),
+            pytest.param("both", True, True, True, id="both-daemon"),
+            pytest.param("both", False, True, True, id="both-main"),
+        ],
+    )
+    def test_a_childs_output_goes_where_it_says(
+        self, manager, tmp_path, capfd, mode, daemon, on_stdout, in_file
+    ):
+        manager.config = SimpleNamespace(
+            log_dir=tmp_path, log_mode=mode, protocol="openvpn"
+        )
+        script = ["sh", "-c", "printf 'CHILD-%s\\n' LINE"]
+
+        proc = manager.start("echoer", script, daemon=daemon)
+        proc.wait(timeout=10)
+        manager.flush_output()
+
+        assert ("CHILD-LINE" in capfd.readouterr().out) is on_stdout
+        log = tmp_path / "echoer.log"
+        written = log.read_text(encoding="utf-8") if log.exists() else ""
+        assert ("CHILD-LINE" in written) is in_file
+
+    def test_a_named_log_takes_the_output(self, manager, tmp_path):
+        manager.config = SimpleNamespace(
+            log_dir=tmp_path, log_mode="both", protocol="openvpn"
+        )
+
+        proc = manager.start("openvpn-udp", ["echo", "up"], log_file="openvpn.log")
+        proc.wait(timeout=10)
+        manager.flush_output()
+
+        assert (tmp_path / "openvpn.log").read_text(encoding="utf-8") == "up\n"
+
+
+class TestRestart:
+    """A child that dies is started again alone, and not for ever."""
+
+    @pytest.fixture(autouse=True)
+    def quick(self, monkeypatch):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_FIRST_SECONDS", 0.05)
+
+    @staticmethod
+    def _supervise(manager, until, seconds=10):
+        deadline = time.monotonic() + seconds
+        while not until():
+            assert time.monotonic() < deadline, manager.unhealthy()
+            manager.check_children()
+            time.sleep(0.01)
+
+    @pytest.mark.parametrize("exit_code", [0, 3])
+    def test_a_dead_child_is_restarted_alone_and_counted(
+        self, manager, tmp_path, exit_code
+    ):
+        steady = manager.start("openvpn-udp", ["sleep", "30"])
+        once = tmp_path / "died"
+        script = f"test -e {once} && exec sleep 30; touch {once}; exit {exit_code}"
+        dead = manager.start("openvpn-tcp", ["sh", "-c", script], daemon=True)
+        dead.wait(timeout=10)
+
+        manager.check_children()
+        # Down until the wait before its restart is over.
+        assert manager.unhealthy() == ["openvpn-tcp"]
+        self._supervise(manager, lambda: not manager.unhealthy())
+
+        assert manager.processes["openvpn-tcp"].pid != dead.pid
+        assert manager.processes["openvpn-udp"] is steady
+        assert manager.restarts == {"openvpn-tcp": 1}
+
+    @pytest.mark.parametrize(
+        ("script", "essential", "cleared"),
+        [
+            ("kill -KILL $$", True, ["tun0"]),
+            ("exit 3", True, []),
+            ("exit 3", False, ["tun0"]),
+            ("exit 0", False, ["tun0"]),
+        ],
+        ids=["killed", "exits", "optional-exits", "optional-exits-cleanly"],
+    )
+    def test_what_a_dead_child_left_behind_is_cleared(
+        self, manager, script, essential, cleared
+    ):
+        """An essential child that exits by itself has tidied up after itself."""
+        calls: list[str] = []
+        child = manager.start(
+            "openvpn-udp",
+            ["sh", "-c", script],
+            on_kill=lambda: calls.append("tun0"),
+            essential=essential,
+        )
+        child.wait(timeout=10)
+
+        manager.check_children()
+
+        assert calls == cleared
+
+    def test_a_death_is_cleared_up_once_however_often_the_restart_fails(
+        self, manager, tmp_path
+    ):
+        calls: list[str] = []
+        command = tmp_path / "child"
+        command.write_text("#!/bin/sh\nkill -KILL $$\n")
+        command.chmod(0o755)
+        child = manager.start(
+            "openvpn-udp", [str(command)], on_kill=lambda: calls.append("tun0")
+        )
+        child.wait(timeout=10)
+        command.unlink()
+
+        self._supervise(manager, lambda: manager.restarts.get("openvpn-udp", 0) == 2)
+        manager.check_children()
+
+        assert calls == ["tun0"]
+
+    @pytest.mark.parametrize("gone", [False, True], ids=["exits", "cannot-start"])
+    def test_a_child_that_keeps_dying_ends_the_server(
+        self, manager, monkeypatch, tmp_path, gone
+    ):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_LIMIT", 2)
+        steady = manager.start("openvpn-udp", ["sleep", "30"])
+        script = tmp_path / "stunnel"
+        script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        script.chmod(0o755)
+        manager.start("stunnel", [str(script)], daemon=True).wait(timeout=10)
+        if gone:
+            script.unlink()
+
+        with pytest.raises(SystemExit) as stopped:
+            self._supervise(manager, lambda: False)
+
+        assert stopped.value.code == 1
+        assert manager.restarts == {"stunnel": 2}
+        assert steady.poll() is not None
+
+    @pytest.mark.parametrize(
+        "cmd", [["false"], ["/nonexistent/helper"]], ids=["exits", "cannot-start"]
+    )
+    def test_a_child_the_server_runs_without_never_ends_it(
+        self, manager, monkeypatch, cmd
+    ):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_LIMIT", 2)
+        monkeypatch.setattr(lib.process, "RESTART_MAX_SECONDS", 0.05)
+        steady = manager.start("openvpn-udp", ["sleep", "30"])
+        manager.start("oauth2-udp", cmd, daemon=True, essential=False)
+
+        self._supervise(manager, lambda: manager.restarts.get("oauth2-udp", 0) > 4)
+
+        assert steady.poll() is None
+        assert manager.unhealthy() == []
+
+    def test_a_child_past_the_limit_that_stays_is_reported_once(
+        self, manager, monkeypatch
+    ):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_LIMIT", 2)
+        monkeypatch.setattr(lib.process, "RESTART_MAX_SECONDS", 0.05)
+        lines = io.StringIO()
+        sink = logger.add(lines, level="DEBUG", format="{level}|{message}")
+        manager.start("oauth2-udp", ["sh", "-c", "exit 7"], essential=False)
+
+        self._supervise(manager, lambda: manager.restarts.get("oauth2-udp", 0) > 5)
+        logger.remove(sink)
+
+        errors = [
+            line for line in lines.getvalue().splitlines() if line.startswith("ERROR|")
+        ]
+        # The two deaths within the limit, then one line for the rest.
+        assert len(errors) == 3
+        assert "exit code 7" in errors[-1]
+        assert "for as long as it takes" in errors[-1]
+
+    def test_a_clean_up_that_raises_leaves_the_supervisor_running(self, manager):
+        def read_only() -> None:
+            raise OSError(30, "Read-only file system")
+
+        steady = manager.start("openvpn-udp", ["sleep", "30"])
+        once = manager.start(
+            "oauth2-udp", ["false"], on_kill=read_only, essential=False
+        )
+        once.wait(timeout=10)
+
+        self._supervise(manager, lambda: manager.restarts.get("oauth2-udp", 0) > 0)
+
+        assert steady.poll() is None
+
+    def test_a_child_added_while_health_is_read_does_not_break_it(self, manager):
+        """The probes read on the server's thread while the supervisor starts."""
+        child = manager.start("stunnel", ["sleep", "30"])
+        polled = child.poll
+
+        def poll_as_another_starts() -> int | None:
+            manager.processes.setdefault("wstunnel", child)
+            return polled()
+
+        child.poll = poll_as_another_starts
+
+        assert manager.unhealthy() == []
+
+    def test_deaths_outside_the_window_are_forgotten(self, manager, monkeypatch):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_LIMIT", 1)
+        monkeypatch.setattr(lib.process, "RESTART_WINDOW_SECONDS", 0.2)
+        manager.start("wstunnel", ["sleep", "30"], daemon=True)
+
+        for restarted in (1, 2):
+            time.sleep(0.3)
+            manager.processes["wstunnel"].kill()
+            manager.processes["wstunnel"].wait()
+            self._supervise(manager, lambda: not manager.unhealthy())
+            assert manager.restarts == {"wstunnel": restarted}
+
+    def test_nothing_is_restarted_during_a_shutdown(self, manager):
+        dead = manager.start("stunnel", ["true"], daemon=True)
+        dead.wait(timeout=10)
+        manager.shutdown_requested = True
+
+        manager.check_children()
+        time.sleep(0.1)
+        manager.check_children()
+
+        assert manager.processes["stunnel"] is dead
+
+    @pytest.mark.parametrize(
+        ("deaths", "seconds"), [(1, 1), (2, 2), (3, 4), (5, 16), (6, 30), (40, 30)]
+    )
+    def test_the_wait_doubles_up_to_half_a_minute(self, monkeypatch, deaths, seconds):
+        import lib.process
+
+        monkeypatch.setattr(lib.process, "RESTART_FIRST_SECONDS", 1)
+
+        assert lib.process.restart_delay(deaths) == seconds
+
+
 class TestShutdown:
     """Shutdown stops every child and exits with the code the caller chose."""
 
@@ -343,13 +585,14 @@ class TestShutdown:
                 raise subprocess.TimeoutExpired("openvpn", timeout)
 
         manager.stop_timeout = 2
-        manager.processes["openvpn"] = Refuses()
+        # Named as stunnel, so the SIGHUP below is refused too.
+        manager.processes["stunnel"] = Refuses()
         proc = manager.start("sleeper", ["sleep", "30"])
         manager._reload_handler(signal.SIGHUP, None)
         with pytest.raises(SystemExit) as exc_info:
             manager.shutdown(0)
 
-        del manager.processes["openvpn"]
+        del manager.processes["stunnel"]
         assert exc_info.value.code == 0
         assert proc.poll() == -signal.SIGTERM
 
@@ -369,7 +612,7 @@ class TestShutdown:
             ("openvpn-udp", False),
             ("openvpn-https", False),
             ("stunnel", True),
-            # No SIGHUP handler: the signal kills it and nothing restarts it.
+            # No SIGHUP handler, so the signal would kill it.
             ("wstunnel", False),
             ("oauth2-udp", False),
         ],

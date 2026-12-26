@@ -1,7 +1,5 @@
 # Corporate access
 
-OIDC sign-in is off by default behind `CULVERT_OAUTH2_ENABLED` (default `false`), and this profile turns it on.
-
 Per-user certificates plus human SSO against your identity provider,
 group gating, and a TCP fallback for hostile guest networks. This is the
 `corporate` profile. Every connection then needs BOTH a valid client
@@ -14,7 +12,7 @@ certificate's CN.
 
 - OpenVPN UDP primary plus a TCP fallback (hotel / captive-portal
   networks routinely drop UDP)
-- OIDC SSO (`oauth2_enabled`)
+- OIDC SSO (`oauth2_enabled`, off without the profile)
 - group gating (`oauth2_validate_groups`, default `vpn-users`)
 - a login rule (`oauth2_validate_expression`) that the IdP's
   `preferred_username` is the certificate's CN, so one person's login can't
@@ -26,6 +24,8 @@ certificate's CN.
   first start mints it
 
 The profile sets defaults and nothing else. The OIDC secrets are yours to supply.
+Connected clients can't reach each other unless you set
+`CULVERT_CLIENT_ISOLATION=false`.
 
 ## 1. Supply the OIDC config
 
@@ -131,11 +131,14 @@ sign-in bound, so it skips the comparison.
 
 `revoke-client` revokes the certificate, regenerates the CRL, sends `kill`
 for the client on each listener's management socket, and removes the client's
-files. A socket it can't reach is a warning, not a failure, and a session on
-that listener lasts until its next renegotiation (`CULVERT_RENEG_SEC`, an hour
-by default), so read the output. The server enforces the CRL, so the revoked
-device can't reconnect - independent of whether the person can still log in
-to the IdP. Each gate stands alone:
+files. A socket it can't reach is a warning, not a failure. The server's own
+check, every `CULVERT_CRL_POLL_SECONDS` (60), then ends that session or restarts
+the listener.
+
+OpenVPN reads the CRL again as `nobody` at
+each handshake, so the server makes its PKI directory searchable and the CRL
+readable at start, or doesn't start. The revoked device then can't reconnect - independent of
+whether the person can still log in to the IdP. Each gate stands alone:
 revoke the cert to kill the device, disable the IdP account or drop the
 group membership to kill the person.
 
@@ -148,7 +151,13 @@ server certificate, switch to external PKI: set
 [External PKI in the README](../README.md#configuration) and the PKI Mode
 section of [.env.example](../.env.example).
 
-In external mode the server holds no CA key, so `revoke-client` and `generate-client` can't revoke or sign an OpenVPN certificate. Issue and revoke at your CA, then run `generate-client --config-only --name jsmith` for the client files. A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`.
+In external mode the server holds no CA key, so `revoke-client` and `generate-client` can't revoke or sign an OpenVPN certificate. Issue and revoke at your CA. Place the issued pair at `pki/issued/jsmith.crt` and `pki/private/jsmith.key`, then run `generate-client --config-only --name jsmith` for the client files.
+
+A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`, and the server doesn't start without a CRL unless that path is `none`. `none` only lifts the need for a list at start. A `crl.pem` already in the PKI directory is still enforced and nothing renews it, so to run without one delete it and restart the container.
+
+The server rejects a list older than the one in use, by CRL number or else by issue time, so get a current list from your CA. Taking an older one lets every client revoked since it was issued back in: delete `pki/crl.pem` and run `update-crl`. If `pki/crl.pem` goes while the server runs, OpenVPN keeps the last list it loaded until it restarts. A file it reads no list from admits no client.
+
+A mounted file applies within `CULVERT_CRL_POLL_SECONDS` (60). OpenBao and AWS apply it at the next refresh, every `CULVERT_CRL_REFRESH_HOURS` (24), so run `update-crl` in the container to apply it at once. A failed fetch is retried within minutes.
 
 Related pages:
 

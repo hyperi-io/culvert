@@ -4,10 +4,10 @@
 setuid = nobody
 setgid = nogroup
 
+# Logs to stderr, which the supervisor writes: nobody can't open a file of root's.
 foreground = yes
 
 debug = 4
-output = /var/log/vpn/stunnel.log
 
 cert = ${STUNNEL_CERT_PATH}
 key = ${STUNNEL_KEY_PATH}
@@ -16,7 +16,7 @@ key = ${STUNNEL_KEY_PATH}
 sslVersionMin = TLSv1.3
 sslVersionMax = TLSv1.3
 # TLS 1.3 suites take `ciphersuites`, not `ciphers`.
-ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+ciphersuites = TLS_AES_256_GCM_SHA384
 
 [openvpn-https]
 accept = 0.0.0.0:${OPENVPN_HTTPS_PORT}

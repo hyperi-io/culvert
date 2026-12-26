@@ -18,7 +18,6 @@ import base64
 import binascii
 import ipaddress
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -28,9 +27,10 @@ from pathlib import Path
 
 from scalo.logger import logger
 
-from lib.pki import check_provider, fetch_secret, secrets_manager
-from lib.process import write_file_atomic, write_secret
+from lib.pki import check_provider, fetch_secret, read_secret, secrets_manager
+from lib.process import read_or_none, write_file_atomic, write_secret
 from lib.wireguard import (
+    derive_public_key,
     peer_lifecycle_lock,
     render_server_config,
     sync_running_interface,
@@ -106,6 +106,7 @@ def _peer_blocks(text: str) -> list[tuple[int, str | None, dict[str, str]]]:
             blocks.append((number, name, {}))
             comment = None
         else:
+            comment = None
             setting, equals, value = line.partition("=")
             setting = setting.strip()
             if not equals or setting not in ("PublicKey", "AllowedIPs"):
@@ -193,24 +194,8 @@ def parse_server_key(data: bytes) -> str:
     return key
 
 
-def _public_key(private_key: str) -> str:
-    """Derive the public key, with the private one on stdin and never in argv."""
-    return (
-        subprocess.check_output(["wg", "pubkey"], input=private_key.encode())
-        .decode()
-        .strip()
-    )
-
-
 def _cache_dir(cfg) -> Path:
     return cfg.pki_dir / "wireguard" / "shared"
-
-
-def _read_or_none(path: Path) -> bytes | None:
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
 
 
 def _keep(path: Path, data: bytes) -> None:
@@ -231,7 +216,7 @@ def _fetched_or_cached[T](
         else:
             _keep(cache, data)
             return parsed
-    cached = _read_or_none(cache)
+    cached = read_or_none(cache)
     if cached is not None:
         try:
             parsed = parse(cached)
@@ -300,12 +285,12 @@ def setup_shared_wireguard(cfg) -> LiveIdentity:
         )
     with peer_lifecycle_lock(cfg.pki_dir):
         _write_server_config(cfg, live.private_key, peers)
-    logger.info(f"WireGuard server public key: {_public_key(live.private_key)}")
+    logger.info(f"WireGuard server public key: {derive_public_key(live.private_key)}")
     logger.info(f"WireGuard peers from the secrets provider: {len(peers)}")
     return live
 
 
-def refresh_peers(cfg, live: LiveIdentity) -> None:
+def refresh_peers(cfg, live: LiveIdentity) -> str | None:
     """Apply a changed peers file to the running interface.
 
     A file that cannot be fetched or is refused leaves the last good list in
@@ -315,33 +300,54 @@ def refresh_peers(cfg, live: LiveIdentity) -> None:
         cfg: The server's Config.
         live: What this process's wg0 holds, updated as files are read.
 
+    Returns:
+        Why the list is not applied, where the next call should try again.
+
     Raises:
         WireGuardSyncError: wg0 did not take the list, so the next call retries.
 
     """
+    ref = cfg.secrets_wg_peers_path
     with secrets_manager(cfg) as manager:
-        data = fetch_secret(
-            manager,
-            cfg.secrets_provider,
-            cfg.secrets_wg_peers_path,
-            "WireGuard peers file",
-        )
-    if data is None or data in (live.applied, live.rejected):
-        return
+        try:
+            data = read_secret(manager, cfg.secrets_provider, ref)
+        except Exception as e:
+            return f"Failed to fetch WireGuard peers file from '{ref}': {e}"
+    if data in (live.applied, live.rejected):
+        return None
     try:
         peers = parse_peers(data, cfg.wg_network)
     except PeersFileError as exc:
         logger.error(f"WireGuard peers file rejected, keeping the last list: {exc}")
         live.rejected = data
-        return
-    with peer_lifecycle_lock(cfg.pki_dir):
-        _write_server_config(cfg, live.private_key, peers)
-        if not sync_running_interface(cfg.wg_conf):
-            logger.warning("wg0 is not up, so the new peers file is not applied")
-            return
+        return None
+    synced = False
+    try:
+        with peer_lifecycle_lock(cfg.pki_dir):
+            _write_server_config(cfg, live.private_key, peers)
+            synced = sync_running_interface(cfg.wg_conf)
+    finally:
+        # Kept even if wg0 did not take it: a removed peer must not return at restart.
+        _keep(_cache_dir(cfg) / "peers.conf", data)
+    if not synced:
+        return "wg0 is not up, so the new peers file is not applied"
     live.applied, live.rejected = data, None
-    _keep(_cache_dir(cfg) / "peers.conf", data)
     logger.info(f"WireGuard peers updated: {len(peers)}")
+    return None
+
+
+def poll_peers(cfg, live: LiveIdentity, last: str | None) -> str | None:
+    """Refresh once, logging a failure only when it differs from the last poll's."""
+    try:
+        failure = refresh_peers(cfg, live)
+    except Exception as e:
+        failure = f"WireGuard peers refresh error: {e}"
+    if failure != last:
+        if failure:
+            logger.warning(failure)
+        else:
+            logger.info("WireGuard peers refresh works again")
+    return failure
 
 
 def start_peer_refresh(cfg, proc_manager, live: LiveIdentity) -> None:
@@ -355,22 +361,20 @@ def start_peer_refresh(cfg, proc_manager, live: LiveIdentity) -> None:
         return
 
     def refresh_loop():
+        failure = None
         while True:
             time.sleep(step)
             if proc_manager.shutdown_requested:
                 break
-            try:
-                refresh_peers(cfg, live)
-            except Exception as e:
-                logger.error(f"WireGuard peers refresh error: {e}")
+            failure = poll_peers(cfg, live, failure)
 
     threading.Thread(target=refresh_loop, daemon=True).start()
     logger.info(f"WireGuard peers file read every {step} s")
 
 
 def cached_peer_names(cfg) -> dict[str, str]:
-    """Map each named peer's public key to its name, from the applied peers file."""
-    data = _read_or_none(_cache_dir(cfg) / "peers.conf")
+    """Map each named peer's public key to its name, from the last accepted file."""
+    data = read_or_none(_cache_dir(cfg) / "peers.conf")
     if data is None:
         return {}
     try:

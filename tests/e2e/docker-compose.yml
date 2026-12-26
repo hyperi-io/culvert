@@ -25,6 +25,7 @@ services:
       CULVERT_STUNNEL_CERT: /etc/vpn/oauth2-tls/e2e-fullchain.pem
       CULVERT_STUNNEL_KEY: /etc/vpn/oauth2-tls/e2e.key
       CULVERT_WG_HTTPS_TUNNEL_ENABLED: "true"
+      CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX: e2e-path-prefix
     networks:
       internal:
         ipv4_address: 172.30.0.10

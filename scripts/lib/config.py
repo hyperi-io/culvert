@@ -96,11 +96,23 @@ def validate_hostname(value: str, name: str) -> None:
         raise ValidationError(f"{name}={value!r} is not a valid hostname")
 
 
-def _as_text(value: Any) -> str:
-    """Return a text setting as text, since scalo types an env value `[2001:db8::1]` as a list."""
-    if isinstance(value, list):
-        return "[" + ", ".join(str(item) for item in value) + "]"
-    return value
+def _settings_text(s, key: str, default: str = "") -> str:
+    """Return a text setting as the text it was written as.
+
+    scalo types an env value, so `007` arrives as 7, `true` as True and
+    `[2001:db8::1]` as a list.
+    """
+    value = s.get(key, default)
+    if isinstance(value, str):
+        return value
+    written = os.environ.get(f"CULVERT_{key.upper()}")
+    if written:
+        return written
+    if not isinstance(value, list):
+        return str(value)
+    joined = ",".join(str(item) for item in value)
+    # An unquoted `[2001:db8::1]` in a profile file is a YAML list.
+    return f"[{joined}]" if key == "external_endpoint" else joined
 
 
 def validate_endpoint(value: str, name: str) -> None:
@@ -191,17 +203,14 @@ _DATA_CIPHERS = re.compile(r"\??[A-Za-z0-9-]+(?::\??[A-Za-z0-9-]+)*")
 # OpenVPN's own bounds for max-clients.
 MAX_CLIENTS_RANGE = range(1, 16_777_216)
 
+# The CULVERT_SECRETS_CRL_PATH value that lets external PKI start without a CRL.
+NO_CRL = "none"
 
-def validate_crl_days(value: int, invalid: str, name: str) -> None:
-    """Validate the CRL lifetime: a positive whole number of days.
 
-    `invalid` carries the original text when the raw setting could not be
-    parsed as an integer at all, and `value` is then the 180 fallback.
-    """
-    if invalid:
-        raise ValidationError(f"{name}='{invalid}' must be a whole number of days")
-    if value <= 0:
-        raise ValidationError(f"{name}={value} must be greater than 0")
+def _pool_size(cidr: str) -> int:
+    """Return the client addresses a tunnel subnet holds, never below 0."""
+    # Less the network, broadcast and server addresses.
+    return max(0, ipaddress.ip_network(cidr, strict=False).num_addresses - 3)
 
 
 def _subnet_or_none(network: str, netmask: str) -> str | None:
@@ -210,6 +219,84 @@ def _subnet_or_none(network: str, netmask: str) -> str | None:
         return str(ipaddress.IPv4Network(f"{network}/{netmask}", strict=False))
     except ipaddress.AddressValueError, ipaddress.NetmaskValueError:
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class Listener:
+    """What one OpenVPN listener has that the other two do not."""
+
+    name: str
+    enabled: bool
+    # Enabled, and signing logins in with OIDC.
+    oauth2: bool
+    # What OpenVPN binds, and what clients dial.
+    port: int
+    public_port: int
+    network: str
+    netmask: str
+    conf: Path
+    template: str
+    port_variable: str
+    oauth2_port: int
+    # The template's `dev`.
+    device: str
+
+    @property
+    def label(self) -> str:
+        """The name as logs and errors write it."""
+        return self.name.upper()
+
+
+def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
+    """Return the UDP, HTTPS and TCP listeners, enabled or not."""
+    openvpn = cfg.protocol in ("openvpn", "both")
+    udp = openvpn and cfg.udp_enabled
+    https = openvpn and cfg.https_enabled
+    tcp = openvpn and cfg.tcp_enabled
+    return (
+        Listener(
+            name="udp",
+            enabled=udp,
+            oauth2=udp and cfg.oauth2_udp_enabled,
+            port=cfg.udp_port,
+            public_port=cfg.udp_port,
+            network=cfg.udp_network,
+            netmask=cfg.udp_netmask,
+            conf=cfg.server_conf,
+            template="server.conf.template",
+            port_variable="OPENVPN_UDP_PORT",
+            oauth2_port=cfg.oauth2_udp_port,
+            device="tun0",
+        ),
+        Listener(
+            name="https",
+            enabled=https,
+            oauth2=https and cfg.oauth2_https_enabled,
+            port=cfg.https_internal_port,
+            public_port=cfg.https_port,
+            network=cfg.https_network,
+            netmask=cfg.https_netmask,
+            conf=cfg.server_https_conf,
+            template="server-https.conf.template",
+            port_variable="OPENVPN_HTTPS_INTERNAL_PORT",
+            oauth2_port=cfg.oauth2_https_port,
+            device="tun1",
+        ),
+        Listener(
+            name="tcp",
+            enabled=tcp,
+            oauth2=tcp and cfg.oauth2_tcp_enabled,
+            port=cfg.tcp_port,
+            public_port=cfg.tcp_port,
+            network=cfg.tcp_network,
+            netmask=cfg.tcp_netmask,
+            conf=cfg.server_tcp_conf,
+            template="server-tcp.conf.template",
+            port_variable="OPENVPN_TCP_PORT",
+            oauth2_port=cfg.oauth2_tcp_port,
+            device="tun2",
+        ),
+    )
 
 
 @dataclass
@@ -254,6 +341,10 @@ class Config:
     log_dir: Path = field(default=Path("/var/log/vpn"))
     stunnel_conf: Path = field(default=Path("/etc/vpn/server/stunnel.conf"))
     wg_conf: Path = field(default=Path("/etc/vpn/server/wg0.conf"))
+    # Where issued client files go. OUTPUT_DIR, with no CULVERT_ prefix.
+    output_dir: Path = field(
+        default_factory=lambda: Path(os.environ.get("OUTPUT_DIR", "/etc/vpn/clients"))
+    )
 
     # Protocol selection
     protocol: str = "openvpn"
@@ -294,12 +385,12 @@ class Config:
     full_tunnel: bool = False
     push_routes: str = ""
 
-    # Routing control (opt-in FORWARD filtering). When enabled:
-    # clients cannot reach each other (client_isolation, overridable),
-    # nothing outside may initiate into the tunnels except
-    # downstream_admin_cidrs, and if allowed_destinations is set clients
-    # may only initiate to those entries, each a CIDR or CIDR:PORT/PROTO.
+    # Routing control (opt-in FORWARD filtering). When enabled, nothing outside
+    # may initiate into the tunnels except downstream_admin_cidrs, and if
+    # allowed_destinations is set clients may only initiate to those entries,
+    # each a CIDR or CIDR:PORT/PROTO.
     routing_control_enabled: bool = False
+    # Clients can't reach each other, with routing control on or off.
     client_isolation: bool = True
     allowed_destinations: str = ""
     downstream_admin_cidrs: str = ""
@@ -313,10 +404,6 @@ class Config:
     # affected - the server's own access is untouched, which matters because
     # external PKI on AWS authenticates with those same instance credentials.
     block_link_local: bool = True
-
-    # Network Profile -- a descriptive label only. Tuning is carried by the
-    # profile YAML, not derived from this string.
-    network_profile: str = "default"
 
     # Performance -- plain baseline defaults, which a profile YAML overrides
     sndbuf: int = 0
@@ -390,8 +477,6 @@ class Config:
     otel_enabled: bool = False
     otel_endpoint: str = ""
     otel_protocol: str = "grpc"
-    # Kept for existing configs. TLS follows the endpoint scheme, http:// is plaintext.
-    otel_insecure: bool = False
 
     crl_refresh_hours: int = 24
 
@@ -411,9 +496,6 @@ class Config:
     ca_expire_days: int = 3650
     cert_expire_days: int = 730
     crl_days: int = 180
-    # The original text when CULVERT_CRL_DAYS could not be parsed as an
-    # integer, so crl_days stays a plain int for every consumer.
-    crl_days_invalid: str = ""
 
     # Client Download Server
     client_download_enabled: bool = False
@@ -451,11 +533,6 @@ class Config:
                 self.ca_cn = f"{self.org_name} VPN CA"
             else:
                 self.ca_cn = "VPN CA"
-
-        # No hard-coded performance presets here: tuning is data, carried by the
-        # profile YAML (profiles/*.yaml or a user-supplied file). network_profile
-        # is only a label. Values arrive already set via the settings cascade.
-        logger.debug(f"Network profile: {self.network_profile}")
 
         # Calculate max_clients if not explicitly set
         if self.max_clients is None:
@@ -578,67 +655,44 @@ class Config:
         else:
             max_clients = _settings_int(s, "max_clients", 0)
 
-        crl_days, crl_days_invalid = _settings_crl_days(s)
-
         # Read per-listener OAuth2 with fallback to global
         oauth2_enabled = _settings_bool(s, "oauth2_enabled", False)
         oauth2_udp_enabled = _settings_bool(s, "oauth2_udp_enabled", oauth2_enabled)
         oauth2_tcp_enabled = _settings_bool(s, "oauth2_tcp_enabled", oauth2_enabled)
         oauth2_https_enabled = _settings_bool(s, "oauth2_https_enabled", oauth2_enabled)
 
-        # network_profile is a descriptive label only. Performance tuning is
-        # data: it comes from the loaded profile YAML (profiles/*.yaml, or a
-        # user-supplied file via CULVERT_PROFILE), not from hard-coded presets.
-        network_profile = s.get("network_profile", "default")
+        # Every text setting at once, so none is left to scalo's typing. An unset
+        # one takes the field's default.
+        text: dict[str, Any] = {
+            setting.name: _settings_text(s, setting.name, str(setting.default))
+            for setting in fields(cls)
+            if setting.type is str
+        }
+
+        # Refused here, because revoke-client and update-crl never call validate().
+        crl_days = _settings_int(s, "crl_days", 180)
+        if crl_days < 1:
+            _reject_setting("crl_days", crl_days, "a whole number above 0")
 
         return cls(
-            # Server identity
-            org_name=s.get("org_name", ""),
-            server_cn=s.get("server_cn", ""),
-            external_endpoint=_as_text(s.get("external_endpoint", "")),
-            ca_cn=s.get("ca_cn", ""),
-            key_type=s.get("key_type", "ec"),
-            # scalo types CULVERT_KEY_SIZE=4096 as an int, and Easy-RSA takes text.
-            key_size=str(s.get("key_size", "secp384r1")),
-            data_ciphers=s.get("data_ciphers", "AES-256-GCM"),
-            # PKI
-            pki_mode=s.get("pki_mode", "local"),
-            # Protocol
-            protocol=s.get("protocol", "openvpn"),
+            **text,
             # UDP
             udp_enabled=_settings_bool(s, "udp_enabled", True),
             udp_port=_settings_int(s, "udp_port", 1194),
-            udp_network=s.get("udp_network", "10.8.0.0"),
-            udp_netmask=s.get("udp_netmask", "255.255.255.0"),
             # TCP
             tcp_enabled=_settings_bool(s, "tcp_enabled", False),
             tcp_port=_settings_int(s, "tcp_port", 1194),
-            tcp_network=s.get("tcp_network", "10.8.1.0"),
-            tcp_netmask=s.get("tcp_netmask", "255.255.255.0"),
             # HTTPS
             https_enabled=_settings_bool(s, "https_enabled", False),
             https_port=_settings_int(s, "https_port", 443),
             https_internal_port=_settings_int(s, "https_internal_port", 1195),
-            https_network=s.get("https_network", "10.8.2.0"),
-            https_netmask=s.get("https_netmask", "255.255.255.0"),
-            # stunnel
-            stunnel_cert=s.get("stunnel_cert", ""),
-            stunnel_key=s.get("stunnel_key", ""),
-            # DNS
-            dns1=s.get("dns1", "1.1.1.1"),
-            dns2=s.get("dns2", "1.0.0.1"),
-            dns_domain=s.get("dns_domain", ""),
             # Routing
             full_tunnel=_settings_bool(s, "full_tunnel", False),
-            push_routes=s.get("push_routes", ""),
             routing_control_enabled=_settings_bool(s, "routing_control_enabled", False),
             client_isolation=_settings_bool(s, "client_isolation", True),
-            allowed_destinations=s.get("allowed_destinations", ""),
-            downstream_admin_cidrs=s.get("downstream_admin_cidrs", ""),
             block_link_local=_settings_bool(s, "block_link_local", True),
-            # Network profile + performance. Defaults are the plain baseline;
-            # a profile YAML supplies any tuned values through the cascade.
-            network_profile=network_profile,
+            # Performance. Defaults are the plain baseline, and a profile YAML
+            # supplies any tuned values through the cascade.
             sndbuf=_settings_int(s, "sndbuf", 0),
             rcvbuf=_settings_int(s, "rcvbuf", 0),
             tun_mtu=_settings_int(s, "tun_mtu", 1500),
@@ -652,7 +706,6 @@ class Config:
             allow_shared_clients=_settings_bool(s, "allow_shared_clients", True),
             shared_client_slots=_settings_int(s, "shared_client_slots", 2),
             # Logging
-            log_mode=s.get("log_mode", "file"),
             verb=_settings_int(s, "verb", 3),
             mute=_settings_int(s, "mute", 20),
             # OAuth2
@@ -660,42 +713,20 @@ class Config:
             oauth2_udp_enabled=oauth2_udp_enabled,
             oauth2_tcp_enabled=oauth2_tcp_enabled,
             oauth2_https_enabled=oauth2_https_enabled,
-            oauth2_issuer=s.get("oauth2_issuer", ""),
-            oauth2_client_id=s.get("oauth2_client_id", ""),
-            oauth2_client_secret=s.get("oauth2_client_secret", ""),
-            oauth2_tls_cert=s.get("oauth2_tls_cert", ""),
-            oauth2_tls_key=s.get("oauth2_tls_key", ""),
-            oauth2_http_secret=s.get("oauth2_http_secret", ""),
-            oauth2_scopes=s.get("oauth2_scopes", "openid,profile,email"),
-            oauth2_validate_groups=s.get("oauth2_validate_groups", ""),
-            oauth2_validate_expression=s.get("oauth2_validate_expression", ""),
             oauth2_check_ipaddr=_settings_bool(s, "oauth2_check_ipaddr", False),
-            oauth2_template=s.get("oauth2_template", ""),
-            oauth2_assets_path=s.get(
-                "oauth2_assets_path",
-                "/etc/openvpn-auth-oauth2/assets",
-            ),
             oauth2_udp_port=_settings_int(s, "oauth2_udp_port", 9000),
             oauth2_https_port=_settings_int(s, "oauth2_https_port", 9001),
             oauth2_tcp_port=_settings_int(s, "oauth2_tcp_port", 9002),
             # WireGuard
             wg_port=_settings_int(s, "wg_port", 51820),
-            wg_network=s.get("wg_network", "10.8.3.0/24"),
             wg_mtu=_settings_int(s, "wg_mtu", 1420),
             wg_persistent_keepalive=_settings_int(s, "wg_persistent_keepalive", 25),
             wg_https_tunnel_enabled=_settings_bool(s, "wg_https_tunnel_enabled", False),
             wg_https_tunnel_port=_settings_int(s, "wg_https_tunnel_port", 4443),
-            wg_https_tunnel_path_prefix=s.get("wg_https_tunnel_path_prefix", ""),
-            wg_post_up=s.get("wg_post_up", ""),
-            wg_post_down=s.get("wg_post_down", ""),
             # Observability
             metrics_enabled=_settings_bool(s, "metrics_enabled", False),
-            metrics_addr=s.get("metrics_addr", "0.0.0.0:9090"),
             # OTel
             otel_enabled=_settings_bool(s, "otel_enabled", False),
-            otel_endpoint=s.get("otel_endpoint", ""),
-            otel_protocol=s.get("otel_protocol", "grpc"),
-            otel_insecure=_settings_bool(s, "otel_insecure", False),
             crl_refresh_hours=_settings_int(s, "crl_refresh_hours", 24),
             crl_poll_seconds=_settings_int(s, "crl_poll_seconds", 60),
             drain_seconds=_settings_int(s, "drain_seconds", 10),
@@ -703,28 +734,9 @@ class Config:
             ca_expire_days=_settings_int(s, "ca_expire_days", 3650),
             cert_expire_days=_settings_int(s, "cert_expire_days", 730),
             crl_days=crl_days,
-            crl_days_invalid=crl_days_invalid,
             # Client download
             client_download_enabled=_settings_bool(s, "client_download_enabled", False),
             client_download_port=_settings_int(s, "client_download_port", 8443),
-            client_download_bind=s.get("client_download_bind", "127.0.0.1"),
-            client_download_token=s.get("client_download_token", ""),
-            client_download_tls_cert=s.get("client_download_tls_cert", ""),
-            client_download_tls_key=s.get("client_download_tls_key", ""),
-            # Secrets / External PKI
-            secrets_provider=s.get("secrets_provider", ""),
-            secrets_ca_cert_path=s.get("secrets_ca_cert_path", ""),
-            secrets_server_cert_path=s.get("secrets_server_cert_path", ""),
-            secrets_server_key_path=s.get("secrets_server_key_path", ""),
-            secrets_crl_path=s.get("secrets_crl_path", ""),
-            secrets_tc_key_path=s.get("secrets_tc_key_path", ""),
-            secrets_wg_server_key_path=s.get("secrets_wg_server_key_path", ""),
-            secrets_wg_peers_path=s.get("secrets_wg_peers_path", ""),
-            secrets_openbao_address=s.get("secrets_openbao_address", ""),
-            secrets_openbao_auth_method=s.get("secrets_openbao_auth_method", ""),
-            secrets_openbao_token=s.get("secrets_openbao_token", ""),
-            secrets_openbao_role=s.get("secrets_openbao_role", ""),
-            secrets_aws_region=s.get("secrets_aws_region", ""),
         )
 
     @property
@@ -736,6 +748,38 @@ class Config:
         server_cn.
         """
         return self.external_endpoint or self.server_cn
+
+    @property
+    def dns_servers(self) -> list[str]:
+        """The resolvers issued client configs name."""
+        return [self.dns1, self.dns2]
+
+    @property
+    def any_oauth2(self) -> bool:
+        """Whether any OpenVPN listener signs logins in with OIDC."""
+        return any(each.oauth2 for each in openvpn_listeners(self))
+
+    @property
+    def crl_ref(self) -> str:
+        """Where the provider holds the CRL, empty when it holds none."""
+        waived = self.secrets_crl_path.strip().lower() == NO_CRL
+        return "" if waived else self.secrets_crl_path
+
+    @property
+    def client_capacity(self) -> dict[str, int]:
+        """How many clients each running tunnel holds, by listener name.
+
+        An OpenVPN listener takes max_clients at most, and no more than its pool.
+        """
+        room = {}
+        for each in openvpn_listeners(self):
+            subnet = _subnet_or_none(each.network, each.netmask)
+            if each.enabled and subnet:
+                pool = _pool_size(subnet)
+                room[each.name] = min(self.max_clients or pool, pool)
+        if self.protocol in ("wireguard", "both"):
+            room["wg0"] = _pool_size(self.wg_network)
+        return room
 
     @property
     def wg_shared_identity(self) -> bool:
@@ -825,11 +869,9 @@ class Config:
         # Network/netmask pairs must form a valid subnet - setup_network derives
         # the NAT prefix from these, so a malformed netmask must fail here rather
         # than crash iptables setup at runtime.
-        for name, network, netmask in [
-            ("CULVERT_UDP", self.udp_network, self.udp_netmask),
-            ("CULVERT_TCP", self.tcp_network, self.tcp_netmask),
-            ("CULVERT_HTTPS", self.https_network, self.https_netmask),
-        ]:
+        for listener in openvpn_listeners(self):
+            name = f"CULVERT_{listener.label}"
+            network, netmask = listener.network, listener.netmask
             try:
                 ipaddress.IPv4Network(f"{network}/{netmask}", strict=False)
             except ipaddress.AddressValueError, ipaddress.NetmaskValueError:
@@ -884,22 +926,11 @@ class Config:
         ):
             warnings.append(
                 "routing-control CIDRs are set but"
-                " CULVERT_ROUTING_CONTROL_ENABLED is false -"
-                " no FORWARD filtering will be applied"
+                " CULVERT_ROUTING_CONTROL_ENABLED is false, so they are not"
+                " applied"
             )
 
-        # PKI mode
-        if self.pki_mode not in ("local", "external"):
-            errors.append(
-                f"CULVERT_PKI_MODE='{self.pki_mode}' must be 'local' or 'external'"
-            )
-
-        # CRL lifetime -- reaches Easy-RSA as EASYRSA_CRL_DAYS verbatim, so an
-        # invalid value is rejected here rather than silently breaking revocation.
-        try:
-            validate_crl_days(self.crl_days, self.crl_days_invalid, "CULVERT_CRL_DAYS")
-        except ValidationError as e:
-            errors.append(str(e))
+        errors.extend(self._pki_errors())
 
         # stunnel cert/key required when HTTPS listener enabled
         if self.https_enabled and self.protocol in (
@@ -955,57 +986,6 @@ class Config:
                 " use only letters, digits, '.', '_', '~' and '-'"
             )
 
-        # External PKI validation
-        if self.pki_mode == "external":
-            valid_providers = ("file", "openbao", "aws")
-            if not self.secrets_provider:
-                errors.append(
-                    "CULVERT_SECRETS_PROVIDER is required when PKI_MODE=external"
-                )
-            elif self.secrets_provider not in valid_providers:
-                errors.append(
-                    f"CULVERT_SECRETS_PROVIDER="
-                    f"'{self.secrets_provider}'"
-                    f" must be one of {valid_providers}"
-                )
-
-            for field_name, var_name in [
-                (
-                    "secrets_ca_cert_path",
-                    "CULVERT_SECRETS_CA_CERT_PATH",
-                ),
-                (
-                    "secrets_server_cert_path",
-                    "CULVERT_SECRETS_SERVER_CERT_PATH",
-                ),
-                (
-                    "secrets_server_key_path",
-                    "CULVERT_SECRETS_SERVER_KEY_PATH",
-                ),
-            ]:
-                if not getattr(self, field_name):
-                    errors.append(f"{var_name} is required when PKI_MODE=external")
-
-            if self.secrets_provider == "openbao":
-                if not self.secrets_openbao_address:
-                    errors.append(
-                        "CULVERT_SECRETS_OPENBAO_ADDRESS"
-                        " is required for openbao provider"
-                    )
-                if (
-                    self.secrets_openbao_auth_method == "kubernetes"
-                    and not self.secrets_openbao_role
-                ):
-                    errors.append(
-                        "CULVERT_SECRETS_OPENBAO_ROLE is required for kubernetes auth"
-                    )
-
-            if self.secrets_provider == "aws":
-                if not self.secrets_aws_region:
-                    errors.append(
-                        "CULVERT_SECRETS_AWS_REGION is required for aws provider"
-                    )
-
         wg_paths = (self.secrets_wg_server_key_path, self.secrets_wg_peers_path)
         if self.protocol in ("wireguard", "both") and any(wg_paths):
             both = (
@@ -1015,6 +995,11 @@ class Config:
                 errors.append(f"{both} must be set together")
             elif self.pki_mode != "external":
                 errors.append(f"{both} need CULVERT_PKI_MODE=external")
+
+        if self.crl_refresh_hours < 0:
+            errors.append(
+                f"CULVERT_CRL_REFRESH_HOURS={self.crl_refresh_hours} must be 0 or more"
+            )
 
         if self.crl_poll_seconds < 0:
             errors.append(
@@ -1037,11 +1022,7 @@ class Config:
             )
         elif self.shared_client_slots > 2 and self.protocol in ("wireguard", "both"):
             try:
-                usable = ipaddress.ip_network(
-                    self.wg_network, strict=False
-                ).num_addresses
-                # .0 network, .1 server, .255 broadcast
-                usable = max(0, usable - 3)
+                usable = _pool_size(self.wg_network)
                 warnings.append(
                     f"CULVERT_SHARED_CLIENT_SLOTS={self.shared_client_slots} means"
                     f" {self.wg_network} holds"
@@ -1051,9 +1032,10 @@ class Config:
             except ValueError:
                 pass
 
-        # Key type
-        if self.key_type not in ("ec", "rsa"):
-            errors.append(f"CULVERT_KEY_TYPE='{self.key_type}' must be 'ec' or 'rsa'")
+        if self.log_mode not in ("file", "stdout", "both"):
+            errors.append(
+                f"CULVERT_LOG_MODE='{self.log_mode}' must be file, stdout, or both"
+            )
 
         # Protocol
         if self.protocol not in ("openvpn", "wireguard", "both"):
@@ -1074,21 +1056,12 @@ class Config:
         # opted in at once, not just when protocol=both.
         overlap_subnets = []
         if self.protocol in ("openvpn", "both"):
-            candidates = []
-            if self.udp_enabled:
-                candidates.append(("OpenVPN-UDP", self.udp_network, self.udp_netmask))
-            if self.tcp_enabled:
-                candidates.append(("OpenVPN-TCP", self.tcp_network, self.tcp_netmask))
-            if self.https_enabled:
-                candidates.append(
-                    ("OpenVPN-HTTPS", self.https_network, self.https_netmask)
-                )
-            for label, net, mask in candidates:
+            for listener in openvpn_listeners(self):
                 # Skip malformed netmasks - already reported above, and invalid
                 # input cannot be overlap-checked.
-                subnet = _subnet_or_none(net, mask)
-                if subnet is not None:
-                    overlap_subnets.append((label, subnet))
+                subnet = _subnet_or_none(listener.network, listener.netmask)
+                if listener.enabled and subnet is not None:
+                    overlap_subnets.append((f"OpenVPN-{listener.label}", subnet))
         if self.protocol in ("wireguard", "both"):
             overlap_subnets.append(("WireGuard", self.wg_network))
 
@@ -1104,12 +1077,17 @@ class Config:
                 )
 
         # OAuth2 validation
-        any_oauth2 = (
+        asked_for_oidc = (
             self.oauth2_udp_enabled
             or self.oauth2_tcp_enabled
             or self.oauth2_https_enabled
         )
-        if any_oauth2:
+        if asked_for_oidc and not self.any_oauth2:
+            warnings.append(
+                "OIDC is enabled, but no running listener signs in with OIDC,"
+                " so it is not applied"
+            )
+        if self.any_oauth2:
             if not self.oauth2_issuer:
                 errors.append(
                     "CULVERT_OAUTH2_ISSUER is required when OAuth2 is enabled"
@@ -1154,17 +1132,82 @@ class Config:
                     f"CULVERT_OAUTH2_TLS_KEY='{self.oauth2_tls_key}' does not exist yet"
                 )
 
-        # Report results
-        for warning in warnings:
-            logger.warning(f"CONFIG: {warning}")
+        _report_validation(errors, warnings)
 
-        if errors:
-            for error in errors:
-                logger.error(f"CONFIG: {error}")
-            logger.error(f"Configuration validation failed: {len(errors)} error(s)")
-            sys.exit(1)
+    def validate_pki(self) -> None:
+        """Validate only what `init-pki-only` reads.
 
-        logger.debug("Configuration validation passed")
+        Raises SystemExit on validation failure.
+        """
+        errors = self._pki_errors()
+        if self.pki_mode == "local":
+            try:
+                validate_hostname(self.server_cn, "CULVERT_SERVER_CN")
+            except ValidationError as e:
+                errors.append(str(e))
+        _report_validation(errors)
+
+    def _pki_errors(self) -> list[str]:
+        """Return what is wrong with the settings the PKI is built from."""
+        errors: list[str] = []
+        if self.pki_mode not in ("local", "external"):
+            errors.append(
+                f"CULVERT_PKI_MODE='{self.pki_mode}' must be 'local' or 'external'"
+            )
+        if self.key_type not in ("ec", "rsa"):
+            errors.append(f"CULVERT_KEY_TYPE='{self.key_type}' must be 'ec' or 'rsa'")
+        if self.pki_mode != "external":
+            return errors
+
+        valid_providers = ("file", "openbao", "aws")
+        if not self.secrets_provider:
+            errors.append("CULVERT_SECRETS_PROVIDER is required when PKI_MODE=external")
+        elif self.secrets_provider not in valid_providers:
+            errors.append(
+                f"CULVERT_SECRETS_PROVIDER='{self.secrets_provider}'"
+                f" must be one of {valid_providers}"
+            )
+
+        # A WireGuard-only server reads none of the OpenVPN material.
+        openvpn_paths = [
+            ("secrets_ca_cert_path", "CULVERT_SECRETS_CA_CERT_PATH"),
+            ("secrets_server_cert_path", "CULVERT_SECRETS_SERVER_CERT_PATH"),
+            ("secrets_server_key_path", "CULVERT_SECRETS_SERVER_KEY_PATH"),
+        ]
+        for field_name, var_name in openvpn_paths:
+            if self.protocol != "wireguard" and not getattr(self, field_name):
+                errors.append(f"{var_name} is required when PKI_MODE=external")
+
+        if self.secrets_provider == "openbao":
+            if not self.secrets_openbao_address:
+                errors.append(
+                    "CULVERT_SECRETS_OPENBAO_ADDRESS is required for openbao provider"
+                )
+            if (
+                self.secrets_openbao_auth_method == "kubernetes"
+                and not self.secrets_openbao_role
+            ):
+                errors.append(
+                    "CULVERT_SECRETS_OPENBAO_ROLE is required for kubernetes auth"
+                )
+
+        if self.secrets_provider == "aws" and not self.secrets_aws_region:
+            errors.append("CULVERT_SECRETS_AWS_REGION is required for aws provider")
+        return errors
+
+
+def _report_validation(errors: list[str], warnings: list[str] | None = None) -> None:
+    """Log what validation found, and stop startup on any error."""
+    for warning in warnings or []:
+        logger.warning(f"CONFIG: {warning}")
+
+    if errors:
+        for error in errors:
+            logger.error(f"CONFIG: {error}")
+        logger.error(f"Configuration validation failed: {len(errors)} error(s)")
+        sys.exit(1)
+
+    logger.debug("Configuration validation passed")
 
 
 _TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
@@ -1221,25 +1264,15 @@ def _settings_int(s, key: str, default: int) -> int:
     val = s.get(key, default)
     if val is None or val == "":
         return default
+    # A boolean is an int to Python, so `true` would read as 1.
+    if isinstance(val, bool):
+        _reject_setting(key, val, "a whole number")
+    # int() would cut 0.5 to 0, which turns some settings off.
+    if isinstance(val, float) and not val.is_integer():
+        _reject_setting(key, val, "a whole number")
     if isinstance(val, int):
         return val
     try:
         return int(val)
     except ValueError, TypeError:
         _reject_setting(key, val, "a whole number")
-
-
-def _settings_crl_days(s) -> tuple[int, str]:
-    """Read CULVERT_CRL_DAYS as (value, invalid_raw).
-
-    Unlike _settings_int, a non-numeric value does not stop the load: value
-    falls back to 180 to keep crl_days a plain int, and invalid_raw carries the
-    original text for validate() to reject.
-    """
-    val = s.get("crl_days", 180)
-    if isinstance(val, int):
-        return val, ""
-    try:
-        return int(val), ""
-    except ValueError, TypeError:
-        return 180, str(val)

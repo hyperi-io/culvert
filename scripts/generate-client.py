@@ -33,7 +33,6 @@ so it gets one independent peer per slot.
 """
 
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -52,76 +51,20 @@ from lib.clients import (  # noqa: E402
     client_files,
     collides_with_proxy_stunnel,
 )
+from lib.config import Config  # noqa: E402
 from lib.pki import (  # noqa: E402
-    EASYRSA_DIR,
     client_tc_key_path,
-    easyrsa_env,
+    easyrsa,
+    easyrsa_algorithm_env,
     validate_client_name,
 )
-from lib.process import restore_files, snapshot_files, write_secret  # noqa: E402
+from lib.process import (  # noqa: E402
+    restore_files,
+    run,
+    snapshot_files,
+    write_secret,
+)
 from scalo.logger import logger  # noqa: E402
-
-# ===============================================================================
-# Configuration
-# ===============================================================================
-
-
-class Config:
-    """Client generation configuration.
-
-    Wraps lib.config.Config (CULVERT_* cascade) and adds output_dir +
-    dns_servers convenience fields used only by generate-client.
-    """
-
-    def __init__(self):
-        """Load the CULVERT_* cascade and derive the client-generation fields."""
-        from lib.config import Config as VpnConfig
-
-        vpn = VpnConfig.from_settings()
-        self._vpn = vpn
-        self.pki_dir = vpn.pki_dir
-        self.pki_mode = vpn.pki_mode
-        self.output_dir = Path(os.environ.get("OUTPUT_DIR", "/etc/vpn/clients"))
-        self.server_cn = vpn.server_cn
-        self.client_endpoint = vpn.client_endpoint
-        self.udp_port = vpn.udp_port
-        self.tcp_port = vpn.tcp_port
-        self.https_port = vpn.https_port
-        self.key_type = vpn.key_type
-        self.key_size = vpn.key_size
-        self.cert_expire_days = vpn.cert_expire_days
-
-        # WireGuard. wg_conf and the PostUp/PostDown hooks are needed because
-        # issuing a client rewrites the server's own config: writing it anywhere
-        # but wg_conf leaves the running server unaware of the peer, and dropping
-        # the hooks would silently discard the operator's own firewall rules.
-        self.wg_shared_identity = vpn.wg_shared_identity
-        self.wg_network = vpn.wg_network
-        self.wg_port = vpn.wg_port
-        self.wg_mtu = vpn.wg_mtu
-        self.wg_conf = vpn.wg_conf
-        self.wg_post_up = vpn.wg_post_up
-        self.wg_post_down = vpn.wg_post_down
-        self.wg_persistent_keepalive = vpn.wg_persistent_keepalive
-        self.wg_https_tunnel_enabled = vpn.wg_https_tunnel_enabled
-        self.wg_https_tunnel_port = vpn.wg_https_tunnel_port
-        self.wg_https_tunnel_path_prefixes = vpn.wg_https_tunnel_path_prefixes
-
-        # Concurrent connections per client identity. Config already forces the
-        # slot count to 1 when sharing is opted out.
-        self.allow_shared_clients = vpn.allow_shared_clients
-        self.shared_client_slots = vpn.shared_client_slots
-
-        # DNS/routing
-        self.dns_servers = [vpn.dns1, vpn.dns2]
-        self.dns_domain = vpn.dns_domain
-        self.push_routes = vpn.push_routes
-        self.full_tunnel = vpn.full_tunnel
-
-    def validate(self) -> None:
-        """Validate the underlying CULVERT_* settings, exiting on error."""
-        self._vpn.validate()
-
 
 # ===============================================================================
 # Validation
@@ -139,7 +82,8 @@ def validate_wg_pubkey(key: str) -> bool:
 
 def validate_proxy(proxy: str) -> bool:
     """Validate proxy format (host:port)."""
-    return re.fullmatch(r"[a-zA-Z0-9._-]{1,253}:[0-9]{1,5}", proxy) is not None
+    matched = re.fullmatch(r"[a-zA-Z0-9._-]{1,253}:([0-9]{1,5})", proxy)
+    return matched is not None and 1 <= int(matched[1]) <= 65535
 
 
 # ===============================================================================
@@ -157,36 +101,32 @@ def generate_certificate(
     """Generate client certificate using easy-rsa."""
     logger.debug("Generating client certificate...", client=client_name, days=cert_days)
 
-    env = os.environ.copy()
-    env.update(easyrsa_env(pki_dir))
-    env.update(
-        {
-            "EASYRSA_CERT_EXPIRE": str(cert_days),
-            "EASYRSA_REQ_CN": client_name,
-        }
-    )
-    # Match the CA/server algorithm (easy-rsa would otherwise fall back
-    # to its RSA default for client keys).
-    if key_type == "ec":
-        env.update({"EASYRSA_ALGO": "ec", "EASYRSA_CURVE": key_size})
-    else:
-        env.update({"EASYRSA_ALGO": "rsa", "EASYRSA_KEY_SIZE": key_size})
+    env = {
+        **easyrsa_algorithm_env(key_type, key_size),
+        "EASYRSA_CERT_EXPIRE": str(cert_days),
+        "EASYRSA_REQ_CN": client_name,
+    }
 
-    # Generate request and sign
-    subprocess.run(
-        ["./easyrsa", "gen-req", client_name, "nopass"],
-        cwd=EASYRSA_DIR,
-        env=env,
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run(
-        ["./easyrsa", "sign-req", "client", client_name],
-        cwd=EASYRSA_DIR,
-        env=env,
-        check=True,
-        capture_output=True,
-    )
+    # Removed again on a failure: a key left behind blocks the next attempt.
+    written = [
+        path
+        for path in (
+            pki_dir / "private" / f"{client_name}.key",
+            pki_dir / "reqs" / f"{client_name}.req",
+        )
+        if not path.exists()
+    ]
+    try:
+        for step in (
+            ["gen-req", client_name, "nopass"],
+            ["sign-req", "client", client_name],
+        ):
+            easyrsa(pki_dir, *step, env=env)
+    except subprocess.CalledProcessError as exc:
+        logger.error(f"Easy-RSA {exc.cmd[1]} failed: {exc.stderr.strip()}")
+        for path in written:
+            path.unlink(missing_ok=True)
+        sys.exit(1)
 
     generate_tc_client_key(client_name, pki_dir)
     logger.info("Certificate generated successfully", client=client_name)
@@ -197,7 +137,7 @@ def generate_tc_client_key(client_name: str, pki_dir: Path) -> None:
     logger.debug("Generating tls-crypt-v2 client key...")
     key_path = client_tc_key_path(pki_dir, client_name)
     key_path.parent.mkdir(mode=0o700, exist_ok=True)
-    subprocess.run(
+    run(
         [
             "openvpn",
             "--tls-crypt-v2",
@@ -206,8 +146,7 @@ def generate_tc_client_key(client_name: str, pki_dir: Path) -> None:
             "tls-crypt-v2-client",
             str(key_path),
         ],
-        check=True,
-        capture_output=True,
+        capture=True,
     )
     key_path.chmod(0o600)
 
@@ -351,13 +290,9 @@ checkHost = {cfg.server_cn}
     tc_key = client_tc_key_path(cfg.pki_dir, client_name).read_text()
 
     # Extract just the certificate (not the full chain info)
-    result = subprocess.run(
+    result = run(
         ["openssl", "x509", "-in", str(cfg.pki_dir / "issued" / f"{client_name}.crt")],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
+        capture=True,
     )
     client_cert = result.stdout
 
@@ -637,22 +572,8 @@ def generate_wireguard_configs(
                 write_secret(out_path, content)
                 logger.debug(f"Created WireGuard config: {out_path}")
 
-            # Regenerate the server config with the new peer, at the path the server
-            # itself uses, and push the peer list into the running interface. Written
-            # anywhere else it is a file nothing reads, and left unsynced the client
-            # cannot connect until the container restarts.
-            alloc_file = wg_dir / "allocations.json"
-            server_conf = wireguard.generate_server_config(
-                private_key=server_private,
-                network=cfg.wg_network,
-                listen_port=cfg.wg_port,
-                mtu=cfg.wg_mtu,
-                peers_dir=peers_dir,
-                alloc_file=alloc_file,
-                post_up=cfg.wg_post_up,
-                post_down=cfg.wg_post_down,
-            )
-            write_secret(cfg.wg_conf, server_conf)
+            # Unsynced, the running interface refuses the new peer until a restart.
+            wireguard.write_server_config(cfg, server_private)
             logger.info("Regenerated WireGuard server config", path=str(cfg.wg_conf))
             wireguard.sync_running_interface(cfg.wg_conf)
         except BaseException:
@@ -707,7 +628,7 @@ def main() -> None:
     # culvert emits no spans, so no OTLP span exporter is started.
     scalo.logger.setup(otel_tracing=False)
 
-    cfg = Config()
+    cfg = Config.from_settings()
 
     # Unvalidated, a bad setting reaches a client file and fails only on
     # someone else's machine.
@@ -1035,7 +956,6 @@ Examples:
             sys.exit(1)
         _record_generated_protocol(cfg, client_name, "wireguard")
 
-    # Copy vpn-client-setup.md to output directory
     setup_doc_src = Path("/etc/vpn/docs/vpn-client-setup.md")
     setup_doc_dst = cfg.output_dir / "vpn-client-setup.md"
     if setup_doc_src.exists():
@@ -1051,69 +971,6 @@ Examples:
     bundle = bundle_zip(
         cfg.output_dir, client_name, client_files(cfg.output_dir, client_name)
     )
-
-    # Detail is debug output: the stdout line below reports the result.
-
-    if generate_openvpn:
-        if not args.config_only:
-            logger.debug("OpenVPN certificate files:")
-            logger.debug(f"  Certificate:  {cfg.pki_dir}/issued/{client_name}.crt")
-            logger.debug(f"  Private key:  {cfg.pki_dir}/private/{client_name}.key")
-            logger.debug(
-                f"  TLS key:      {client_tc_key_path(cfg.pki_dir, client_name)}"
-            )
-
-        logger.debug("OpenVPN configuration files (6 total):")
-        logger.debug(f"  UDP {cfg.udp_port} (fastest, use first):")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-udp-split.ovpn")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-udp-full.ovpn")
-        logger.debug(f"  TCP {cfg.tcp_port} (fallback when UDP blocked):")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-tcp-split.ovpn")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-tcp-full.ovpn")
-        logger.debug(
-            f"  TCP {cfg.https_port} over TLS (networks that only pass HTTPS):"
-        )
-        logger.debug(f"    {cfg.output_dir}/{client_name}-https-split.ovpn")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-https-full.ovpn")
-
-        if args.proxy:
-            logger.debug(f"  Proxy configs (via {args.proxy}):")
-            logger.debug(f"    {cfg.output_dir}/{client_name}-proxy-split.ovpn")
-            logger.debug(f"    {cfg.output_dir}/{client_name}-proxy-full.ovpn")
-
-    if generate_wg:
-        from lib import wireguard
-
-        slots = len(args.pubkey) if args.pubkey else cfg.shared_client_slots
-        wg_dir = cfg.pki_dir / "wireguard"
-
-        logger.debug(f"WireGuard configuration files ({slots} device slot(s)):")
-        for slot in range(1, slots + 1):
-            for name in wireguard.client_config_names(
-                client_name, slot, cfg.wg_https_tunnel_enabled
-            ):
-                logger.debug(f"    {cfg.output_dir}/{name}")
-        logger.debug("WireGuard peer keys:")
-        for peer in wireguard.peer_ids(client_name, slots):
-            logger.debug(f"    {wg_dir}/peers/{peer}.pub")
-        if slots > 1:
-            logger.debug(
-                "Each slot is a separate device: give one config per device, and"
-                " never the same slot to two, or they cannot connect at once."
-            )
-
-    logger.debug("Usage:")
-    if generate_openvpn:
-        logger.debug("  1. Try UDP first (fastest, lowest latency)")
-        logger.debug(f"  2. If UDP blocked, try TCP on port {cfg.tcp_port}")
-        logger.debug(f"  3. If still blocked, try over TLS (TCP {cfg.https_port})")
-        logger.debug("  4. Split = VPN routes only, Full = all traffic through VPN")
-    if generate_wg:
-        logger.debug("  WireGuard: Import .conf into WireGuard client app")
-        if cfg.wg_https_tunnel_enabled:
-            logger.debug(
-                "  Over HTTPS: run wstunnel first, then activate a wg-https config"
-            )
 
     parts = []
     if generate_openvpn:

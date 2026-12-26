@@ -13,16 +13,13 @@ server-side settings embedded in the client's last issued files. Clients
 without a record stay UNKNOWN: absence of evidence is never reported as CURRENT.
 """
 
-import fcntl
 import hashlib
 import json
-import os
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from lib import wireguard
+from lib.process import exclusive_lock, write_file_atomic
 
 _REGISTRY = "client-config-state.json"
 _LOCK = "client-config-state.lock"
@@ -110,18 +107,6 @@ def current_protocol_state(cfg) -> dict[str, dict[str, object]]:
     }
 
 
-@contextmanager
-def _registry_lock(pki_dir: Path) -> Generator[None]:
-    """Serialise registry read-modify-write operations."""
-    pki_dir.mkdir(parents=True, exist_ok=True)
-    with open(pki_dir / _LOCK, "w", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file, fcntl.LOCK_UN)
-
-
 def _read_clients(path: Path) -> dict[str, object]:
     """Return the registry's per-client records, empty when there is no registry.
 
@@ -161,23 +146,17 @@ def record_client_state(
 
     """
     registry_path = pki_dir / _REGISTRY
-    with _registry_lock(pki_dir):
+    with exclusive_lock(pki_dir / _LOCK):
         clients = _read_clients(registry_path)
         prior = clients.get(client_name, {})
         if not isinstance(prior, dict):
             raise ValueError(f"Malformed client entry in registry: {client_name}")
         clients[client_name] = {**prior, **protocol_state}
 
-        temporary = registry_path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(
-                {"version": _VERSION, "clients": clients}, indent=2, sort_keys=True
-            )
-            + "\n",
-            encoding="utf-8",
+        registry = json.dumps(
+            {"version": _VERSION, "clients": clients}, indent=2, sort_keys=True
         )
-        temporary.chmod(0o600)
-        os.replace(temporary, registry_path)
+        write_file_atomic(registry_path, f"{registry}\n".encode(), 0o600)
 
 
 def _known_clients(pki_dir: Path) -> dict[str, set[str]]:
