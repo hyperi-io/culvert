@@ -289,7 +289,7 @@ class TestRevokeDuringReissue:
             wireguard, "generate_server_config", server_config_then_revoke
         )
 
-        cfg = stack.generate_module.Config()
+        cfg = stack.generate_module.Config.from_settings()
         stack.generate_module.generate_wireguard_configs(
             "alice", cfg, pubkeys=[ALICE_KEY]
         )

@@ -335,6 +335,10 @@ class Config:
     log_dir: Path = field(default=Path("/var/log/vpn"))
     stunnel_conf: Path = field(default=Path("/etc/vpn/server/stunnel.conf"))
     wg_conf: Path = field(default=Path("/etc/vpn/server/wg0.conf"))
+    # Where issued client files go. OUTPUT_DIR, with no CULVERT_ prefix.
+    output_dir: Path = field(
+        default_factory=lambda: Path(os.environ.get("OUTPUT_DIR", "/etc/vpn/clients"))
+    )
 
     # Protocol selection
     protocol: str = "openvpn"
@@ -751,6 +755,11 @@ class Config:
         server_cn.
         """
         return self.external_endpoint or self.server_cn
+
+    @property
+    def dns_servers(self) -> list[str]:
+        """The resolvers issued client configs name."""
+        return [self.dns1, self.dns2]
 
     @property
     def any_oauth2(self) -> bool:

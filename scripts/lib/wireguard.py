@@ -583,6 +583,29 @@ def generate_https_tunnel_client_config(
 INTERFACE_ALIAS = "culvert"
 
 
+def write_server_config(cfg, private_key: str) -> None:
+    """Write wg0.conf from the peers this server has issued.
+
+    It goes to cfg.wg_conf, the file the server loads, with the operator's
+    PostUp and PostDown hooks. Written elsewhere a new peer can't connect and a
+    revoked one comes back on restart, and without the hooks the next wg-quick
+    up drops the operator's rules. Call it under peer_lifecycle_lock.
+    """
+    wg_dir = cfg.pki_dir / "wireguard"
+    content = generate_server_config(
+        private_key=private_key,
+        network=cfg.wg_network,
+        listen_port=cfg.wg_port,
+        mtu=cfg.wg_mtu,
+        peers_dir=wg_dir / "peers",
+        alloc_file=wg_dir / "allocations.json",
+        post_up=cfg.wg_post_up,
+        post_down=cfg.wg_post_down,
+    )
+    # wg0.conf embeds the server private key - 0600 from creation.
+    write_secret(cfg.wg_conf, content)
+
+
 def setup_wireguard(cfg) -> LiveIdentity | None:
     """Set up WireGuard interface and configuration.
 
@@ -602,26 +625,10 @@ def setup_wireguard(cfg) -> LiveIdentity | None:
 
         return setup_shared_wireguard(cfg)
 
-    peers_dir = cfg.pki_dir / "wireguard" / "peers"
-    alloc_file = cfg.pki_dir / "wireguard" / "allocations.json"
-
     with peer_lifecycle_lock(cfg.pki_dir):
         server_priv, server_pub = generate_server_keys(cfg.pki_dir)
         logger.info(f"WireGuard server public key: {server_pub}")
-
-        config_content = generate_server_config(
-            private_key=server_priv,
-            network=cfg.wg_network,
-            listen_port=cfg.wg_port,
-            mtu=cfg.wg_mtu,
-            peers_dir=peers_dir,
-            alloc_file=alloc_file,
-            post_up=cfg.wg_post_up,
-            post_down=cfg.wg_post_down,
-        )
-
-        # wg0.conf embeds the server private key - 0600 from creation.
-        write_secret(cfg.wg_conf, config_content)
+        write_server_config(cfg, server_priv)
     logger.info(f"WireGuard config written to {cfg.wg_conf}")
 
 

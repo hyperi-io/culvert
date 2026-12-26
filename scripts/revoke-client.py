@@ -59,7 +59,6 @@ from lib.pki import (  # noqa: E402
     regenerate_local_crl,
     validate_client_name,
 )
-from lib.process import write_secret  # noqa: E402
 from scalo.logger import logger  # noqa: E402
 
 # ===============================================================================
@@ -304,30 +303,12 @@ def revoke_wireguard_client(client_name: str) -> bool:
             client_dir.rmdir()
         _rebundle_zip(client_name)
 
-        # Regenerate the server config without the removed peer, at the path the
-        # server actually reads. Writing it under the PKI directory instead left the
-        # revoked peer in the file the server loads, so a container restart brought
-        # the peer back - a revocation that silently expired. The PostUp/PostDown
-        # hooks go back in too, or the next wg-quick up drops the operator's rules.
         priv_path = wg_dir / "server_private.key"
         if priv_path.exists():
             from lib.config import Config as VpnConfig
 
             vcfg = VpnConfig.from_settings()
-            alloc_file = wg_dir / "allocations.json"
-
-            server_private = priv_path.read_text().strip()
-            server_conf = wireguard.generate_server_config(
-                private_key=server_private,
-                network=vcfg.wg_network,
-                listen_port=vcfg.wg_port,
-                mtu=vcfg.wg_mtu,
-                peers_dir=peers_dir,
-                alloc_file=alloc_file,
-                post_up=vcfg.wg_post_up,
-                post_down=vcfg.wg_post_down,
-            )
-            write_secret(vcfg.wg_conf, server_conf)
+            wireguard.write_server_config(vcfg, priv_path.read_text().strip())
             logger.info(
                 "Regenerated WireGuard server config without revoked peer",
                 path=str(vcfg.wg_conf),
@@ -399,7 +380,7 @@ Examples:
 
     vpn_cfg = VpnConfig.from_settings()
     PKI_DIR = vpn_cfg.pki_dir
-    OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/etc/vpn/clients"))
+    OUTPUT_DIR = vpn_cfg.output_dir
 
     if args.list:
         logger.info("Available clients:")

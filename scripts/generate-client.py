@@ -52,6 +52,7 @@ from lib.clients import (  # noqa: E402
     client_files,
     collides_with_proxy_stunnel,
 )
+from lib.config import Config  # noqa: E402
 from lib.pki import (  # noqa: E402
     EASYRSA_DIR,
     client_tc_key_path,
@@ -61,68 +62,6 @@ from lib.pki import (  # noqa: E402
 )
 from lib.process import restore_files, snapshot_files, write_secret  # noqa: E402
 from scalo.logger import logger  # noqa: E402
-
-# ===============================================================================
-# Configuration
-# ===============================================================================
-
-
-class Config:
-    """Client generation configuration.
-
-    Wraps lib.config.Config (CULVERT_* cascade) and adds output_dir +
-    dns_servers convenience fields used only by generate-client.
-    """
-
-    def __init__(self):
-        """Load the CULVERT_* cascade and derive the client-generation fields."""
-        from lib.config import Config as VpnConfig
-
-        vpn = VpnConfig.from_settings()
-        self._vpn = vpn
-        self.pki_dir = vpn.pki_dir
-        self.pki_mode = vpn.pki_mode
-        self.output_dir = Path(os.environ.get("OUTPUT_DIR", "/etc/vpn/clients"))
-        self.server_cn = vpn.server_cn
-        self.client_endpoint = vpn.client_endpoint
-        self.udp_port = vpn.udp_port
-        self.tcp_port = vpn.tcp_port
-        self.https_port = vpn.https_port
-        self.key_type = vpn.key_type
-        self.key_size = vpn.key_size
-        self.cert_expire_days = vpn.cert_expire_days
-
-        # WireGuard. wg_conf and the PostUp/PostDown hooks are needed because
-        # issuing a client rewrites the server's own config: writing it anywhere
-        # but wg_conf leaves the running server unaware of the peer, and dropping
-        # the hooks would silently discard the operator's own firewall rules.
-        self.wg_shared_identity = vpn.wg_shared_identity
-        self.wg_network = vpn.wg_network
-        self.wg_port = vpn.wg_port
-        self.wg_mtu = vpn.wg_mtu
-        self.wg_conf = vpn.wg_conf
-        self.wg_post_up = vpn.wg_post_up
-        self.wg_post_down = vpn.wg_post_down
-        self.wg_persistent_keepalive = vpn.wg_persistent_keepalive
-        self.wg_https_tunnel_enabled = vpn.wg_https_tunnel_enabled
-        self.wg_https_tunnel_port = vpn.wg_https_tunnel_port
-        self.wg_https_tunnel_path_prefixes = vpn.wg_https_tunnel_path_prefixes
-
-        # Concurrent connections per client identity. Config already forces the
-        # slot count to 1 when sharing is opted out.
-        self.allow_shared_clients = vpn.allow_shared_clients
-        self.shared_client_slots = vpn.shared_client_slots
-
-        # DNS/routing
-        self.dns_servers = [vpn.dns1, vpn.dns2]
-        self.dns_domain = vpn.dns_domain
-        self.push_routes = vpn.push_routes
-        self.full_tunnel = vpn.full_tunnel
-
-    def validate(self) -> None:
-        """Validate the underlying CULVERT_* settings, exiting on error."""
-        self._vpn.validate()
-
 
 # ===============================================================================
 # Validation
@@ -646,22 +585,8 @@ def generate_wireguard_configs(
                 write_secret(out_path, content)
                 logger.debug(f"Created WireGuard config: {out_path}")
 
-            # Regenerate the server config with the new peer, at the path the server
-            # itself uses, and push the peer list into the running interface. Written
-            # anywhere else it is a file nothing reads, and left unsynced the client
-            # cannot connect until the container restarts.
-            alloc_file = wg_dir / "allocations.json"
-            server_conf = wireguard.generate_server_config(
-                private_key=server_private,
-                network=cfg.wg_network,
-                listen_port=cfg.wg_port,
-                mtu=cfg.wg_mtu,
-                peers_dir=peers_dir,
-                alloc_file=alloc_file,
-                post_up=cfg.wg_post_up,
-                post_down=cfg.wg_post_down,
-            )
-            write_secret(cfg.wg_conf, server_conf)
+            # Unsynced, the running interface refuses the new peer until a restart.
+            wireguard.write_server_config(cfg, server_private)
             logger.info("Regenerated WireGuard server config", path=str(cfg.wg_conf))
             wireguard.sync_running_interface(cfg.wg_conf)
         except BaseException:
@@ -716,7 +641,7 @@ def main() -> None:
     # culvert emits no spans, so no OTLP span exporter is started.
     scalo.logger.setup(otel_tracing=False)
 
-    cfg = Config()
+    cfg = Config.from_settings()
 
     # Unvalidated, a bad setting reaches a client file and fails only on
     # someone else's machine.

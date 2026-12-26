@@ -116,13 +116,15 @@ def run(tmp_path, pki, clean_env, monkeypatch):
     wg_conf = tmp_path / "server" / "wg0.conf"
     wg_conf.parent.mkdir()
 
-    class TmpConfig(module.Config):
-        def __init__(self):
-            super().__init__()
-            self.pki_dir = pki.dir
-            self.wg_conf = wg_conf
+    real_from_settings = Config.from_settings
 
-    monkeypatch.setattr(module, "Config", TmpConfig)
+    def from_settings():
+        cfg = real_from_settings()
+        cfg.pki_dir = pki.dir
+        cfg.wg_conf = wg_conf
+        return cfg
+
+    monkeypatch.setattr(Config, "from_settings", staticmethod(from_settings))
     return Runner(module, tmp_path / "clients", wg_conf, monkeypatch)
 
 
@@ -544,7 +546,7 @@ class TestRefusals:
         assert (pki.dir / "issued" / f"{CLIENT}.crt").read_bytes() == before
 
     def test_unknown_listener_is_a_programming_error(self, run, tmp_path):
-        cfg = run.module.Config()
+        cfg = Config.from_settings()
         with pytest.raises(ValueError, match="Unknown protocol"):
             run.module.generate_ovpn_config(
                 CLIENT, "split", tmp_path / "x.ovpn", "sctp", cfg
