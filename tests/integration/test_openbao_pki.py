@@ -67,8 +67,14 @@ def store() -> Generator:
 
     yield _store
 
+    # Every one is tried, so one failed delete leaves no other secret behind.
+    left = []
     for name in written:
-        _bao_request("DELETE", f"secret/metadata/{RUN}/{name}")
+        try:
+            _bao_request("DELETE", f"secret/metadata/{RUN}/{name}")
+        except OSError as exc:
+            left.append(f"{name}: {exc}")
+    assert not left, left
 
 
 def _config(pki, **extra):
@@ -176,7 +182,7 @@ def test_a_refresh_takes_a_new_crl_from_openbao_and_no_older_one(
     second = publish(2, revoked=[4242])
     assert refetch_external_crl(cfg)
     assert (pki / "crl.pem").read_bytes().strip() == second.strip()
-    assert [serial for _, serial in revoked_serials(pki)] == [4242]
+    assert [serial for _, serial in revoked_serials(pki) or ()] == [4242]
 
     publish(1)
     assert not refetch_external_crl(cfg)

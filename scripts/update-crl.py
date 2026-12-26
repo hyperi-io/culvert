@@ -104,12 +104,12 @@ def update_crl(cfg) -> None:
     refresh, how = refresher
     logger.debug(f"Updating CRL, {how}...")
 
-    before = revoked_serials(cfg.pki_dir)
+    before = revoked_serials(cfg.pki_dir) or frozenset()
     # The library logs why a refresh failed.
     if not refresh(cfg):
         sys.exit(1)
 
-    newly = revoked_serials(cfg.pki_dir) - before
+    newly = (revoked_serials(cfg.pki_dir) or frozenset()) - before
     if newly:
         if reload_server():
             logger.info(

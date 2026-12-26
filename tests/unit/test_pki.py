@@ -999,6 +999,66 @@ class TestCrlRefresh:
         assert (pki / "crl.pem").read_bytes() == held
         assert sum("older than the CRL in use" in ln for ln in lines) == 1, lines
 
+    def test_lists_with_the_same_marks_in_one_file_are_read_together(
+        self, issue_cert, write_crl, tmp_path
+    ):
+        """OpenVPN reads both, so both lists' serials and the sooner expiry count."""
+        from lib.pki import crl_next_update_time, revoked_serials
+
+        ca = issue_cert("root", is_ca=True)
+        (tmp_path / "ca.crt").write_bytes(ca.cert_pem)
+        issued = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
+        soon = issued + timedelta(days=5)
+        parts = []
+        for expiry, serial in ((soon + timedelta(days=30), 1), (soon, 2)):
+            write_crl(
+                tmp_path / "part",
+                expiry,
+                issuer=ca,
+                issued=issued,
+                revoked=[serial],
+            )
+            parts.append((tmp_path / "part").read_bytes())
+        (tmp_path / "crl.pem").write_bytes(b"".join(parts))
+
+        assert sorted(serial for _, serial in revoked_serials(tmp_path) or ()) == [1, 2]
+        assert crl_next_update_time(tmp_path) == soon
+
+    def test_two_cas_of_one_name_keep_a_list_each(
+        self, issue_cert, write_crl, tmp_path
+    ):
+        """A CA renewed under its name signs with a new key, and both lists hold."""
+        from cryptography.hazmat.primitives import hashes
+        from lib.pki import crl_problem, crl_rollback, read_crls, revoked_serials
+
+        old, new = (issue_cert("root", is_ca=True) for _ in range(2))
+        ca_file = tmp_path / "ca.crt"
+        ca_file.write_bytes(old.cert_pem + new.cert_pem)
+        expiry = datetime.now(UTC) + timedelta(days=30)
+        parts = []
+        for ca, number, serials in ((old, 50, [100]), (new, 1, [100, 200])):
+            write_crl(
+                tmp_path / "part", expiry, issuer=ca, number=number, revoked=serials
+            )
+            parts.append((tmp_path / "part").read_bytes())
+        both = b"".join(parts)
+        (tmp_path / "crl.pem").write_bytes(both)
+
+        assert crl_problem(both, ca_file) is None
+        by_old, by_new = (
+            ca.cert.fingerprint(hashes.SHA256()).hex() for ca in (old, new)
+        )
+        assert revoked_serials(tmp_path) == {
+            (by_old, 100),
+            (by_new, 100),
+            (by_new, 200),
+        }
+        # Dropping either CA's list is a step back.
+        for alone in parts:
+            left = read_crls(alone, ca_file)[0]
+            back = crl_rollback(left, read_crls(both, ca_file)[0])
+            assert "has no list from" in str(back)
+
     @pytest.mark.parametrize(
         ("offered", "taken"),
         [
@@ -1075,7 +1135,8 @@ class TestCrlRefresh:
         (tmp_path / "crl.pem").write_bytes(b"".join(parts))
 
         assert crl_next_update_time(tmp_path) == soon
-        assert sorted(serial for _, serial in revoked_serials(tmp_path)) == [22, 33]
+        serials = sorted(serial for _, serial in revoked_serials(tmp_path) or ())
+        assert serials == [22, 33]
 
     def test_the_served_list_has_to_catch_up_with_the_newest_seen(
         self, crl_env, material, write_crl, lines
@@ -1100,8 +1161,29 @@ class TestCrlRefresh:
 
         assert any("good CRL again" in ln for ln in lines), lines
 
+    @pytest.mark.parametrize(
+        ("number", "other_ca", "empty", "bad_key", "taken"),
+        [
+            pytest.param(5, False, False, False, False, id="older"),
+            pytest.param(7, True, False, False, False, id="another-cas"),
+            pytest.param(7, False, True, False, False, id="empty"),
+            pytest.param(5, False, False, True, False, id="older-with-a-bad-key"),
+            # Only the key is wrong, so the poll still takes the list.
+            pytest.param(7, False, False, True, True, id="newer-with-a-bad-key"),
+        ],
+    )
     def test_a_list_the_start_rejected_is_counted_once(
-        self, crl_env, material, write_crl, manager, monkeypatch
+        self,
+        crl_env,
+        material,
+        write_crl,
+        manager,
+        monkeypatch,
+        number,
+        other_ca,
+        empty,
+        bad_key,
+        taken,
     ):
         """The first poll finds the same file, and leaves it."""
         import lib.pki
@@ -1110,22 +1192,31 @@ class TestCrlRefresh:
         cfg, pki, src = crl_env
         expiry = datetime.now(UTC) + timedelta(days=30)
         write_crl(pki / "crl.pem", expiry, issuer=material.ca, number=6)
-        write_crl(src / "crl.pem", expiry, issuer=material.ca, number=5)
-        assert lib.pki.fetch_external_pki(cfg)
+        issuer = None if other_ca else material.ca
+        write_crl(src / "crl.pem", expiry, issuer=issuer, number=number)
+        if empty:
+            (src / "crl.pem").write_bytes(b"")
+        if bad_key:
+            (src / "server.key").write_bytes(material.ca.key_pem)
+        lib.pki.fetch_external_pki(cfg)
         done = self._looks(manager, 4)
 
         lib.pki.start_crl_refresh(cfg, manager, poll_seconds=0.05)
 
         assert done.wait(timeout=30)
         assert lib.pki.crl_fetch.failures == 1
+        applied = (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
+        assert applied is taken
 
     @pytest.mark.parametrize(
         ("shape", "problem", "revoked"),
         [
-            pytest.param("der", "not a whole PEM CRL", [], id="der"),
-            pytest.param("cut", "not a whole PEM CRL", [], id="second-list-cut-short"),
-            pytest.param("forged", "not a CRL signed", [], id="our-name-not-our-key"),
-            pytest.param("stranger", "not a CRL signed", [], id="no-list-of-ours"),
+            pytest.param("der", "not a whole PEM CRL", None, id="der"),
+            pytest.param(
+                "cut", "not a whole PEM CRL", None, id="second-list-cut-short"
+            ),
+            pytest.param("forged", "not a CRL signed", None, id="our-name-not-our-key"),
+            pytest.param("stranger", "not a CRL signed", None, id="no-list-of-ours"),
             pytest.param("foreign", None, [4242], id="an-extra-cas-list"),
             pytest.param("two", None, [4242, 5151], id="both-lists-ours"),
         ],
@@ -1168,7 +1259,8 @@ class TestCrlRefresh:
 
         assert (found is None) == (problem is None), found
         assert problem is None or problem in str(found)
-        assert sorted(serial for _, serial in revoked_serials(tmp_path)) == revoked
+        read = revoked_serials(tmp_path)
+        assert (None if read is None else sorted(n for _, n in read)) == revoked
 
     @pytest.mark.parametrize(
         ("change", "said"),

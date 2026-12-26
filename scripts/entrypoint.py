@@ -85,12 +85,14 @@ def run_server(cfg: Config) -> None:
         ensure_crl_readable(cfg)
         configure_stunnel(cfg)
         configure_servers(cfg)
-        # Before any listener starts, so an earlier run's sessions count nowhere.
-        use_rendered_status_files(cfg)
-        clear_openvpn_status()
         setup_scripts(cfg)
         auto_generate_clients(cfg)
         setup_oauth2(cfg)
+
+    # Before any listener starts, so an earlier run's sessions count nowhere.
+    # With no OpenVPN listener there is no status file to count.
+    use_rendered_status_files(cfg)
+    clear_openvpn_status()
 
     # WireGuard setup
     if cfg.protocol in ("wireguard", "both"):

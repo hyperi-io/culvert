@@ -26,6 +26,7 @@ from tidy import register_teardown
 PKI = f"{REVOCATION_PROJECT}-pki"
 SERVER = f"{REVOCATION_PROJECT}-server"
 SERVER_B = f"{REVOCATION_PROJECT}-server-b"
+pytestmark = pytest.mark.e2e
 NETNS = f"{REVOCATION_PROJECT}-netns"
 ALICE = f"{REVOCATION_PROJECT}-alice"
 BOB = f"{REVOCATION_PROJECT}-bob"
@@ -262,7 +263,6 @@ def tcp_only_stack():
         yield
 
 
-@pytest.mark.e2e
 @pytest.mark.usefixtures("stack")
 class TestRevocationFromAnExternalCa:
     def test_a_sighup_to_the_container_leaves_every_session_up(self):
@@ -404,7 +404,6 @@ def _healthy() -> bool:
     return shown.stdout.strip() == "healthy"
 
 
-@pytest.mark.e2e
 @pytest.mark.usefixtures("tcp_only_stack")
 class TestRevocationOnATcpOnlyServer:
     """With UDP off, the TCP listener is the only child to keep running."""
@@ -494,6 +493,12 @@ class TestTwoServersOnOneExternalIdentity:
         _until(
             lambda: docker_exec(ALICE, "pgrep openvpn", check=False).returncode != 0,
             "alice's client stops",
+        )
+        # The first server polls on its own, so it may not have the list yet.
+        same = "cmp /etc/vpn/pki/crl.pem /shared/crl.pem"
+        _until(
+            lambda: docker_exec(SERVER, same, check=False).returncode == 0,
+            "the first server takes the list",
         )
         refused = _openvpn_log_of(SERVER).count("certificate revoked: CN=alice")
         _connect_openvpn(ALICE, "alice")

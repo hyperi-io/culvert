@@ -46,6 +46,9 @@ Python runtime dependencies
              Copyright HYPERI PTY LIMITED. Configuration cascade,
              observability surface, secrets providers.
     PyYAML   https://pyyaml.org/ -- MIT License.
+    cryptography
+             https://pypi.org/project/cryptography/ -- Apache-2.0 OR
+             BSD-3-Clause. Reads the CRL and checks who signed it.
 
   Everything else is transitive. The exact set that ships, with versions and
   SHA256 hashes, is requirements-docker.txt in this repository - an export of
@@ -53,6 +56,6 @@ Python runtime dependencies
   that can drift from one. Licences are those the respective projects publish
   on PyPI.
 
-  Beyond the two above the tree is predominantly Apache-2.0, MIT and BSD. It
-  is deliberately not enumerated here: 64 packages restated by hand would be
-  stale within a release, and the lockfile cannot be.
+  Beyond the three above the tree is predominantly Apache-2.0, MIT and BSD. It
+  is deliberately not enumerated here: a list restated by hand would be stale
+  within a release, and the lockfile cannot be.

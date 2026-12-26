@@ -105,8 +105,18 @@ class TestShippedServerTemplates:
         # A start deletes these, so none may sit where instances share logs.
         assert directives["status"][0].startswith("/run/vpn/"), name
 
+    @pytest.mark.parametrize(
+        ("protocol", "name", "line"),
+        [
+            pytest.param("both", "own.log", "status {path} 10", id="bare"),
+            pytest.param("both", "my own.log", 'status "{path}" 10', id="quoted"),
+            pytest.param("both", "own.log", "status '{path}' # theirs", id="comment"),
+            # No OpenVPN listener, so nothing an earlier run left is counted.
+            pytest.param("wireguard", "own.log", "status {path} 10", id="wireguard"),
+        ],
+    )
     def test_a_mounted_templates_status_file_is_still_counted(
-        self, tmp_path, monkeypatch, clean_env
+        self, tmp_path, monkeypatch, clean_env, protocol, name, line
     ):
         """An operator's own template can name any path."""
         from lib import metrics
@@ -115,16 +125,17 @@ class TestShippedServerTemplates:
 
         shipped = dict(metrics.OPENVPN_STATUS_FILES)
         monkeypatch.setattr(metrics, "OPENVPN_STATUS_FILES", shipped)
-        own = tmp_path / "own-status.log"
+        own = tmp_path / name
         own.write_text("CLIENT_LIST\talice\t1.2.3.4:5\t10.8.0.2\n", encoding="utf-8")
         conf = tmp_path / "server.conf"
-        conf.write_text(f"port 1194\nstatus {own} 10\n", encoding="utf-8")
-        cfg = Config(server_cn="vpn.example.com", server_conf=conf)
+        conf.write_text(f"port 1194\n{line.format(path=own)}\n", encoding="utf-8")
+        cfg = Config(server_cn="vpn.example.com", server_conf=conf, protocol=protocol)
 
         metrics.use_rendered_status_files(cfg)
 
-        assert metrics.OPENVPN_STATUS_FILES == {str(own): "udp"}
-        assert connected_clients() == 1
+        counted = {} if protocol == "wireguard" else {str(own): "udp"}
+        assert metrics.OPENVPN_STATUS_FILES == counted
+        assert connected_clients() == len(counted)
 
     def test_https_listener_binds_loopback_only(self):
         """The stunnel-fronted listener must not be reachable directly.

@@ -6,6 +6,8 @@ x-client: &client
   build:
     context: .
     dockerfile: Dockerfile.client
+  # Reaps the daemons the tests kill, which pgrep would still find.
+  init: true
   cap_add:
     - NET_ADMIN
   devices:

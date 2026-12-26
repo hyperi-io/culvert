@@ -29,6 +29,7 @@ connection metrics.
 
 import atexit
 import os
+import shlex
 import socket
 import threading
 import time
@@ -54,6 +55,22 @@ OPENVPN_STATUS_FILES = {
 }
 
 
+def _status_path(conf: Path) -> str | None:
+    """Return the file the config's last status line names, unquoted."""
+    found = None
+    for line in conf.read_text().splitlines():
+        if line.split()[:1] != ["status"]:
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            # OpenVPN rejects the line too, and says so when it starts.
+            continue
+        if words[1:]:
+            found = words[1]
+    return found
+
+
 def use_rendered_status_files(cfg) -> None:
     """Take each listener's status file from its rendered server config.
 
@@ -63,10 +80,8 @@ def use_rendered_status_files(cfg) -> None:
     for listener in openvpn_listeners(cfg):
         if not listener.enabled or not listener.conf.is_file():
             continue
-        words = [line.split() for line in listener.conf.read_text().splitlines()]
-        named = [each[1] for each in words if each[:1] == ["status"] and each[1:]]
-        if named:
-            found[named[-1]] = listener.name
+        if path := _status_path(listener.conf):
+            found[path] = listener.name
         else:
             logger.warning(
                 f"{listener.conf} has no status line, so its clients are neither"

@@ -222,7 +222,7 @@ class RevocationCheck:
         self._pki_dir = cfg.pki_dir
         self._proc_manager = proc_manager
         self._paths = (run_dir, password_file, serials_dir)
-        self._seen = revoked_serials(cfg.pki_dir)
+        self._seen = revoked_serials(cfg.pki_dir) or frozenset()
         # Listeners whose unrecorded sessions are still to be ended.
         self._due: set[str] = set()
         # A failure is logged once, and a signal refused once isn't sent again.
@@ -233,7 +233,9 @@ class RevocationCheck:
     def __call__(self) -> None:
         """Read the CRL, and end what it revokes on every listener."""
         with self._lock:
-            revoked = revoked_serials(self._pki_dir)
+            read = revoked_serials(self._pki_dir)
+            # A list that can't be read says nothing, so the last one read stands.
+            revoked = self._seen if read is None else read
             live = [
                 name
                 for name, proc in list(self._proc_manager.processes.items())

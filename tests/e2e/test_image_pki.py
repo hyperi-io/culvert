@@ -293,9 +293,17 @@ class TestExternalPkiWithoutACrl:
         config = shell(NET, "cat /etc/vpn/clients/alice-udp-split.ovpn").stdout
         assert "BEGIN OpenVPN tls-crypt-v2 client key" in config
 
-    def test_every_listener_starts(self):
+    @pytest.mark.parametrize(
+        ("crl", "starts"),
+        [
+            pytest.param("none", True, id="no-crl"),
+            # Configured and never arrived, so no listener may admit anyone.
+            pytest.param("/tmp/ext/crl.pem", False, id="crl-never-arrived"),
+        ],
+    )
+    def test_a_listener_starts_only_with_its_list_or_the_waiver(self, crl, starts):
         shell(NET, EXTERNAL_PKI)
-        python(RENDER, {**EXTERNAL, "CULVERT_SECRETS_CRL_PATH": "none"})
+        python(RENDER, {**EXTERNAL, "CULVERT_SECRETS_CRL_PATH": crl})
         shell(NET, "mkdir -p /run/vpn /var/log/vpn")
 
         # Stops each server as soon as it is up. The deadline is long for a slow
@@ -310,6 +318,6 @@ class TestExternalPkiWithoutACrl:
                 " kill $! 2>/dev/null; wait; cat /var/log/vpn/openvpn*.log",
                 check=False,
             )
-            assert "Initialization Sequence Completed" in ran.stdout, (
-                f"{config}:\n{ran.stdout}{ran.stderr}"
-            )
+            said = f"{config}:\n{ran.stdout}{ran.stderr}"
+            assert ("Initialization Sequence Completed" in said) is starts, said
+            assert ("--crl-verify fails" in said) is not starts, said

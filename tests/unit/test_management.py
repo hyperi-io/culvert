@@ -271,6 +271,31 @@ class TestRevocationCheck:
 
         assert _kills(server) == 0
 
+    @pytest.mark.parametrize("damage", ["gone", "garbage"])
+    def test_an_unreadable_list_keeps_the_last_revocations(
+        self, check, management_dir, ca, tmp_path, damage
+    ):
+        """OpenVPN keeps its last list, so a session still due is still ended."""
+        run, revoke = check
+        server = management_dir.add(sessions=[])
+        revoke(SERIAL)
+        run()
+        _record(management_dir, "10.8.0.2", "de:58", issuer=ca.fingerprint)
+        server.sessions.append(_session("alice", "10.8.0.2", "7"))
+        if damage == "gone":
+            (tmp_path / "crl.pem").unlink()
+        else:
+            (tmp_path / "crl.pem").write_text("half a li", encoding="utf-8")
+
+        run()
+
+        assert _kills(server) == 1
+        # The same list back is not a new revocation, so an unrecorded session stays.
+        revoke(SERIAL)
+        server.sessions[:] = [_session("bob", "10.8.0.3", "8")]
+        run()
+        assert _kills(server) == 1
+
     def test_a_listener_that_cannot_be_asked_is_restarted(self, check, manager):
         """Every client reconnects through the CRL, which a revoked one can't."""
         run, revoke = check

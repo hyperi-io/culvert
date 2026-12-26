@@ -26,7 +26,7 @@ import tempfile
 import time as _time
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -356,9 +356,21 @@ class CrlList:
                 return self.number < other.number
         return self.issued < other.issued
 
+    def merged(self, other: CrlList) -> CrlList:
+        """Return the newer of two lists, or both in one where neither is."""
+        if self.older_than(other):
+            return other
+        if other.older_than(self):
+            return self
+        due = [each for each in (self.expires, other.expires) if each]
+        return replace(
+            self, revoked=self.revoked | other.revoked, expires=min(due, default=None)
+        )
 
-# The newest list of each issuer in a CRL file.
-type CrlTable = dict[x509.Name, CrlList]
+
+# The newest list of each CA in a CRL file, by issuer name and the CA certificate's
+# SHA-256 fingerprint. A CA renewed under one name has a list for each key.
+type CrlTable = dict[tuple[x509.Name, str], CrlList]
 
 
 def _crl_number(crl: x509.CertificateRevocationList) -> int | None:
@@ -396,13 +408,17 @@ def read_crls(crl: bytes, ca_file: Path) -> tuple[CrlTable, list[str]]:
     table: CrlTable = {}
     strangers = []
     for each in lists:
-        signers = [ca for ca in authorities if ca.subject == each.issuer]
-        if not signers:
+        namesakes = [ca for ca in authorities if ca.subject == each.issuer]
+        if not namesakes:
             strangers.append(each.issuer.rfc4514_string())
             continue
         # A CA's key signs. The stubs also allow key kinds that cannot.
-        keys = (ca.public_key() for ca in signers)
-        if not any(each.is_signature_valid(key) for key in keys):  # ty: ignore[invalid-argument-type]
+        signers = [
+            ca
+            for ca in namesakes
+            if each.is_signature_valid(ca.public_key())  # ty: ignore[invalid-argument-type]
+        ]
+        if not signers:
             raise ValueError(unsigned)
         read = CrlList(
             number=_crl_number(each),
@@ -410,22 +426,29 @@ def read_crls(crl: bytes, ca_file: Path) -> tuple[CrlTable, list[str]]:
             expires=each.next_update_utc,
             revoked=frozenset(entry.serial_number for entry in each),
         )
-        if each.issuer not in table or table[each.issuer].older_than(read):
-            table[each.issuer] = read
+        # Two certificates can hold one key, and the list is then both CAs'.
+        for ca in signers:
+            key = (each.issuer, ca.fingerprint(hashes.SHA256()).hex())
+            table[key] = table[key].merged(read) if key in table else read
     if not table:
         raise ValueError(unsigned)
     return table, strangers
 
 
-def crl_problem(crl: bytes, ca_file: Path) -> str | None:
-    """Return why crl cannot be used with the CA in ca_file, or None."""
+def check_crls(crl: bytes, ca_file: Path) -> tuple[CrlTable, str | None]:
+    """Return crl as a table, or why it cannot be used with the CA in ca_file."""
     try:
-        _, strangers = read_crls(crl, ca_file)
+        table, strangers = read_crls(crl, ca_file)
     except ValueError as exc:
-        return str(exc)
+        return {}, str(exc)
     for issuer in strangers:
         logger.warning(f"Ignoring a CRL from {issuer}, which is not in ca.crt")
-    return None
+    return table, None
+
+
+def crl_problem(crl: bytes, ca_file: Path) -> str | None:
+    """Return why crl cannot be used with the CA in ca_file, or None."""
+    return check_crls(crl, ca_file)[1]
 
 
 def load_crls(pki_dir: Path) -> CrlTable:
@@ -441,10 +464,10 @@ def load_crls(pki_dir: Path) -> CrlTable:
 
 def crl_rollback(new: CrlTable, held: CrlTable) -> str | None:
     """Return why new is a step back from held, or None."""
-    for issuer, had in held.items():
-        now = new.get(issuer)
+    for key, had in held.items():
+        now = new.get(key)
         if now is None:
-            name = issuer.rfc4514_string()
+            name = key[0].rfc4514_string()
             return f"it has no list from {name}, which the one in use does"
         if now.older_than(had):
             return "it is older than the CRL in use"
@@ -456,11 +479,11 @@ def crl_rollback(new: CrlTable, held: CrlTable) -> str | None:
 
 def crl_refusal(cfg, crl: bytes) -> str | None:
     """Return why crl must not replace the server's list, or None."""
-    ca_file = cfg.pki_dir / "ca.crt"
-    if problem := crl_problem(crl, ca_file):
+    new, problem = check_crls(crl, cfg.pki_dir / "ca.crt")
+    if problem:
         return problem
     # A held list this CA didn't sign reads as empty: it says nothing of ours.
-    if back := crl_rollback(read_crls(crl, ca_file)[0], load_crls(cfg.pki_dir)):
+    if back := crl_rollback(new, load_crls(cfg.pki_dir)):
         return (
             f"{back}. Get a current list from the CA. Taking this one admits again"
             " every client revoked since it was issued: delete"
@@ -704,6 +727,10 @@ def fetch_external_pki(cfg) -> bool:
             logger.error(
                 "Not writing any fetched PKI material, keeping what is on disk"
             )
+            # A list the poll would reject too is marked tried, so it counts once.
+            crl = material.get("CRL")
+            if crl is not None and crl_refusal(cfg, crl):
+                crl_fetch.tried = crl
             _record_start_fetch(cfg, False)
             return False
 
@@ -919,22 +946,21 @@ def crl_seconds_until_expiry(pki_dir) -> float | None:
     return (expiry - datetime.now(UTC)).total_seconds()
 
 
-def revoked_serials(pki_dir) -> frozenset[tuple[str, int]]:
+def revoked_serials(pki_dir) -> frozenset[tuple[str, int]] | None:
     """Return each revocation as the issuing CA's SHA-256 fingerprint and serial.
 
     Two CAs can give out one serial number, so it takes both to name a
-    certificate. Empty with no usable CRL.
+    certificate. None with no usable CRL, which is not a list that revokes
+    nothing.
     """
     table = load_crls(pki_dir)
     if not table:
-        return frozenset()
-    ca = (Path(pki_dir) / "ca.crt").read_bytes()
-    revoked = set()
-    for authority in x509.load_pem_x509_certificates(ca):
-        fingerprint = authority.fingerprint(hashes.SHA256()).hex()
-        if listed := table.get(authority.subject):
-            revoked.update((fingerprint, serial) for serial in listed.revoked)
-    return frozenset(revoked)
+        return None
+    return frozenset(
+        (fingerprint, serial)
+        for (_, fingerprint), listed in table.items()
+        for serial in listed.revoked
+    )
 
 
 def log_crl_expiry(cfg) -> float | None:
@@ -1054,9 +1080,9 @@ class ServedCrl:
                 f"{self.path} is gone or can't be read. OpenVPN keeps the last list"
                 " it loaded until it restarts."
             )
-        if problem := crl_problem(served, self.ca_file):
+        table, problem = check_crls(served, self.ca_file)
+        if problem:
             return f"{self.path}: {problem}. Put a good list there."
-        table = read_crls(served, self.ca_file)[0]
         if back := crl_rollback(table, self.good):
             return f"{self.path}: {back}, so clients revoked since are admitted"
         self.good = table
@@ -1161,7 +1187,9 @@ def start_crl_refresh(
     def refresh_loop():
         # Compared with the last file tried, which may be the start's, so a
         # rejected CRL is logged and counted once.
-        tried = crl_fetch.tried or read_or_none(cfg.pki_dir / "crl.pem")
+        tried = crl_fetch.tried
+        if tried is None:
+            tried = read_or_none(cfg.pki_dir / "crl.pem")
         retry = False
         # Whether the polled file could not be read at the last look. A start
         # that found none has already counted the outage.
