@@ -27,7 +27,7 @@ from pathlib import Path
 
 from scalo.logger import logger
 
-from lib.pki import check_provider, fetch_secret, secrets_manager
+from lib.pki import check_provider, fetch_secret, read_secret, secrets_manager
 from lib.process import read_or_none, write_file_atomic, write_secret
 from lib.wireguard import (
     derive_public_key,
@@ -310,7 +310,7 @@ def refresh_peers(cfg, live: LiveIdentity) -> str | None:
     ref = cfg.secrets_wg_peers_path
     with secrets_manager(cfg) as manager:
         try:
-            data = manager.get_sync(ref, provider=cfg.secrets_provider).data
+            data = read_secret(manager, cfg.secrets_provider, ref)
         except Exception as e:
             return f"Failed to fetch WireGuard peers file from '{ref}': {e}"
     if data in (live.applied, live.rejected):

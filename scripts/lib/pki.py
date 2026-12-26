@@ -404,12 +404,21 @@ def secrets_manager(cfg) -> Generator:
 # ---------------------------------------------------------------------------
 
 
+def read_secret(manager, provider_name: str, secret_ref: str) -> bytes:
+    """Return one secret's bytes.
+
+    An OpenBao secret is a map, so the PEM or key is read from its `value` field.
+    """
+    field = "value" if provider_name == "openbao" else None
+    return manager.get_sync(secret_ref, key=field, provider=provider_name).data
+
+
 def fetch_secret(
     manager, provider_name: str, secret_ref: str, name: str
 ) -> bytes | None:
     """Fetch one secret's bytes, or None when the provider cannot supply it."""
     try:
-        return manager.get_sync(secret_ref, provider=provider_name).data
+        return read_secret(manager, provider_name, secret_ref)
     except Exception as e:
         logger.warning(f"Failed to fetch {name} from '{secret_ref}': {e}")
         return None

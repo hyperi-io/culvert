@@ -96,3 +96,12 @@ jobs:
         run: find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f\n'
       - if: env.RUN_E2E == 'true'
         run: uv run --locked pytest -v -rs -o addopts= -m e2e ${{ matrix.tests }}
+      # The fetch from a throwaway OpenBao, on the shorter leg.
+      - name: OpenBao fetch
+        if: env.RUN_E2E == 'true' && matrix.leg == 'revocation and routing'
+        env:
+          OPENBAO_ADDR: http://127.0.0.1:8200
+          OPENBAO_TOKEN: culvert-test
+        run: |
+          docker compose -f tests/integration/docker-compose.openbao.yml up -d --wait
+          uv run --locked pytest -v -rs -o addopts= tests/integration

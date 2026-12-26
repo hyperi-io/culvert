@@ -210,7 +210,8 @@ Production clusters generally do not want a self-generated CA. Set
   short-lived token, with no static secret in env. The chart leaves the token
   unmounted by default, so set `serviceAccount.mountToken: true`, plus
   `CULVERT_SECRETS_OPENBAO_AUTH_METHOD=kubernetes` and
-  `CULVERT_SECRETS_OPENBAO_ROLE`.
+  `CULVERT_SECRETS_OPENBAO_ROLE`. `CULVERT_SECRETS_*_PATH` are secret paths,
+  and each secret holds its PEM or key in a field named `value`.
 - AWS Secrets Manager: use IRSA on EKS, with no static AWS keys. The role goes
   on the ServiceAccount as `serviceAccount.annotations`
   (`eks.amazonaws.com/role-arn`).

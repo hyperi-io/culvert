@@ -5,7 +5,7 @@ The test tiers, their tooling and their cleanup, laid out like this:
 ```text
 tests/
 |-- unit/           # Python unit tests (pytest)
-|-- integration/    # OpenBao fetch against a real server, run by hand (pytest)
+|-- integration/    # OpenBao fetch against a real server (pytest)
 |-- e2e/            # Full VPN connectivity over docker-compose (pytest)
 |-- k8s/            # Published Helm chart on a live cluster (pytest, opt-in)
 |-- fixtures/       # Test data and mock files
@@ -36,11 +36,14 @@ python3 -m pytest tests/unit/ --cov=scripts/lib --cov-report=term
 
 ## OpenBao Test (`tests/integration/`)
 
-`test_openbao_pki.py` fetches a PKI from a real OpenBao. It skips unless
-`OPENBAO_ADDR` and `OPENBAO_TOKEN` are set, so no CI job runs it.
+`test_openbao_pki.py` fetches a PKI from a real OpenBao, and skips unless
+`OPENBAO_ADDR` is set. CI runs it against the throwaway server in
+`docker-compose.openbao.yml`:
 
 ```bash
-pytest tests/integration/ -v
+docker compose -f tests/integration/docker-compose.openbao.yml up -d --wait
+OPENBAO_ADDR=http://127.0.0.1:8200 OPENBAO_TOKEN=culvert-test pytest tests/integration/ -v
+docker compose -f tests/integration/docker-compose.openbao.yml down -v
 ```
 
 ## E2E Tests (`tests/e2e/`)
