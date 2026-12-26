@@ -31,6 +31,7 @@ from pathlib import Path
 
 from scalo.logger import logger
 
+from lib.config import NO_CRL
 from lib.process import exclusive_lock, read_or_none, run, write_file_atomic
 
 # Easy-RSA is not on PATH, so it is run from its install directory.
@@ -88,7 +89,7 @@ def checks_crl(cfg) -> bool:
     Only external PKI can be without one. A configured CRL that hasn't arrived
     still counts, so OpenVPN refuses to start rather than admit a revoked client.
     """
-    if cfg.pki_mode != "external" or cfg.secrets_crl_path:
+    if cfg.pki_mode != "external" or cfg.crl_ref:
         return True
     return (cfg.pki_dir / "crl.pem").exists()
 
@@ -194,12 +195,12 @@ def crl_source(cfg) -> str:
     """Name where the CRL comes from: local, the secrets provider, or disk."""
     if cfg.pki_mode != "external":
         return "local"
-    return cfg.secrets_provider if cfg.secrets_crl_path else "disk"
+    return cfg.secrets_provider if cfg.crl_ref else "disk"
 
 
 def _record_start_fetch(cfg, ok: bool) -> None:
     """Record the CRL's part of the fetch a start makes, where one is configured."""
-    if cfg.secrets_crl_path:
+    if cfg.crl_ref:
         crl_fetch.record(ok, cfg.secrets_provider)
 
 
@@ -469,10 +470,10 @@ def fetch_external_pki(cfg) -> bool:
                 0o600,
             ),
         }
-        if cfg.secrets_crl_path:
-            wanted["CRL"] = (cfg.secrets_crl_path, "crl.pem", 0o644)
+        if cfg.crl_ref:
+            wanted["CRL"] = (cfg.crl_ref, "crl.pem", 0o644)
         else:
-            logger.info("  CRL: not configured (optional)")
+            logger.info("  CRL: not configured")
         # The tls-crypt-v2 server key. Optional, and minted locally when the
         # provider does not carry one - but then every server has a different
         # key, and a client config only works against the server that issued it.
@@ -578,10 +579,17 @@ def init_pki(cfg) -> None:
             sys.exit(1)
 
         if not checks_crl(cfg):
+            if not cfg.secrets_crl_path:
+                logger.error(
+                    "External PKI needs a CRL. Set CULVERT_SECRETS_CRL_PATH to the"
+                    f" CA's list, or put it at {cfg.pki_dir / 'crl.pem'}. To start"
+                    f" without one, set it to {NO_CRL}: revoked certificates then"
+                    " keep working."
+                )
+                sys.exit(1)
             logger.warning(
-                "No CRL was supplied, so OpenVPN checks none: a revoked client"
-                " certificate still connects until one is supplied. Set"
-                " CULVERT_SECRETS_CRL_PATH and restart."
+                f"CULVERT_SECRETS_CRL_PATH is {NO_CRL} and there is no CRL, so"
+                " revoked certificates keep working"
             )
 
         # Mint a tls-crypt-v2 key only when none is configured. A locally minted
@@ -818,7 +826,7 @@ def refetch_external_crl(cfg) -> bool:
                 " CRL already on disk"
             )
             return False
-        crl = fetch_secret(manager, cfg.secrets_provider, cfg.secrets_crl_path, "CRL")
+        crl = fetch_secret(manager, cfg.secrets_provider, cfg.crl_ref, "CRL")
         if crl is None:
             return False
         # A CRL the running CA did not sign makes OpenVPN refuse every client.
@@ -841,7 +849,7 @@ def crl_refresher(cfg):
     """
     if cfg.pki_mode != "external":
         return regenerate_local_crl, "regenerated from the local CA"
-    if not cfg.secrets_crl_path:
+    if not cfg.crl_ref:
         return None
     return refetch_external_crl, "re-fetched from the secrets provider"
 
@@ -933,7 +941,7 @@ def start_crl_refresh(
             try:
                 found = None
                 if polling:
-                    found = read_or_none(Path(cfg.secrets_crl_path))
+                    found = read_or_none(Path(cfg.crl_ref))
                 changed = found is not None and found != tried
                 if changed:
                     tried = found

@@ -194,7 +194,7 @@ flowchart LR
 
 ## Components
 
-Each part, its port and what starts it. OpenVPN listens on UDP while `CULVERT_UDP_ENABLED` is true (the default) and on TCP once `CULVERT_TCP_ENABLED=true`. openvpn-auth-oauth2 runs once for each enabled OpenVPN listener whose `CULVERT_OAUTH2_*_ENABLED` is true, and each of those defaults to `CULVERT_OAUTH2_ENABLED`.
+OpenVPN listens on UDP while `CULVERT_UDP_ENABLED` is true (the default) and on TCP once `CULVERT_TCP_ENABLED=true`. openvpn-auth-oauth2 runs once for each enabled OpenVPN listener whose `CULVERT_OAUTH2_*_ENABLED` is true, and each of those defaults to `CULVERT_OAUTH2_ENABLED`.
 
 | Part | Port | Runs when | Its page |
 |---|---|---|---|
@@ -224,21 +224,26 @@ The image keeps `wg` and `wg-quick` in `/usr/local/bin`, because a host's AppArm
 
 - `docker run` with a TUN device is the five-minute start in the [README](../README.md).
 - A `CULVERT_PROFILE` preset sets a site up in one go: `home`, `corporate`, `travel`, `edge-fleet` or `mobile`. Explicit env always beats a profile.
-- The Helm chart runs one replica by default, with a ReadWriteOnce PKI volume. On external PKI OpenVPN can run several, and so can WireGuard with its server key and peers file from the secrets provider ([Kubernetes](use-case-kubernetes.md#8-several-pods)).
+- The Helm chart runs one replica by default, with a ReadWriteOnce PKI volume. On external PKI OpenVPN can run several, and so can WireGuard with its server key and peers file from the secrets provider ([Kubernetes](use-case-kubernetes.md#7-several-pods)).
 - Several OpenVPN instances can share one PKI volume under the compose overlay, with limits ([shared storage](shared-storage.md)).
 - Run one culvert in each network namespace. Every start rebuilds the firewall chains, so two in one namespace would overwrite each other's rules.
 
 ## Design considerations
 
-**Security.** `CULVERT_GUARD` drops forwarded client traffic to link-local, which on a cloud instance is the metadata service and its credentials, unless `CULVERT_BLOCK_LINK_LOCAL=false`. It guards `FORWARD` alone, so the server's own access to that service still works for external PKI on AWS. It also drops client-to-client traffic unless `CULVERT_CLIENT_ISOLATION=false`. Routing control with its egress allow-list is opt-in, in `CULVERT_FWD`. The OpenVPN path ships CNSA 1.0 classical crypto with hybrid ML-KEM key exchange ([cryptography](cryptography.md)).
+**Security.** `CULVERT_GUARD` drops forwarded client traffic to link-local unless `CULVERT_BLOCK_LINK_LOCAL=false`. On a cloud instance that keeps clients off the metadata service and its credentials. It guards `FORWARD` alone, so the server's own access to that service still works for external PKI on AWS. It also drops client-to-client traffic unless `CULVERT_CLIENT_ISOLATION=false`. Routing control with its egress allow-list is opt-in, in `CULVERT_FWD`. The OpenVPN path ships CNSA 1.0 classical crypto with hybrid ML-KEM key exchange ([cryptography](cryptography.md)).
 
 **Reliability.** A child process that dies is restarted alone, with a growing delay. A sixth death within 5 minutes ends the container, except for the OIDC sign-in helper, which is restarted for as long as it takes.
 
-A control the config asks for that fails to install stops the container. Serving clients while reporting a control that isn't there is the outcome being avoided. A CRL past its `nextUpdate` makes OpenVPN refuse every client, so the refresher reports remaining life on every cycle. A restart in the same network namespace keeps one copy of each rule, and removes the `wg0` an earlier run left before anything is served. A WireGuard start stops on a `wg0` culvert can't identify as its own, and never deletes it. Turning routing control off removes its chains, and `CULVERT_GUARD` goes once both the link-local guard and client isolation are off.
+A control the config asks for that fails to install stops the container, so no client is served without it. Around that:
+
+- A CRL past its `nextUpdate` makes OpenVPN refuse every client, so the refresher reports remaining life on every cycle.
+- A restart in the same network namespace keeps one copy of each rule and removes the `wg0` an earlier run left before anything is served.
+- A WireGuard start stops on a `wg0` culvert can't identify as its own and never deletes it.
+- Turning routing control off removes its chains. `CULVERT_GUARD` goes once both the link-local guard and client isolation are off.
 
 **Operations.** Upgrading is a new image and a recreated container. Health and metrics share one port, so one published port covers the operator surface and none of it rides on a VPN listener.
 
-**Performance.** AES-256-GCM is the default, and the `mobile` profile puts ChaCha20-Poly1305 first. DCO moves the data path into the kernel where the host has the module ([performance](performance.md)).
+**Performance.** AES-256-GCM is the default and the `mobile` profile puts ChaCha20-Poly1305 first. DCO moves the data path into the kernel where the host has the module ([performance](performance.md)).
 
 ## Why it's built this way
 

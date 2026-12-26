@@ -208,7 +208,8 @@ class TestRoutingControl:
         env = {**ROUTING, "CULVERT_DOWNSTREAM_ADMIN_CIDRS": ADMIN, **clients}
         python("network.setup_routing_control(cfg)", env)
 
-        subnets = ["10.8.0.0/24", "10.8.3.0/24"] if out == "wg0" else ["10.8.0.0/24"]
+        # The WireGuard case runs no OpenVPN listener, so its subnet alone is named.
+        subnets = ["10.8.3.0/24"] if out == "wg0" else ["10.8.0.0/24"]
         stand_in = [*_own_source(subnets, [out]), _stand_in(out)] if out else []
         assert rules("nat", "CULVERT_NAT") == [NAT_RETURN, *stand_in]
         assert rules("nat", "POSTROUTING") == [NAT_JUMP]
@@ -398,11 +399,7 @@ class TestRestart:
         assert all(first) and again == first
         assert len(rules("filter", "CULVERT_GUARD")) == 2
         assert rules("filter", "OUTPUT") == [HANDSHAKE]
-        assert rules("nat", "POSTROUTING") == [
-            NAT_JUMP,
-            _nat("10.8.0.0/24"),
-            _nat("10.8.3.0/24"),
-        ]
+        assert rules("nat", "POSTROUTING") == [NAT_JUMP, _nat("10.8.3.0/24")]
         assert len(rules("mangle", "FORWARD")) == 1
 
     @pytest.mark.parametrize(

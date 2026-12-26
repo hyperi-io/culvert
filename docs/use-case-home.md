@@ -108,7 +108,11 @@ If copying files off the volume is a nuisance, turn on the download server:
 
 It lists and serves every `.ovpn`, WireGuard `.conf` and per-client `.zip` in
 the clients volume on port 8443, and each request needs the header
-`Authorization: Bearer <token>`. It binds to the container's loopback unless
+`Authorization: Bearer <token>`. It's for the operator alone, because the one
+token reaches every client's files, and a browser can't send it: use
+`curl -H "Authorization: Bearer <token>"`.
+
+The server binds to the container's loopback unless
 `CULVERT_CLIENT_DOWNLOAD_BIND` says otherwise, so reaching it from the host
 takes `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and `-p 127.0.0.1:8443:8443/tcp`.
 It speaks plain HTTP unless `CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and

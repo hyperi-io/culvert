@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from lib.config import Config, endpoint_inside_zone
+from lib.config import Config, endpoint_inside_zone, openvpn_listeners
 
 
 class TestConfigDefaults:
@@ -1312,11 +1312,6 @@ class TestCrlDaysValidation:
             pytest.param(
                 "-30", "CULVERT_CRL_DAYS=-30 must be greater than 0", id="negative"
             ),
-            pytest.param(
-                "forever",
-                "CULVERT_CRL_DAYS='forever' must be a whole number of days",
-                id="non-numeric",
-            ),
         ],
     )
     def test_rejected_with_the_reason_named(
@@ -1328,6 +1323,73 @@ class TestCrlDaysValidation:
         exited, errors = _validate_capturing(cfg)
         assert exited
         assert expected in errors
+
+    @pytest.mark.parametrize("value", ["forever", "30d"])
+    def test_text_that_is_not_a_number_stops_the_load(
+        self, clean_env, monkeypatch, value
+    ):
+        """update-crl and revoke-client load without validate()."""
+        monkeypatch.setenv("CULVERT_CRL_DAYS", value)
+
+        with pytest.raises(SystemExit):
+            Config.from_settings()
+
+
+class TestListenersFollowTheProtocol:
+    """A listener runs when its own flag is on and the protocol has OpenVPN."""
+
+    def test_none_runs_under_wireguard_alone(self):
+        cfg = Config(protocol="wireguard", tcp_enabled=True, https_enabled=True)
+
+        assert not any(each.enabled for each in openvpn_listeners(cfg))
+
+    @pytest.mark.parametrize(
+        "env",
+        [
+            pytest.param(
+                {"CULVERT_PROTOCOL": "wireguard", "CULVERT_OAUTH2_ENABLED": "true"},
+                id="wireguard-only",
+            ),
+            pytest.param({"CULVERT_OAUTH2_TCP_ENABLED": "true"}, id="listener-off"),
+        ],
+    )
+    def test_oidc_is_not_asked_for_where_no_listener_signs_in(
+        self, clean_env, monkeypatch, env
+    ):
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        cfg = Config.from_settings()
+
+        exited, errors = _validate_capturing(cfg)
+
+        assert not cfg.any_oauth2
+        assert not exited, errors
+
+
+class TestClientCapacity:
+    """What the running tunnels hold together: each cap, bounded by its pool."""
+
+    @pytest.mark.parametrize(
+        ("settings", "expected"),
+        [
+            pytest.param({"max_clients": 100}, 100, id="one-listener"),
+            pytest.param(
+                {"max_clients": 100, "tcp_enabled": True, "https_enabled": True},
+                300,
+                id="three-listeners",
+            ),
+            pytest.param({"max_clients": 1000}, 253, id="pool-below-the-cap"),
+            pytest.param(
+                {"max_clients": 100, "protocol": "both"}, 353, id="with-wireguard"
+            ),
+            pytest.param(
+                {"max_clients": 100, "protocol": "wireguard"}, 253, id="wireguard"
+            ),
+        ],
+    )
+    def test_capacity(self, settings, expected):
+        assert Config(**settings).client_capacity == expected
 
 
 class TestDotenvScope:

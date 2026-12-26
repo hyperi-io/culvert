@@ -450,6 +450,27 @@ class TestCrlExpiryGauge:
 
         assert 'vpn_child_restarts_total{child="openvpn-tcp"} 3.0' in scrape
 
+    def test_utilisation_is_of_what_the_tunnels_hold_together(
+        self, tmp_path, monkeypatch
+    ):
+        from lib import metrics as m
+
+        row = "CLIENT_LIST\tuser{}\t1.2.3.4:5\t10.8.0.2\t\t1\t1\tnow\n"
+        files = {}
+        for listener in ("udp", "tcp"):
+            status = tmp_path / f"status-{listener}.log"
+            status.write_text(
+                "".join(row.format(i) for i in range(10)), encoding="utf-8"
+            )
+            files[str(status)] = listener
+        monkeypatch.setattr(m, "OPENVPN_STATUS_FILES", files)
+
+        adapter = m.init_metrics(max_clients=10, protocol="openvpn", capacity=40)
+        scrape = adapter.get_metrics().decode()
+
+        assert "vpn_connection_utilisation 0.5" in scrape
+        assert "vpn_max_clients 10.0" in scrape
+
     def test_absent_pki_dir_does_not_break_the_scrape(self):
         """No pki_dir configured must not raise on update."""
         from lib import metrics as m

@@ -30,8 +30,7 @@ covers both HTTPS-tunnelled listeners.
 
 `CULVERT_PROFILE=travel` runs both protocols with their HTTPS-tunnelled
 listeners, a full tunnel (a split tunnel leaks which sites you reach
-directly), and mobile-tolerant timers. Connected clients can't reach each
-other, and `CULVERT_CLIENT_ISOLATION=false` lets them.
+directly), and mobile-tolerant timers:
 
 - OpenVPN inside TLS on 443 (stunnel) - `CULVERT_HTTPS_ENABLED=true`,
   publish `443/tcp`. On the wire this is a TLS session on the HTTPS port
@@ -41,6 +40,9 @@ other, and `CULVERT_CLIENT_ISOLATION=false` lets them.
   treatment for the WireGuard path (`4443` avoids colliding with
   stunnel on `443`).
 
+Connected clients can't reach each other unless you set
+`CULVERT_CLIENT_ISOLATION=false`.
+
 Publish the ports you use:
 
 ```bash
@@ -49,7 +51,7 @@ Publish the ports you use:
 ```
 
 wstunnel accepts any WebSocket upgrade by default, and WireGuard drops whatever
-doesn't carry a known peer key. To refuse an upgrade before it reaches
+doesn't carry a known peer key. To reject an upgrade before it reaches
 WireGuard, set a secret path prefix, for example `openssl rand -hex 16`:
 
 ```bash
@@ -61,8 +63,8 @@ client's process list while wstunnel runs. To keep it off the command line,
 drop `--http-upgrade-path-prefix` and set `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`
 in wstunnel's environment. The server reads it from a file rather than its
 command line. To rotate, list `<new>,<old>`, reissue every client, then drop
-`<old>`. `generate-client` lists the clients still issued with the old one as
-STALE.
+`<old>`. `generate-client --status` lists the clients still issued with the old
+one as STALE.
 
 ## 3. Generate a client
 

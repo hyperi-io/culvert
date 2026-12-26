@@ -240,6 +240,8 @@ def _collect_wg_transfer() -> tuple[int, int]:
 # Module-level state - set by init_metrics
 _mgr = None
 _max_clients: int = 100
+# What the running tunnels hold together, which utilisation is measured against.
+_capacity: int = 100
 _protocol: str = "openvpn"
 _pki_dir: str = ""
 _update_lock = threading.Lock()
@@ -726,7 +728,7 @@ def _update_metrics_locked() -> None:
     _gauge_set(_g_max_clients, _max_clients)
     _gauge_set(
         _g_utilisation,
-        total_clients / _max_clients if _max_clients > 0 else 0,
+        total_clients / _capacity if _capacity > 0 else 0,
     )
     _advance_byte_counter(_c_bytes_rx, "rx", total_rx)
     _advance_byte_counter(_c_bytes_tx, "tx", total_tx)
@@ -790,6 +792,7 @@ def init_metrics(
     pki_dir: str = "",
     crl_source: str = "",
     child_restarts: dict[str, int] | None = None,
+    capacity: int | None = None,
 ) -> ScrapeAdapter:
     """Initialise metrics collection.
 
@@ -799,10 +802,12 @@ def init_metrics(
 
     pki_dir enables the CRL gauges, and empty leaves them unreported.
     crl_source labels where the CRL comes from, and enables the failed-fetch
-    counter. child_restarts is the supervisor's live count by child.
+    counter. child_restarts is the supervisor's live count by child. capacity
+    is what the running tunnels hold together, max_clients when not given.
     """
-    global _max_clients, _protocol, _pki_dir, _crl_source, _child_restarts
+    global _max_clients, _capacity, _protocol, _pki_dir, _crl_source, _child_restarts
     _max_clients = max_clients
+    _capacity = max_clients if capacity is None else capacity
     _protocol = protocol
     _pki_dir = pki_dir
     _crl_source = crl_source

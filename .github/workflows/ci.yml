@@ -61,10 +61,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - leg: revocation and routing
+          # The connection tests share one stack, so one leg builds it.
+          - leg: revocation and connections
             tests: >-
               tests/e2e/test_revocation.py
               tests/e2e/test_routing_control.py
+              tests/e2e/test_openvpn_connect.py
+              tests/e2e/test_concurrent_clients.py
+              tests/e2e/test_https_tunnel.py
+              tests/e2e/test_wireguard_connect.py
           - leg: the rest
             tests: >-
               tests/e2e/test_kernel_firewall.py
@@ -72,10 +77,6 @@ jobs:
               tests/e2e/test_image_pki.py
               tests/e2e/test_shared_pki.py
               tests/e2e/test_wireguard_fleet.py
-              tests/e2e/test_openvpn_connect.py::TestControlChannelSuite
-              tests/e2e/test_openvpn_connect.py::TestStartsWithoutAnAppArmorProfile
-              tests/e2e/test_https_tunnel.py
-              tests/e2e/test_wireguard_connect.py
               tests/e2e/test_openvpn_oidc.py
     env:
       RUN_E2E: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, 'Release:') }}
@@ -96,9 +97,9 @@ jobs:
         run: find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f\n'
       - if: env.RUN_E2E == 'true'
         run: uv run --locked pytest -v -rs -o addopts= -m e2e ${{ matrix.tests }}
-      # The fetch from a throwaway OpenBao, on the shorter leg.
+      # The fetch from a throwaway OpenBao, which takes seconds, on one leg.
       - name: OpenBao fetch
-        if: env.RUN_E2E == 'true' && matrix.leg == 'revocation and routing'
+        if: env.RUN_E2E == 'true' && matrix.leg == 'revocation and connections'
         env:
           OPENBAO_ADDR: http://127.0.0.1:8200
           OPENBAO_TOKEN: culvert-test
@@ -106,5 +107,5 @@ jobs:
           docker compose -f tests/integration/docker-compose.openbao.yml up -d --wait
           uv run --locked pytest -v -rs -o addopts= tests/integration
       - name: OpenBao down
-        if: always() && env.RUN_E2E == 'true' && matrix.leg == 'revocation and routing'
+        if: always() && env.RUN_E2E == 'true' && matrix.leg == 'revocation and connections'
         run: docker compose -f tests/integration/docker-compose.openbao.yml down -v

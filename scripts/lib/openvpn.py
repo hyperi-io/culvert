@@ -312,6 +312,12 @@ def auto_generate_clients(cfg) -> None:
 
     cert_path = cfg.pki_dir / "issued" / f"{client_name}.crt"
     cert_exists = cert_path.exists()
+    # External PKI keeps the CA key elsewhere, so nothing here can sign one.
+    if cfg.pki_mode == "external" and not cert_exists:
+        logger.info(
+            f"No certificate for {client_name}, so no client config is generated"
+        )
+        return
 
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)

@@ -46,6 +46,6 @@ There are two workflows: `ci.yml` (the main pipeline, delegating to the shared h
 
 A pinned binary is `openvpn-auth-oauth2` or `wstunnel`, and a release counts once it has waited 7 days.
 
-The `e2e` job runs as two legs side by side. One runs the revocation and routing control tests, then the OpenBao PKI fetch. The other runs the kernel firewall and WireGuard, image PKI, shared PKI, WireGuard fleet, control-channel suite, server start, HTTPS tunnel, WireGuard connectivity and OIDC sign-in tests.
+The `e2e` job runs the whole e2e tier as two legs side by side, and one of them also runs the OpenBao PKI fetch. The matrix in `.github/workflows/ci.yml` names the tests in each.
 
 A release pushes the image as `vX.Y.Z`, `latest` and `sha-<first 8 hex of the commit>`, and the Helm chart as `oci://ghcr.io/hyperi-io/charts/culvert` at `X.Y.Z`. [supply-chain.md](supply-chain.md) lists where each third-party binary comes from.

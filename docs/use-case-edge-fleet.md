@@ -208,10 +208,10 @@ a compromised one with `revoke-client`, or at your CA under external PKI.
 Run it on the Kubernetes chart - see
 [use-case-kubernetes.md](use-case-kubernetes.md). It runs one replica by default,
 so a single pod holds every appliance's client-IP allocation. With
-[several pods](use-case-kubernetes.md#8-several-pods) reverse admin has to go
+[several pods](use-case-kubernetes.md#7-several-pods) reverse admin has to go
 through the pod that holds the appliance. Keep `publicService.externalTrafficPolicy: Local`, as the install
-values there do, so the pod sees each appliance's original source address, which
-the connection log, `CULVERT_OAUTH2_CHECK_IPADDR` and the WireGuard shared-key warning need.
+values there do, so the connection log has each appliance's original source
+address.
 
 Related pages:
 

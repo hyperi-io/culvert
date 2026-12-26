@@ -325,12 +325,13 @@ class TestFetchExternalPki:
         mode = (pki / "ca.crt").stat().st_mode
         assert stat.S_IMODE(mode) == 0o644
 
-    def test_crl_optional(self, pki_env):
-        """Empty CRL path succeeds without CRL."""
+    @pytest.mark.parametrize("crl_path", ["", "none"], ids=["unset", "none"])
+    def test_crl_optional(self, pki_env, crl_path):
+        """A fetch with no CRL to ask for succeeds and writes none."""
         from lib.pki import fetch_external_pki
 
         cfg, pki, _ = pki_env
-        cfg.secrets_crl_path = ""
+        cfg.secrets_crl_path = crl_path
 
         result = fetch_external_pki(cfg)
         assert result is True
@@ -398,20 +399,26 @@ class TestFetchExternalPki:
             init_pki(cfg)
 
     @pytest.mark.parametrize(
-        ("crl_path", "warned"),
+        ("crl_path", "mounted", "warned"),
         [
-            pytest.param("", 1, id="no-crl"),
-            pytest.param(None, 0, id="crl"),
+            pytest.param("none", False, 1, id="none"),
+            pytest.param("none", True, 0, id="none-but-mounted"),
+            pytest.param("", True, 0, id="mounted"),
+            pytest.param(None, False, 0, id="fetched"),
         ],
     )
-    def test_a_missing_crl_is_warned_of_once(self, pki_env, crl_path, warned):
+    def test_a_start_without_a_crl_is_warned_of_once(
+        self, pki_env, crl_path, mounted, warned
+    ):
         """Without a CRL a revoked certificate still connects, and the log says so."""
         from lib.pki import init_pki
         from scalo.logger import logger
 
-        cfg, pki, _ = pki_env
+        cfg, pki, src = pki_env
         if crl_path is not None:
             cfg.secrets_crl_path = crl_path
+        if mounted:
+            (pki / "crl.pem").write_bytes((src / "crl.pem").read_bytes())
         (pki / "tc.key").write_bytes(TC_SERVER_KEY)
         lines: list[str] = []
         sink = logger.add(lines.append, level="WARNING", format="{message}")
@@ -420,8 +427,44 @@ class TestFetchExternalPki:
         finally:
             logger.remove(sink)
 
-        said = [ln for ln in lines if "revoked client certificate still connects" in ln]
+        said = [ln for ln in lines if "revoked certificates keep working" in ln]
         assert len(said) == warned
+
+    def test_a_server_with_no_crl_refuses_to_start(self, pki_env):
+        """The refusal names the setting and the one value that waives it."""
+        from lib.pki import init_pki
+        from scalo.logger import logger
+
+        cfg, pki, _ = pki_env
+        cfg.secrets_crl_path = ""
+        (pki / "tc.key").write_bytes(TC_SERVER_KEY)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            with pytest.raises(SystemExit):
+                init_pki(cfg)
+        finally:
+            logger.remove(sink)
+
+        said = "".join(lines)
+        assert "CULVERT_SECRETS_CRL_PATH" in said
+        assert "none" in said
+
+    def test_none_from_the_environment_is_no_reference(self, pki_env, monkeypatch):
+        """The word reaches no provider as a path, and nothing is refreshed."""
+        from lib.config import Config
+        from lib.pki import checks_crl, crl_refresher, crl_source
+
+        _, pki, _ = pki_env
+        monkeypatch.setenv("CULVERT_SECRETS_CRL_PATH", "none")
+        cfg = Config.from_settings()
+        cfg.pki_dir = pki
+
+        assert cfg.secrets_crl_path == "none"
+        assert cfg.crl_ref == ""
+        assert not checks_crl(cfg)
+        assert crl_refresher(cfg) is None
+        assert crl_source(cfg) == "disk"
 
     def test_invalid_pem_not_written(self, pki_env):
         """Invalid PEM doesn't overwrite good local file."""

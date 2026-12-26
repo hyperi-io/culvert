@@ -116,6 +116,7 @@ def run_server(cfg: Config) -> None:
             pki_dir=str(cfg.pki_dir),
             crl_source=crl_source(cfg),
             child_restarts=proc_manager.restarts,
+            capacity=cfg.client_capacity,
         )
     start_observability(cfg.metrics_addr, metrics)
 

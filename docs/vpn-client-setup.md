@@ -126,21 +126,18 @@ Use these configs where the network blocks the VPN protocols themselves but
 allows ordinary HTTPS: tight corporate egress, hotel and conference wifi,
 captive portals, cloud egress policy.
 
-To on-path inspection the traffic is TLS on 443 (or 4443) presenting a valid
-certificate for your server name, so a network that drops "things that look
-like OpenVPN or WireGuard" doesn't see either. It is NOT tested against, and
-makes no claim about, a censor that actively probes your endpoint or does
-traffic-flow analysis on timing, volume and connection duration. Treat this as
-"indistinguishable from HTTPS at a glance", not as invisibility, and do not rely
-on it where being wrong puts you at personal risk.
+This gets past protocol blocking and isn't invisibility, so don't rely on it
+where being wrong puts you at personal risk.
+[What this defeats and what it doesn't](use-case-travel.md#what-this-defeats-and-what-it-doesnt)
+has the detail.
 
 ### OpenVPN over HTTPS (stunnel)
 
 The `*-https-*.ovpn` configs connect to stunnel on `127.0.0.1:1195`, and stunnel wraps the session in TLS to the server on port 443. No OpenVPN client starts stunnel for you: run it with the matching `*-stunnel.conf` first. The OpenVPN sections below show it per platform.
 
-A full tunnel would route stunnel's connection into itself, so a full-tunnel HTTPS `.ovpn` names a route to the server. If yours has no `net_gateway` line, ask for a fresh set.
+A full tunnel would route stunnel's connection into itself, so a full-tunnel HTTPS `.ovpn` names a route to the server, or to the proxy in a proxy profile. If yours has no `net_gateway` line and that address isn't IPv6, ask for a fresh set.
 
-That route is IPv4 only. For a server given as an IPv6 address, or a name that resolves to one (stunnel tries IPv6 first), add the route yourself, for example `sudo ip -6 route add 2001:db8::10 via fe80::1 dev eth0` on Linux.
+That route is IPv4 only. For an IPv6 address, or a name stunnel resolves to one, add the route yourself, for example `sudo ip -6 route add 2001:db8::10 via fe80::1 dev eth0` on Linux.
 
 ### WireGuard over HTTPS: install wstunnel
 

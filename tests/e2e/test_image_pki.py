@@ -255,11 +255,19 @@ def test_the_wireguard_tools_sit_where_no_host_profile_attaches():
 
 @pytest.mark.usefixtures("kernel")
 class TestExternalPkiWithoutACrl:
-    """A CA that publishes no CRL still gets a server that starts."""
+    """A CA that publishes no CRL gets a server that starts once told so."""
+
+    def test_the_server_refuses_until_told_there_is_none(self):
+        shell(NET, EXTERNAL_PKI)
+
+        refused = python(RENDER, EXTERNAL, check=False)
+
+        assert refused.returncode != 0
+        assert "CULVERT_SECRETS_CRL_PATH" in refused.stdout + refused.stderr
 
     def test_every_listener_starts(self):
         shell(NET, EXTERNAL_PKI)
-        python(RENDER, EXTERNAL)
+        python(RENDER, {**EXTERNAL, "CULVERT_SECRETS_CRL_PATH": "none"})
         shell(NET, "mkdir -p /run/vpn /var/log/vpn")
 
         # Stops each server as soon as it is up, and after 8 s when it never is.

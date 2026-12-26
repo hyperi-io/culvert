@@ -203,15 +203,12 @@ _DATA_CIPHERS = re.compile(r"\??[A-Za-z0-9-]+(?::\??[A-Za-z0-9-]+)*")
 # OpenVPN's own bounds for max-clients.
 MAX_CLIENTS_RANGE = range(1, 16_777_216)
 
+# The CULVERT_SECRETS_CRL_PATH value that lets external PKI start without a CRL.
+NO_CRL = "none"
 
-def validate_crl_days(value: int, invalid: str, name: str) -> None:
-    """Validate the CRL lifetime: a positive whole number of days.
 
-    `invalid` carries the original text when the raw setting could not be
-    parsed as an integer at all, and `value` is then the 180 fallback.
-    """
-    if invalid:
-        raise ValidationError(f"{name}='{invalid}' must be a whole number of days")
+def validate_crl_days(value: int, name: str) -> None:
+    """Validate the CRL lifetime: a positive number of days."""
     if value <= 0:
         raise ValidationError(f"{name}={value} must be greater than 0")
 
@@ -252,11 +249,15 @@ class Listener:
 
 def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
     """Return the UDP, HTTPS and TCP listeners, enabled or not."""
+    openvpn = cfg.protocol in ("openvpn", "both")
+    udp = openvpn and cfg.udp_enabled
+    https = openvpn and cfg.https_enabled
+    tcp = openvpn and cfg.tcp_enabled
     return (
         Listener(
             name="udp",
-            enabled=cfg.udp_enabled,
-            oauth2=cfg.udp_enabled and cfg.oauth2_udp_enabled,
+            enabled=udp,
+            oauth2=udp and cfg.oauth2_udp_enabled,
             port=cfg.udp_port,
             public_port=cfg.udp_port,
             network=cfg.udp_network,
@@ -269,8 +270,8 @@ def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
         ),
         Listener(
             name="https",
-            enabled=cfg.https_enabled,
-            oauth2=cfg.https_enabled and cfg.oauth2_https_enabled,
+            enabled=https,
+            oauth2=https and cfg.oauth2_https_enabled,
             port=cfg.https_internal_port,
             public_port=cfg.https_port,
             network=cfg.https_network,
@@ -283,8 +284,8 @@ def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
         ),
         Listener(
             name="tcp",
-            enabled=cfg.tcp_enabled,
-            oauth2=cfg.tcp_enabled and cfg.oauth2_tcp_enabled,
+            enabled=tcp,
+            oauth2=tcp and cfg.oauth2_tcp_enabled,
             port=cfg.tcp_port,
             public_port=cfg.tcp_port,
             network=cfg.tcp_network,
@@ -495,9 +496,6 @@ class Config:
     ca_expire_days: int = 3650
     cert_expire_days: int = 730
     crl_days: int = 180
-    # The original text when CULVERT_CRL_DAYS could not be parsed as an
-    # integer, so crl_days stays a plain int for every consumer.
-    crl_days_invalid: str = ""
 
     # Client Download Server
     client_download_enabled: bool = False
@@ -657,8 +655,6 @@ class Config:
         else:
             max_clients = _settings_int(s, "max_clients", 0)
 
-        crl_days, crl_days_invalid = _settings_crl_days(s)
-
         # Read per-listener OAuth2 with fallback to global
         oauth2_enabled = _settings_bool(s, "oauth2_enabled", False)
         oauth2_udp_enabled = _settings_bool(s, "oauth2_udp_enabled", oauth2_enabled)
@@ -670,7 +666,7 @@ class Config:
         text: dict[str, Any] = {
             setting.name: _settings_text(s, setting.name, str(setting.default))
             for setting in fields(cls)
-            if setting.type is str and setting.name != "crl_days_invalid"
+            if setting.type is str
         }
 
         return cls(
@@ -732,8 +728,7 @@ class Config:
             # Certificate lifetimes (local PKI)
             ca_expire_days=_settings_int(s, "ca_expire_days", 3650),
             cert_expire_days=_settings_int(s, "cert_expire_days", 730),
-            crl_days=crl_days,
-            crl_days_invalid=crl_days_invalid,
+            crl_days=_settings_int(s, "crl_days", 180),
             # Client download
             client_download_enabled=_settings_bool(s, "client_download_enabled", False),
             client_download_port=_settings_int(s, "client_download_port", 8443),
@@ -757,11 +752,31 @@ class Config:
     @property
     def any_oauth2(self) -> bool:
         """Whether any OpenVPN listener signs logins in with OIDC."""
-        return (
-            self.oauth2_udp_enabled
-            or self.oauth2_tcp_enabled
-            or self.oauth2_https_enabled
-        )
+        return any(each.oauth2 for each in openvpn_listeners(self))
+
+    @property
+    def crl_ref(self) -> str:
+        """Where the provider holds the CRL, empty when it holds none."""
+        waived = self.secrets_crl_path.strip().lower() == NO_CRL
+        return "" if waived else self.secrets_crl_path
+
+    @property
+    def client_capacity(self) -> int:
+        """How many clients the running tunnels hold together.
+
+        Each OpenVPN listener takes max_clients at most, and no pool takes more
+        than its addresses less the network, broadcast and server ones.
+        """
+        total = 0
+        for each in openvpn_listeners(self):
+            subnet = _subnet_or_none(each.network, each.netmask)
+            if each.enabled and subnet:
+                pool = ipaddress.IPv4Network(subnet).num_addresses - 3
+                total += min(self.max_clients or pool, pool)
+        if self.protocol in ("wireguard", "both"):
+            wireguard = ipaddress.IPv4Network(self.wg_network, strict=False)
+            total += wireguard.num_addresses - 3
+        return total
 
     @property
     def wg_shared_identity(self) -> bool:
@@ -921,7 +936,7 @@ class Config:
         # CRL lifetime -- reaches Easy-RSA as EASYRSA_CRL_DAYS verbatim, so an
         # invalid value is rejected here rather than silently breaking revocation.
         try:
-            validate_crl_days(self.crl_days, self.crl_days_invalid, "CULVERT_CRL_DAYS")
+            validate_crl_days(self.crl_days, "CULVERT_CRL_DAYS")
         except ValidationError as e:
             errors.append(str(e))
 
@@ -1235,19 +1250,3 @@ def _settings_int(s, key: str, default: int) -> int:
         return int(val)
     except ValueError, TypeError:
         _reject_setting(key, val, "a whole number")
-
-
-def _settings_crl_days(s) -> tuple[int, str]:
-    """Read CULVERT_CRL_DAYS as (value, invalid_raw).
-
-    Unlike _settings_int, a non-numeric value does not stop the load: value
-    falls back to 180 to keep crl_days a plain int, and invalid_raw carries the
-    original text for validate() to reject.
-    """
-    val = s.get("crl_days", 180)
-    if isinstance(val, int):
-        return val, ""
-    try:
-        return int(val), ""
-    except ValueError, TypeError:
-        return 180, str(val)
