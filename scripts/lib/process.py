@@ -72,6 +72,8 @@ def run(
     capture: bool = False,
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
+    stdin_text: str | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a command from its argv, never through a shell.
 
@@ -90,6 +92,15 @@ def run(
         errors="replace",
         cwd=cwd,
         env=env,
+        input=stdin_text,
+        timeout=timeout,
+    )
+
+
+def wg_show(*field: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Run `wg show wg0`, for the whole interface or one field of it."""
+    return run(
+        ["wg", "show", "wg0", *field], check=False, capture=True, timeout=timeout
     )
 
 
@@ -291,9 +302,7 @@ def connected_clients() -> int:
         if status is not None:
             total += status.client_count
     try:
-        shown = run(
-            ["wg", "show", "wg0", "latest-handshakes"], check=False, capture=True
-        )
+        shown = wg_show("latest-handshakes")
     except FileNotFoundError:
         return total
     if shown.returncode == 0:

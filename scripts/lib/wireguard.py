@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 from scalo.logger import logger
 
-from lib.process import write_file_atomic, write_secret
+from lib.process import run, wg_show, write_file_atomic, write_secret
 
 if TYPE_CHECKING:
     from lib.wg_shared import LiveIdentity
@@ -296,16 +296,8 @@ def check_kernel_module() -> bool:
     if Path("/sys/module/wireguard").exists():
         return True
     try:
-        subprocess.run(
-            ["ip", "link", "add", "wg-test", "type", "wireguard"],
-            check=True,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["ip", "link", "del", "wg-test"],
-            check=True,
-            capture_output=True,
-        )
+        run(["ip", "link", "add", "wg-test", "type", "wireguard"], capture=True)
+        run(["ip", "link", "del", "wg-test"], capture=True)
         return True
     except subprocess.CalledProcessError, FileNotFoundError:
         return False
@@ -653,7 +645,7 @@ def sync_running_interface(conf_path: Path) -> bool:
 
     """
     try:
-        shown = subprocess.run(["wg", "show", "wg0"], capture_output=True)
+        shown = wg_show()
     except FileNotFoundError:
         logger.debug("wg is not installed - no WireGuard interface to sync")
         return False
@@ -661,13 +653,7 @@ def sync_running_interface(conf_path: Path) -> bool:
         logger.debug("WireGuard interface wg0 is not up - nothing to sync")
         return False
 
-    stripped = subprocess.run(
-        ["wg-quick", "strip", str(conf_path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    stripped = run(["wg-quick", "strip", str(conf_path)], check=False, capture=True)
     if stripped.returncode != 0:
         raise WireGuardSyncError(
             f"could not read {conf_path}: {stripped.stderr.strip()}"
@@ -675,13 +661,11 @@ def sync_running_interface(conf_path: Path) -> bool:
 
     # The stripped form carries the server private key, and some hosts' AppArmor
     # stops wg opening a key file by path, so it goes in on stdin.
-    result = subprocess.run(
+    result = run(
         ["wg", "syncconf", "wg0", "/dev/stdin"],
-        input=stripped.stdout,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        check=False,
+        capture=True,
+        stdin_text=stripped.stdout,
     )
 
     if result.returncode != 0:
@@ -695,12 +679,8 @@ def sync_running_interface(conf_path: Path) -> bool:
 def _interface_alias() -> str | None:
     """Return wg0's alias, empty when it has none, or None when there is no wg0."""
     try:
-        shown = subprocess.run(
-            ["ip", "-j", "link", "show", "dev", "wg0"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+        shown = run(
+            ["ip", "-j", "link", "show", "dev", "wg0"], check=False, capture=True
         )
     except FileNotFoundError:
         return None
@@ -711,13 +691,7 @@ def _interface_alias() -> str | None:
 
 def _delete_interface() -> None:
     """Delete wg0, exiting when the kernel keeps it."""
-    removed = subprocess.run(
-        ["ip", "link", "del", "dev", "wg0"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    removed = run(["ip", "link", "del", "dev", "wg0"], check=False, capture=True)
     if removed.returncode != 0:
         logger.error(f"Could not remove wg0: {removed.stderr.strip()}")
         sys.exit(1)
@@ -733,13 +707,7 @@ def _public_key_in(path: Path) -> str | None:
 
 def _holds_server_key(cfg) -> bool:
     """Whether wg0 runs on a private key this server has kept."""
-    shown = subprocess.run(
-        ["wg", "show", "wg0", "public-key"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    shown = wg_show("public-key")
     if shown.returncode != 0:
         return False
     own = cfg.pki_dir / "wireguard"
@@ -785,13 +753,7 @@ def remove_leftover_interface(cfg) -> None:
 def start_wireguard(cfg) -> None:
     """Start the WireGuard interface using wg-quick."""
     logger.info(f"Starting WireGuard on port {cfg.wg_port}")
-    result = subprocess.run(
-        ["wg-quick", "up", str(cfg.wg_conf)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    result = run(["wg-quick", "up", str(cfg.wg_conf)], check=False, capture=True)
     if result.returncode != 0:
         logger.error(f"Failed to start WireGuard: {result.stderr}")
         sys.exit(1)
@@ -902,14 +864,7 @@ def start_wg_connection_monitor(cfg, interval: int = 15) -> None:
             time.sleep(interval)
 
             try:
-                hs_result = subprocess.run(
-                    ["wg", "show", "wg0", "latest-handshakes"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5,
-                )
+                hs_result = wg_show("latest-handshakes", timeout=5)
                 if hs_result.returncode != 0:
                     continue
 
@@ -917,26 +872,12 @@ def start_wg_connection_monitor(cfg, interval: int = 15) -> None:
                 now = int(time.time())
 
                 # Get transfer stats
-                tx_result = subprocess.run(
-                    ["wg", "show", "wg0", "transfer"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5,
-                )
+                tx_result = wg_show("transfer", timeout=5)
                 transfers = {}
                 if tx_result.returncode == 0:
                     transfers = parse_wg_transfer(tx_result.stdout)
 
-                ep_result = subprocess.run(
-                    ["wg", "show", "wg0", "endpoints"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5,
-                )
+                ep_result = wg_show("endpoints", timeout=5)
                 endpoints = {}
                 if ep_result.returncode == 0:
                     endpoints = parse_wg_endpoints(ep_result.stdout)

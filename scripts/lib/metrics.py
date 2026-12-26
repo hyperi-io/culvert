@@ -30,7 +30,6 @@ connection metrics.
 import atexit
 import os
 import socket
-import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -40,6 +39,8 @@ from typing import Any
 from scalo.logger import logger
 from scalo.metrics import create_metrics
 from scalo.metrics.groups import AppMetrics
+
+from lib.process import wg_show
 
 # Each listener's status file, as its server template names it, with
 # `status-version 3` beside it.
@@ -200,14 +201,7 @@ def collect_openvpn_status(status_path: str, listener: str) -> OpenVPNStatus | N
 def _collect_wg_peer_count() -> int:
     """Get the number of WireGuard peers with recent handshakes."""
     try:
-        result = subprocess.run(
-            ["wg", "show", "wg0", "latest-handshakes"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-        )
+        result = wg_show("latest-handshakes", timeout=5)
         if result.returncode != 0:
             return 0
 
@@ -227,14 +221,7 @@ def _collect_wg_peer_count() -> int:
 def _collect_wg_transfer() -> tuple[int, int]:
     """Get total WireGuard rx/tx bytes."""
     try:
-        result = subprocess.run(
-            ["wg", "show", "wg0", "transfer"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-        )
+        result = wg_show("transfer", timeout=5)
         if result.returncode != 0:
             return 0, 0
 

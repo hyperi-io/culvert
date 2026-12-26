@@ -59,6 +59,7 @@ from lib.pki import (  # noqa: E402
     regenerate_local_crl,
     validate_client_name,
 )
+from lib.process import run, wg_show  # noqa: E402
 from scalo.logger import logger  # noqa: E402
 
 # ===============================================================================
@@ -81,7 +82,7 @@ def _wg_interface_up() -> bool:
     same situation as no interface: nothing live to revoke.
     """
     try:
-        result = subprocess.run(["wg", "show", "wg0"], capture_output=True, check=False)
+        result = wg_show()
     except FileNotFoundError:
         return False
     return result.returncode == 0
@@ -228,13 +229,10 @@ def _revoke_wireguard_peer(peer: str, peers_dir: Path) -> None:
     if not _wg_interface_up():
         logger.debug("wg0 is not up - no live peer to remove")
     else:
-        removal = subprocess.run(
+        removal = run(
             ["wg", "set", "wg0", "peer", public_key, "remove"],
             check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            capture=True,
         )
         if removal.returncode != 0:
             raise RevocationError(

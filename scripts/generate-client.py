@@ -60,7 +60,12 @@ from lib.pki import (  # noqa: E402
     easyrsa_env,
     validate_client_name,
 )
-from lib.process import restore_files, snapshot_files, write_secret  # noqa: E402
+from lib.process import (  # noqa: E402
+    restore_files,
+    run,
+    snapshot_files,
+    write_secret,
+)
 from scalo.logger import logger  # noqa: E402
 
 # ===============================================================================
@@ -299,13 +304,9 @@ checkHost = {cfg.server_cn}
     tc_key = client_tc_key_path(cfg.pki_dir, client_name).read_text()
 
     # Extract just the certificate (not the full chain info)
-    result = subprocess.run(
+    result = run(
         ["openssl", "x509", "-in", str(cfg.pki_dir / "issued" / f"{client_name}.crt")],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
+        capture=True,
     )
     client_cert = result.stdout
 
