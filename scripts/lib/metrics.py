@@ -273,6 +273,10 @@ _c_wg_endpoint_flaps = None
 # Where the CRL comes from, and how many of its failed fetches are counted.
 _crl_source: str = ""
 _crl_failures_seen = 0
+_c_child_restarts = None
+# The supervisor's restarts by child, and how many of them are counted.
+_child_restarts: dict[str, int] = {}
+_child_restarts_seen: dict[str, int] = {}
 
 # The MeterProvider pushing the runtime families, None unless OTel push is on.
 _runtime_provider = None
@@ -521,6 +525,7 @@ def _init_metrics(
     global _c_bytes_rx, _c_bytes_tx
     global _g_utilisation, _g_max_clients, _g_crl_expiry, _c_wg_endpoint_flaps
     global _g_crl_next_update, _c_crl_fetch_failures, _crl_failures_seen
+    global _c_child_restarts
 
     version, commit = _build_identity(BUILD_INFO_DIR)
     backend = "prometheus"
@@ -616,6 +621,12 @@ def _init_metrics(
         labels=["source"],
     )
     _crl_failures_seen = 0
+    _c_child_restarts = _mgr.counter(
+        "vpn_child_restarts_total",
+        "Times a child process that died was started again",
+        labels=["child"],
+    )
+    _child_restarts_seen.clear()
     # Two devices sharing one WireGuard key take turns as the peer's endpoint.
     _c_wg_endpoint_flaps = _mgr.counter(
         "vpn_wireguard_endpoint_flaps_total",
@@ -664,10 +675,25 @@ def _advance_crl_failures() -> None:
         logger.debug(f"Counter update failed: {e}")
 
 
+def _advance_child_restarts() -> None:
+    """Bring each child's restart counter up to the supervisor's count."""
+    if _c_child_restarts is None:
+        return
+    for child, total in list(_child_restarts.items()):
+        try:
+            seen = _child_restarts_seen.get(child, 0)
+            _c_child_restarts.labels(child=child).inc(total - seen)
+            _child_restarts_seen[child] = total
+        except Exception as e:
+            logger.debug(f"Counter update failed: {e}")
+
+
 def _update_metrics_locked() -> None:
     total_clients = 0
     total_rx = 0
     total_tx = 0
+
+    _advance_child_restarts()
 
     # OpenVPN
     if _protocol in ("openvpn", "both"):
@@ -784,6 +810,7 @@ def init_metrics(
     otel_insecure: bool = False,
     pki_dir: str = "",
     crl_source: str = "",
+    child_restarts: dict[str, int] | None = None,
 ) -> ScrapeAdapter:
     """Initialise metrics collection.
 
@@ -793,13 +820,14 @@ def init_metrics(
 
     pki_dir enables the CRL gauges, and empty leaves them unreported.
     crl_source labels where the CRL comes from, and enables the failed-fetch
-    counter.
+    counter. child_restarts is the supervisor's live count by child.
     """
-    global _max_clients, _protocol, _pki_dir, _crl_source
+    global _max_clients, _protocol, _pki_dir, _crl_source, _child_restarts
     _max_clients = max_clients
     _protocol = protocol
     _pki_dir = pki_dir
     _crl_source = crl_source
+    _child_restarts = {} if child_restarts is None else child_restarts
 
     _init_metrics(
         "culvert",

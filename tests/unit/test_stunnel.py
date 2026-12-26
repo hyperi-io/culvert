@@ -11,6 +11,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pytest
 from lib.stunnel import configure_stunnel
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,7 @@ class FakeStunnelCfg:
     stunnel_conf: Path = field(default_factory=lambda: Path("/tmp/stunnel.conf"))
     server_https_conf: Path = field(default_factory=lambda: Path("/tmp/server"))
     log_dir: Path = field(default_factory=lambda: Path("/tmp/log"))
+    log_mode: str = "file"
 
 
 class TestConfigureStunnel:
@@ -120,7 +122,7 @@ class TestRealStunnelTemplate:
     A broken shipped template would sail past a synthetic fixture.
     """
 
-    def _render(self, tmp_path, https_port=443, internal_port=1195):
+    def _render(self, tmp_path, https_port=443, internal_port=1195, log_mode="file"):
         template = REPO_ROOT / "config" / "stunnel-server.conf.template"
         assert template.exists(), f"shipped template missing at {template}"
 
@@ -136,6 +138,7 @@ class TestRealStunnelTemplate:
         key_file.write_text("KEY")
 
         cfg = FakeStunnelCfg()
+        cfg.log_mode = log_mode
         cfg.https_port = https_port
         cfg.https_internal_port = internal_port
         cfg.server_https_conf = server_dir / "server-https.conf"
@@ -182,6 +185,18 @@ class TestRealStunnelTemplate:
             rf"(?m)^\s*cert\s*=\s*{re.escape(str(cert_file))}\s*$", content
         )
         assert re.search(rf"(?m)^\s*key\s*=\s*{re.escape(str(key_file))}\s*$", content)
+
+    @pytest.mark.parametrize(
+        ("mode", "writes_its_own"),
+        [("file", True), ("stdout", False), ("both", False)],
+    )
+    def test_only_file_mode_has_stunnel_write_its_log(
+        self, tmp_path, mode, writes_its_own
+    ):
+        """Elsewhere the supervisor takes its output, and writes any file."""
+        content, _, _ = self._render(tmp_path, log_mode=mode)
+
+        assert bool(re.search(r"(?m)^output\s*=", content)) is writes_its_own
 
     def test_requires_tls_13(self, tmp_path):
         """The listener must not negotiate below TLS 1.3."""

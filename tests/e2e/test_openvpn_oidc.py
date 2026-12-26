@@ -206,6 +206,21 @@ class TestOidcSignIn:
 
         _assert_refused(OTHER_CERT)
 
+    def test_a_restarted_listener_still_signs_users_in(self):
+        """The sign-in helper has to reach the new management socket."""
+        listener = "^openvpn --config /etc/vpn/server/server[.]conf"
+        docker_exec(SERVER, f"pkill -KILL -f '{listener}'")
+        until(
+            lambda: "starting it again" in container_logs(SERVER),
+            "the listener is restarted",
+            seconds=15,
+            context=_server_tail,
+        )
+
+        _sign_in(MEMBER)
+
+        _assert_tunnel()
+
     def test_with_the_group_gate_off_an_outsider_gets_a_tunnel(self, gate_off):
         gate_off("oauth2_validate_groups")
         assert "OIDC group gate is off" in container_logs(SERVER)

@@ -43,7 +43,11 @@ TCP_ONLY = {
     "CULVERT_E2E_TCP": "true",
     # No poll either, so update-crl's SIGHUP is all that ends a session.
     "CULVERT_E2E_POLL": "0",
+    "CULVERT_E2E_LOG_MODE": "both",
 }
+# The listeners' command lines, anchored so pkill never takes its own shell.
+UDP_SERVER = "^openvpn --config /etc/vpn/server/server[.]conf"
+TCP_SERVER = "^openvpn --config /etc/vpn/server/server-tcp[.]conf"
 
 EASYRSA = (
     "export EASYRSA_BATCH=1 EASYRSA_PKI=/root/ca EASYRSA_ALGO=ec"
@@ -304,6 +308,25 @@ class TestRevocationFromAnExternalCa:
         assert _wg_up_since() == wireguard
         assert _ping(WG, WG_PEER)
 
+    def test_a_killed_listener_comes_back_alone(self):
+        """The other tunnels stay up, and the container does not restart."""
+        wireguard = _wg_up_since()
+
+        with _Pinging({WG: WG_PEER}) as pings:
+            docker_exec(SERVER, f"pkill -KILL -f '{UDP_SERVER}'")
+            _until(
+                lambda: "starting it again" in container_logs(SERVER),
+                "the listener is restarted",
+                seconds=15,
+            )
+
+        assert pings.lost() == {WG: 0}, _server_log()
+        assert _wg_up_since() == wireguard
+        # The restarted listener takes a new session.
+        docker_exec(BOB, "kill $(pidof openvpn)")
+        _connect_openvpn(BOB, "bob")
+        _until(lambda: _ping(BOB, OPENVPN_PEER), "bob connects again")
+
     def test_a_restart_keeps_the_revoked_client_out(self):
         refused = _openvpn_log().count("certificate revoked: CN=alice")
         joined = _client_log(BOB).count(UP)
@@ -384,6 +407,20 @@ def _healthy() -> bool:
 @pytest.mark.usefixtures("tcp_only_stack")
 class TestRevocationOnATcpOnlyServer:
     """With UDP off, the entrypoint waits for signals and not for a listener."""
+
+    def test_a_killed_listener_comes_back(self):
+        """With no other listener, a restart is all that brings clients back."""
+        joined = _client_log(BOB).count(UP)
+
+        docker_exec(SERVER, f"pkill -KILL -f '{TCP_SERVER}'")
+
+        _until(
+            lambda: _client_log(BOB).count(UP) > joined, "bob reconnects", seconds=90
+        )
+        _until(lambda: _ping(BOB, TCP_PEER), "bob passes traffic", seconds=15)
+        # In both mode the listener's lines reach the container log and its file.
+        assert UP in container_logs(SERVER)
+        assert UP in _openvpn_log(TCP_LOG)
 
     def test_a_sighup_to_the_container_leaves_the_session_up(self):
         since = _connected_since("bob", TCP_STATUS)

@@ -211,6 +211,28 @@ class TestCrlReadableByOpenVpn:
 
 
 @pytest.mark.usefixtures("kernel")
+def test_stunnel_without_its_own_log_writes_to_stderr():
+    """stdout and both modes rely on the supervisor getting its lines."""
+    shell(
+        NET,
+        "mkdir -p /var/log/vpn && openssl req -x509 -newkey rsa:2048 -nodes"
+        " -days 2 -subj /CN=vpn.example.test -keyout /tmp/tls.key -out /tmp/tls.crt",
+    )
+    https = {
+        **SERVER,
+        "CULVERT_LOG_MODE": "stdout",
+        "CULVERT_HTTPS_ENABLED": "true",
+        "CULVERT_STUNNEL_CERT": "/tmp/tls.crt",
+        "CULVERT_STUNNEL_KEY": "/tmp/tls.key",
+    }
+    python("from lib.stunnel import configure_stunnel\nconfigure_stunnel(cfg)", https)
+
+    ran = shell(NET, "timeout 3 stunnel /etc/vpn/server/stunnel.conf", check=False)
+
+    assert "Configuration successful" in ran.stderr, ran.stdout + ran.stderr
+
+
+@pytest.mark.usefixtures("kernel")
 def test_the_wireguard_tools_sit_where_no_host_profile_attaches():
     """A host's AppArmor profiles attach by /usr/bin and deny /etc/vpn."""
     found = shell(NET, "command -v wg wg-quick").stdout.split()

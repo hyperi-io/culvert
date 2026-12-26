@@ -48,6 +48,7 @@ RUNTIME_COUNTERS = {name for name in RUNTIME_FAMILIES if name.endswith("_total")
 
 # The names and label keys consumers query. Changing either breaks them.
 VPN_FAMILIES = {
+    "vpn_child_restarts_total": {"child"},
     "vpn_bytes_received_total": set(),
     "vpn_bytes_sent_total": set(),
     "vpn_connected_clients": {"listener", "protocol"},
@@ -434,6 +435,21 @@ class TestCrlExpiryGauge:
         lib.pki.crl_fetch.record(False, "openbao")
         assert sample("vpn_crl_fetch_failures_total") == 2
 
+    def test_restarts_are_counted_by_child(self):
+        from lib import metrics as m
+
+        restarts: dict[str, int] = {}
+        adapter = m.init_metrics(
+            max_clients=10, protocol="openvpn", child_restarts=restarts
+        )
+        restarts["openvpn-tcp"] = 2
+        adapter.get_metrics()
+        restarts["openvpn-tcp"] = 3
+
+        scrape = adapter.get_metrics().decode()
+
+        assert 'vpn_child_restarts_total{child="openvpn-tcp"} 3.0' in scrape
+
     def test_absent_pki_dir_does_not_break_the_scrape(self):
         """No pki_dir configured must not raise on update."""
         from lib import metrics as m
@@ -680,6 +696,7 @@ m._c_bytes_tx.inc(1)
 m._gauge_set(m._g_crl_expiry, 1)
 m._gauge_set(m._g_crl_next_update, 1, source="local")
 m._c_crl_fetch_failures.labels(source="local").inc(1)
+m._c_child_restarts.labels(child="stunnel").inc(1)
 
 result = {"vpn": collect(vpn_reader), "runtime": None}
 runtime_provider = getattr(m, "_runtime_provider", None)

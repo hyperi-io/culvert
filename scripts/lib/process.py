@@ -35,6 +35,36 @@ DRAIN_POLL_SECONDS = 1.0
 # Children with a SIGHUP reload. Any other child dies of the signal.
 RELOADS_ON_SIGHUP = frozenset({"stunnel"})
 
+# A child that dies is started again, waiting twice as long after each death.
+RESTART_FIRST_SECONDS = 1
+RESTART_MAX_SECONDS = 30
+# One child dying more often than this inside the window ends the container, so
+# its restart policy takes over.
+RESTART_LIMIT = 5
+RESTART_WINDOW_SECONDS = 300
+SUPERVISE_SECONDS = 0.5
+
+
+def restart_delay(deaths: int) -> float:
+    """Seconds to wait before starting a child that has died this often lately."""
+    return min(RESTART_FIRST_SECONDS * 2 ** (deaths - 1), RESTART_MAX_SECONDS)
+
+
+def _tee(source: BinaryIO, log: BinaryIO | None) -> None:
+    """Copy a child's output to stdout and its log until the child closes it."""
+    with source:
+        for line in iter(lambda: source.readline(65536), b""):
+            for sink in (sys.stdout.buffer, log):
+                if sink is None:
+                    continue
+                # A full disk or a closed stream must not stop the pipe being
+                # read, or the child blocks on it.
+                try:
+                    sink.write(line)
+                    sink.flush()
+                except OSError, ValueError:
+                    pass
+
 
 def run(
     cmd: list[str],
@@ -288,7 +318,15 @@ class ProcessManager:
         self.stop_timeout = CHILD_STOP_SECONDS
         # The server sets it to end the sessions a changed CRL revokes.
         self.end_revoked: Callable[[], None] | None = None
+        # Restarts so far by child, which the metrics read.
+        self.restarts: dict[str, int] = {}
         self._daemon_logs: dict[str, BinaryIO] = {}
+        self._tees: dict[str, threading.Thread] = {}
+        # What each child was started with, when it last died, and when it is
+        # due to be started again.
+        self._commands: dict[str, tuple[list[str], bool, str]] = {}
+        self._deaths: dict[str, list[float]] = {}
+        self._restart_at: dict[str, float] = {}
         self._setup_signal_handlers()
 
     def _setup_signal_handlers(self) -> None:
@@ -370,49 +408,126 @@ class ProcessManager:
         """
         return self._send(name, self.processes[name], signal.SIGUSR1)
 
-    def wait_for_signals(self) -> NoReturn:
-        """Wait until a signal's handler ends the process.
-
-        pause() returns after any handled signal, a SIGHUP included.
-        """
+    def supervise(self) -> NoReturn:
+        """Keep every child running until a signal's handler ends the process."""
         while True:
-            signal.pause()
+            self.check_children()
+            time.sleep(SUPERVISE_SECONDS)
+
+    def check_children(self) -> None:
+        """Start again each child that is down and has waited long enough.
+
+        A child is restarted alone, so the other tunnels stay up. Exits non-zero
+        once one child has died too often inside the window.
+        """
+        if self.shutdown_requested:
+            return
+        now = time.monotonic()
+        for name, (cmd, daemon, log_file) in list(self._commands.items()):
+            proc = self.processes.get(name)
+            if name not in self.failed_starts and proc and proc.poll() is None:
+                continue
+            due = self._restart_at.get(name)
+            if due is None:
+                self._schedule_restart(name, now)
+            elif now >= due:
+                del self._restart_at[name]
+                self.restarts[name] = self.restarts.get(name, 0) + 1
+                self.start(name, cmd, daemon, log_file)
+
+    def _schedule_restart(self, name: str, now: float) -> None:
+        """Count one death of a child, and set when it is started again."""
+        deaths = [
+            died
+            for died in self._deaths.get(name, [])
+            if now - died < RESTART_WINDOW_SECONDS
+        ]
+        deaths.append(now)
+        self._deaths[name] = deaths
+        proc = self.processes.get(name)
+        how = self.failed_starts.get(name) or f"exit code {proc and proc.poll()}"
+        if len(deaths) > RESTART_LIMIT:
+            logger.error(
+                f"{name} is down ({how}), the {len(deaths)}th time in"
+                f" {RESTART_WINDOW_SECONDS} s. Ending the server."
+            )
+            self.shutdown(1)
+        delay = restart_delay(len(deaths))
+        self._restart_at[name] = now + delay
+        logger.error(f"{name} is down ({how}), starting it again in {delay} s")
 
     def start(
         self,
         name: str,
         cmd: list[str],
         daemon: bool = False,
+        log_file: str = "",
     ) -> subprocess.Popen | None:
-        """Start a process and track it.
+        """Start a process, track it, and send its output where log_mode says.
 
-        Daemon output goes to an append-mode log file, never a PIPE: an
-        unread PIPE fills its 64K buffer and then blocks the child on
-        write (a busy oauth2/wstunnel daemon would stall mid-connection).
+        In file mode a daemon writes to its log and any other child to stdout.
+        stdout mode leaves every child on this process's stdout. Both mode reads
+        each child through a pipe and writes to the two.
+
+        Args:
+            name: What the child is tracked and restarted as.
+            cmd: Its argv.
+            daemon: Whether file mode gives it a log.
+            log_file: The log's name in log_dir, {name}.log when empty.
+
         """
         logger.info(f"Starting {name}...", command=" ".join(cmd))
+        self._commands[name] = (cmd, daemon, log_file)
+        mode = getattr(self.config, "log_mode", "file")
+        log_f = None
+        if mode == "both" or (mode == "file" and daemon):
+            log_f = self._open_log(name, log_file or f"{name}.log")
         stdout = stderr = None
-        if daemon:
-            log_dir = self.config.log_dir if self.config else Path("/var/log/vpn")
-            try:
-                log_f = (Path(log_dir) / f"{name}.log").open("ab")
-                os.fchmod(log_f.fileno(), 0o640)
-                self._daemon_logs[name] = log_f
-                stdout = log_f
-                stderr = subprocess.STDOUT
-            except OSError:
-                stdout = subprocess.DEVNULL
-                stderr = subprocess.DEVNULL
+        if mode == "both":
+            # Read by _tee from the start: an unread pipe blocks the child.
+            stdout, stderr = subprocess.PIPE, subprocess.STDOUT
+        elif mode == "file" and daemon:
+            stdout = stderr = subprocess.DEVNULL
+            if log_f:
+                stdout, stderr = log_f, subprocess.STDOUT
         try:
             proc = subprocess.Popen(cmd, stdout=stdout, stderr=stderr)
-            self.processes[name] = proc
-            self.failed_starts.pop(name, None)
-            logger.info(f"{name} started", pid=proc.pid)
-            return proc
         except Exception as e:
             logger.error(f"Failed to start {name}: {e}")
             self.failed_starts[name] = str(e)
             return None
+        if proc.stdout:
+            tee = threading.Thread(target=_tee, args=(proc.stdout, log_f), daemon=True)
+            tee.start()
+            self._tees[name] = tee
+        self.processes[name] = proc
+        self.failed_starts.pop(name, None)
+        logger.info(f"{name} started", pid=proc.pid)
+        return proc
+
+    def _open_log(self, name: str, log_file: str) -> BinaryIO | None:
+        """Open a child's log for appending, or return None when that fails."""
+        previous = self._daemon_logs.pop(name, None)
+        if previous:
+            self.flush_output()
+            previous.close()
+        log_dir = self.config.log_dir if self.config else Path("/var/log/vpn")
+        try:
+            log_f = (Path(log_dir) / log_file).open("ab")
+            os.fchmod(log_f.fileno(), 0o640)
+        except OSError:
+            return None
+        self._daemon_logs[name] = log_f
+        return log_f
+
+    def flush_output(self, timeout: float = 1.0) -> None:
+        """Wait for what exited children wrote to reach stdout and the logs."""
+        deadline = time.monotonic() + timeout
+        for name, tee in self._tees.items():
+            proc = self.processes.get(name)
+            # A live child's pipe stays open, so only an exited one is joined.
+            if proc and proc.poll() is not None:
+                tee.join(max(0.0, deadline - time.monotonic()))
 
     def unhealthy(self) -> list[str]:
         """Names of children that failed to start or have since exited, sorted.
@@ -475,6 +590,7 @@ class ProcessManager:
                 if self._send(name, proc, signal.SIGKILL):
                     proc.wait()
 
+        self.flush_output()
         for log_f in self._daemon_logs.values():
             try:
                 log_f.close()
@@ -482,14 +598,3 @@ class ProcessManager:
                 pass
         logger.info("All processes stopped")
         sys.exit(exit_code)
-
-    def wait_for_main(self, name: str) -> int:
-        """Wait for main process to exit."""
-        proc = self.processes.get(name)
-        if not proc:
-            return 1
-        try:
-            return proc.wait()
-        except KeyboardInterrupt:
-            self.shutdown()
-            return 0

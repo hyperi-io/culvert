@@ -111,14 +111,11 @@ def _apply_log_mode(content: str, cfg, listener: str = "") -> str:
     prefix = f"{listener}: " if listener else ""
     match = _LOG_APPEND.search(content)
 
-    if cfg.log_mode == "stdout":
-        if match:
-            content = _LOG_APPEND.sub("# log-append disabled (stdout mode)", content)
-        logger.info(f"{prefix}Logging mode: stdout (K8s)")
-    elif cfg.log_mode == "both":
-        if not match:
-            content += f"\nlog-append {cfg.log_dir}/openvpn.log\n"
-        logger.info(f"{prefix}Logging mode: stdout + file")
+    if cfg.log_mode in ("stdout", "both"):
+        # OpenVPN writes to one place, so the supervisor takes its stdout and
+        # writes any file.
+        content = _LOG_APPEND.sub("# log-append disabled", content)
+        logger.info(f"{prefix}Logging mode: {cfg.log_mode}")
     else:
         target = match.group(1) if match else f"{cfg.log_dir}/openvpn.log"
         logger.info(f"{prefix}Logging mode: file ({target})")
@@ -348,30 +345,21 @@ def start_server(cfg, proc_manager) -> None:
             daemon=True,
         )
 
+    if cfg.udp_enabled:
+        proc_manager.start(
+            "openvpn-udp",
+            ["openvpn", "--config", str(cfg.server_conf)],
+            log_file="openvpn.log",
+        )
+
     # Listeners are all launched: flip started/ready only now, so the
     # liveness pgrep check and /readyz cannot report a server that has
     # not spawned its OpenVPN processes yet.
     from lib.health import mark_serving
 
-    # Start UDP listener (main process - we wait on this)
-    if cfg.udp_enabled:
-        proc_manager.start(
-            "openvpn-udp",
-            ["openvpn", "--config", str(cfg.server_conf)],
-            daemon=False,
-        )
-        start_oauth2(cfg, proc_manager)
-        mark_serving(proc_manager)
-        exit_code = proc_manager.wait_for_main("openvpn-udp")
-        if exit_code != 0:
-            logger.error(f"OpenVPN UDP exited with code {exit_code}")
-        proc_manager.shutdown(0 if exit_code == 0 else 1)
-    else:
-        # If UDP disabled, wait for signals
-        logger.info("UDP disabled, running with HTTPS/TCP listeners only")
-        start_oauth2(cfg, proc_manager)
-        mark_serving(proc_manager)
-        proc_manager.wait_for_signals()
+    start_oauth2(cfg, proc_manager)
+    mark_serving(proc_manager)
+    proc_manager.supervise()
 
 
 CLIENTS_DIR = Path("/etc/vpn/clients")

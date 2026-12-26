@@ -14,6 +14,7 @@ ordinary HTTPS session and gets out of networks that only permit web traffic.
 """
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -63,6 +64,10 @@ def configure_stunnel(cfg) -> None:
     }
 
     generate_config(template, cfg.stunnel_conf, variables)
+    if cfg.log_mode != "file":
+        # In the foreground it logs to stderr too, which the supervisor takes.
+        content = cfg.stunnel_conf.read_text()
+        cfg.stunnel_conf.write_text(re.sub(r"(?m)^output\s*=.*\n", "", content))
 
     # Create the stunnel log writable by the dropped-privilege stunnel user.
     # Match the logrotate target (0640 nobody nogroup) rather than leaving it

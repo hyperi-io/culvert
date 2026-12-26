@@ -120,6 +120,7 @@ def run_server(cfg: Config) -> None:
             otel_insecure=cfg.otel_insecure,
             pki_dir=str(cfg.pki_dir),
             crl_source=crl_source(cfg),
+            child_restarts=proc_manager.restarts,
         )
     start_observability(cfg.metrics_addr, metrics)
 
@@ -143,15 +144,15 @@ def run_server(cfg: Config) -> None:
             tls_key=cfg.client_download_tls_key,
         )
 
-    # Start VPN processes (blocks). start_server flips started/ready once
-    # its listeners are launched. In WireGuard-only mode the kernel
-    # interface is up at this point, so flip here before waiting.
+    # Start VPN processes, then supervise them (blocks). start_server flips
+    # started/ready once its listeners are launched. In WireGuard-only mode the
+    # kernel interface is up at this point, so flip here.
     if cfg.protocol in ("openvpn", "both"):
         start_server(cfg, proc_manager)
     else:
-        logger.info("WireGuard-only mode -- waiting for signals")
+        logger.info("WireGuard-only mode")
         mark_serving(proc_manager)
-        proc_manager.wait_for_signals()
+        proc_manager.supervise()
 
 
 def main() -> None:

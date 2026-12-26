@@ -1003,6 +1003,11 @@ class Config:
         if self.key_type not in ("ec", "rsa"):
             errors.append(f"CULVERT_KEY_TYPE='{self.key_type}' must be 'ec' or 'rsa'")
 
+        if self.log_mode not in ("file", "stdout", "both"):
+            errors.append(
+                f"CULVERT_LOG_MODE='{self.log_mode}' must be file, stdout, or both"
+            )
+
         # Protocol
         if self.protocol not in ("openvpn", "wireguard", "both"):
             errors.append(

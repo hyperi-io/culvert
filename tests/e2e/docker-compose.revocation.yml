@@ -76,6 +76,7 @@ services:
     environment:
       # The tests start a TCP-only server from this file too.
       CULVERT_PROTOCOL: ${CULVERT_E2E_PROTOCOL:-both}
+      CULVERT_LOG_MODE: ${CULVERT_E2E_LOG_MODE:-file}
       CULVERT_UDP_ENABLED: ${CULVERT_E2E_UDP:-true}
       CULVERT_TCP_ENABLED: ${CULVERT_E2E_TCP:-false}
       CULVERT_SERVER_CN: server

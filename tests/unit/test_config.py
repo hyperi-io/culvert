@@ -1210,6 +1210,11 @@ class TestServerSettingValidation:
                 {"CULVERT_PKI_MODE": "vault"}, "CULVERT_PKI_MODE='vault'", id="pki-mode"
             ),
             pytest.param(
+                {"CULVERT_LOG_MODE": "syslog"},
+                "CULVERT_LOG_MODE='syslog'",
+                id="log-mode",
+            ),
+            pytest.param(
                 {"CULVERT_UDP_ENABLED": "false"},
                 "At least one OpenVPN listener must be enabled",
                 id="no-listener",

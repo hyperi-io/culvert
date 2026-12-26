@@ -6,13 +6,13 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-import signal
 import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import lib.openvpn as openvpn_mod
+import lib.process
 import pytest
 from lib.config import Config
 from lib.openvpn import (
@@ -405,10 +405,11 @@ class TestShippedListenerRender:
         assert "port 11941" in self._render("tcp", cfg)
         assert "port 11942" in self._render("https", cfg)
 
+    @pytest.mark.parametrize("mode", ["stdout", "both"])
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
-    def test_stdout_log_mode_reaches_every_listener(self, server_dir, listener):
+    def test_stdout_log_mode_reaches_every_listener(self, server_dir, listener, mode):
         """A listener still logging to a file hides its failure inside the pod."""
-        rendered = self._render(listener, self._cfg(server_dir, log_mode="stdout"))
+        rendered = self._render(listener, self._cfg(server_dir, log_mode=mode))
         active = [
             line for line in rendered.splitlines() if line.startswith("log-append")
         ]
@@ -418,20 +419,6 @@ class TestShippedListenerRender:
     def test_file_log_mode_keeps_each_listeners_own_log(self, server_dir, listener):
         rendered = self._render(listener, self._cfg(server_dir, log_mode="file"))
         assert "\nlog-append /var/log/vpn/openvpn" in rendered
-
-    def test_both_log_mode_adds_a_file_log_when_the_template_has_none(self, tmp_path):
-        server = tmp_path / "server"
-        server.mkdir()
-        (server / "server.conf.template").write_text("port ${OPENVPN_UDP_PORT}\n")
-        cfg = Config(
-            server_conf=server / "server.conf",
-            log_mode="both",
-            log_dir=tmp_path / "log",
-        )
-        configure_server_udp(cfg)
-        assert f"log-append {tmp_path / 'log'}/openvpn.log" in (
-            cfg.server_conf.read_text(encoding="utf-8")
-        )
 
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
     def test_common_options_reach_every_listener(self, server_dir, listener):
@@ -471,7 +458,7 @@ class TestStartServerReadiness:
     """start_server reports ready only when every listener it needs is running."""
 
     class StoppedError(Exception):
-        """Raised in place of signal.pause() so the test regains control."""
+        """Raised in place of the supervisor's wait so the test regains control."""
 
     @pytest.fixture
     def serving(self, manager, tmp_path, monkeypatch):
@@ -480,16 +467,18 @@ class TestStartServerReadiness:
 
         from lib.health import health
 
-        def pause():
+        def waited(_seconds):
             raise self.StoppedError
 
         real_start = manager.start
         monkeypatch.setattr(
             manager,
             "start",
-            lambda name, cmd, daemon=False: real_start(name, ["sleep", "30"], daemon),
+            lambda name, cmd, daemon=False, log_file="": real_start(
+                name, ["sleep", "30"], daemon
+            ),
         )
-        monkeypatch.setattr(signal, "pause", pause)
+        monkeypatch.setattr(lib.process.time, "sleep", waited)
         monkeypatch.setattr(Path, "mkdir", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(openvpn_mod, "SERIALS_DIR", tmp_path)
         health.set_started(False)
@@ -530,16 +519,16 @@ class TestStartServerReadiness:
     def test_a_handled_signal_leaves_the_server_waiting(
         self, serving, manager, monkeypatch
     ):
-        """pause() returns after a SIGHUP, and returning here ends the container."""
+        """A wait returns after a SIGHUP, and returning here ends the container."""
         cfg, _ = serving
         cfg.stunnel_conf.write_text("cert = x")
         handled = iter(["SIGHUP"])
 
-        def pause():
+        def waited(_seconds):
             if next(handled, None) is None:
                 raise self.StoppedError
 
-        monkeypatch.setattr(signal, "pause", pause)
+        monkeypatch.setattr(lib.process.time, "sleep", waited)
 
         with pytest.raises(self.StoppedError):
             openvpn_mod.start_server(cfg, manager)
