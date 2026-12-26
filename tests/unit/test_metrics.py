@@ -53,6 +53,8 @@ VPN_FAMILIES = {
     "vpn_connected_clients": {"listener", "protocol"},
     "vpn_connected_clients_total": set(),
     "vpn_connection_utilisation": set(),
+    "vpn_crl_fetch_failures_total": {"source"},
+    "vpn_crl_next_update_timestamp_seconds": {"source"},
     "vpn_crl_seconds_until_expiry": set(),
     "vpn_max_clients": set(),
     "vpn_openvpn_up": set(),
@@ -399,6 +401,39 @@ class TestCrlExpiryGauge:
         assert value is not None, "gauge missing from the scrape"
         assert 59.9 < value / 86400 < 60.1
 
+    def test_the_next_update_and_failed_fetches_name_their_source(
+        self, tmp_path, write_crl, monkeypatch
+    ):
+        from datetime import UTC, datetime, timedelta
+
+        import lib.pki
+        from lib import metrics as m
+
+        monkeypatch.setattr(lib.pki, "crl_fetch", lib.pki.CrlFetch())
+        next_update = datetime.now(UTC).replace(microsecond=0) + timedelta(days=60)
+        write_crl(tmp_path / "crl.pem", next_update)
+
+        adapter = m.init_metrics(
+            max_clients=10,
+            protocol="openvpn",
+            pki_dir=str(tmp_path),
+            crl_source="openbao",
+        )
+
+        def sample(family: str) -> float:
+            for line in adapter.get_metrics().decode().splitlines():
+                if line.startswith(f'{family}{{source="openbao"}} '):
+                    return float(line.split()[1])
+            raise AssertionError(f"{family} is missing from the scrape")
+
+        assert sample("vpn_crl_next_update_timestamp_seconds") == pytest.approx(
+            next_update.timestamp()
+        )
+        assert sample("vpn_crl_fetch_failures_total") == 0
+        lib.pki.crl_fetch.record(False, "openbao")
+        lib.pki.crl_fetch.record(False, "openbao")
+        assert sample("vpn_crl_fetch_failures_total") == 2
+
     def test_absent_pki_dir_does_not_break_the_scrape(self):
         """No pki_dir configured must not raise on update."""
         from lib import metrics as m
@@ -643,6 +678,8 @@ m.update_metrics()
 m._c_bytes_rx.inc(1)
 m._c_bytes_tx.inc(1)
 m._gauge_set(m._g_crl_expiry, 1)
+m._gauge_set(m._g_crl_next_update, 1, source="local")
+m._c_crl_fetch_failures.labels(source="local").inc(1)
 
 result = {"vpn": collect(vpn_reader), "runtime": None}
 runtime_provider = getattr(m, "_runtime_provider", None)

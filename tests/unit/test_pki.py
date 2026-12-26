@@ -714,6 +714,70 @@ class TestCrlRefresh:
         assert sum("Refreshing CRL..." in line for line in lines) == 2
         assert (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
 
+    def test_a_failed_fetch_is_retried_in_minutes_and_said_once(
+        self, crl_env, material, write_crl, manager, lines, monkeypatch
+    ):
+        """The next scheduled fetch is a day away, too long for a revocation."""
+        import lib.pki
+
+        cfg, pki, src = crl_env
+        monkeypatch.setattr(lib.pki, "crl_fetch", lib.pki.CrlFetch())
+        monkeypatch.setattr(lib.pki, "CRL_RETRY_FIRST_SECONDS", 0.05)
+        (src / "crl.pem").unlink()
+        # The start takes the certificates and finds no list.
+        assert lib.pki.fetch_external_pki(cfg)
+        next_update = datetime.now(UTC) + timedelta(days=30)
+
+        def publish(look):
+            if look == 3:
+                write_crl(
+                    src / "crl.pem", next_update, issuer=material.ca, revoked=[4242]
+                )
+
+        done = self._looks(manager, 4, at_each=publish)
+
+        lib.pki.start_crl_refresh(cfg, manager, interval_hours=1, poll_seconds=0)
+
+        assert done.wait(timeout=30), "nothing was retried"
+        assert (pki / "crl.pem").read_bytes() == (src / "crl.pem").read_bytes()
+        # The start and three retries failed, the fourth did not.
+        assert lib.pki.crl_fetch.failures == 4
+        assert lib.pki.crl_fetch.failing is False
+        errors = [ln for ln in lines if ln.startswith("ERROR")]
+        assert len(errors) == 1 and "CRL could not be fetched" in errors[0], lines
+        assert sum("CRL fetch works again" in ln for ln in lines) == 1
+
+    def test_the_expiry_is_still_said_through_a_long_outage(
+        self, crl_env, manager, monkeypatch
+    ):
+        """The list on disk can run out while the provider is away."""
+        import lib.pki
+
+        cfg, _pki, src = crl_env
+        monkeypatch.setattr(lib.pki, "crl_fetch", lib.pki.CrlFetch())
+        monkeypatch.setattr(lib.pki, "CRL_RETRY_FIRST_SECONDS", 0.05)
+        said = []
+        monkeypatch.setattr(lib.pki, "log_crl_expiry", said.append)
+        (src / "crl.pem").unlink()
+        assert lib.pki.fetch_external_pki(cfg)
+        done = self._looks(manager, 6)
+
+        # A quarter of a second stands for the day between scheduled fetches.
+        lib.pki.start_crl_refresh(cfg, manager, interval_hours=0.25 / 3600)
+
+        assert done.wait(timeout=30), "nothing was retried"
+        # Once at the start of the refresh, then again at the scheduled pace.
+        assert 2 <= len(said) < 6
+
+    @pytest.mark.parametrize(
+        ("failures", "seconds"),
+        [(1, 60), (2, 120), (3, 240), (4, 480), (5, 900), (40, 900)],
+    )
+    def test_the_wait_doubles_up_to_a_quarter_hour(self, failures, seconds):
+        from lib.pki import crl_retry_seconds
+
+        assert crl_retry_seconds(failures) == seconds
+
     def test_an_openssl_that_cannot_run_does_not_end_the_checks(
         self, crl_env, material, manager, monkeypatch, tmp_path
     ):

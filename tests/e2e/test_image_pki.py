@@ -141,6 +141,52 @@ class TestSignatureDigest:
 
 
 @pytest.mark.usefixtures("kernel")
+class TestCrlReadableByOpenVpn:
+    """OpenVPN reads the list again as nobody, at every handshake."""
+
+    DIR = "/tmp/shared/outer/pki"
+    CHECK = (
+        "from pathlib import Path\n"
+        "from lib.pki import ensure_crl_readable\n"
+        f"cfg.pki_dir = Path('{DIR}')\n"
+        "ensure_crl_readable(cfg)"
+    )
+    AS_NOBODY = "setpriv --reuid=nobody --regid=nogroup --clear-groups test -r"
+
+    @pytest.mark.parametrize(
+        ("broken", "starts", "mode"),
+        [
+            pytest.param("true", True, "755", id="readable"),
+            pytest.param(f"chmod 700 {DIR}", True, "711", id="its-directory"),
+            pytest.param(f"chmod 700 {DIR}/..", False, "755", id="a-parent"),
+            pytest.param(f"chmod 600 {DIR}/crl.pem", False, "755", id="the-file"),
+            pytest.param(
+                f"chown 1000 {DIR} && chmod 700 {DIR}",
+                False,
+                "700",
+                id="another-owners",
+            ),
+        ],
+    )
+    def test_the_server_starts_only_when_it_can(self, broken, starts, mode):
+        shell(
+            NET,
+            f"mkdir -p {self.DIR} && chmod 755 /tmp/shared /tmp/shared/outer {self.DIR}"
+            f" && echo list > {self.DIR}/crl.pem && chmod 644 {self.DIR}/crl.pem"
+            f" && {broken}",
+        )
+
+        done = python(self.CHECK, SERVER, check=False)
+
+        assert (done.returncode == 0) is starts, done.stdout + done.stderr
+        # A refusal names the reason, not just a crash.
+        assert ("cannot read" in done.stdout + done.stderr) is not starts
+        assert shell(NET, f"stat -c %a {self.DIR}").stdout.strip() == mode
+        readable = shell(NET, f"{self.AS_NOBODY} {self.DIR}/crl.pem", check=False)
+        assert (readable.returncode == 0) is starts
+
+
+@pytest.mark.usefixtures("kernel")
 def test_the_wireguard_tools_sit_where_no_host_profile_attaches():
     """A host's AppArmor profiles attach by /usr/bin and deny /etc/vpn."""
     found = shell(NET, "command -v wg wg-quick").stdout.split()

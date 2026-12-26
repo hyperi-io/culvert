@@ -34,10 +34,14 @@ class TestMainValidatesBeforeRun:
         )
         monkeypatch.setattr(cfg, "validate", lambda: calls.append("validate"))
         monkeypatch.setattr(entrypoint, "run_server", lambda c: calls.append("run"))
+        monkeypatch.setattr(
+            entrypoint, "remove_leftover_interface", lambda c: calls.append("clear")
+        )
         monkeypatch.setattr("sys.argv", ["entrypoint", "server"])
 
         entrypoint.main()
-        assert calls == ["validate", "run"]
+        # A start that fails validation must not leave an old interface serving.
+        assert calls == ["clear", "validate", "run"]
 
 
 class TestValidateIPv4:

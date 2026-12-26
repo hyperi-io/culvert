@@ -90,7 +90,11 @@ One listener (`CULVERT_METRICS_ADDR`, default `0.0.0.0:9090`) serves `/livez`, `
 
 A chart deploy that sets `CULVERT_METRICS_ENABLED=false` also sets the scalo-service value `telemetry.prometheus.scrape: false`. The pod then carries no `prometheus.io` annotations, so no collector scrapes a `/metrics` that answers 404 and records `up=0`.
 
-Two metrics earn an alert. `vpn_crl_seconds_until_expiry` goes negative once the CRL expires, and OpenVPN then rejects every client, valid ones included, with `certificate expired`. The auto-refresh keeps it topped up, so a falling value means the refresh is failing. A refresh that does not rewrite the CRL logs a warning, one that raises logs `CRL refresh error` at error, and under 7 days of CRL life left logs at error. `vpn_wireguard_endpoint_flaps_total{peer}` counts a peer's endpoint returning to an address it left within 10 minutes: a roaming phone moves once and stays, and a key loaded on two devices makes them take turns. Culvert logs a warning naming the peer and both addresses.
+Alert on three metrics. `vpn_crl_seconds_until_expiry` goes negative once the CRL expires, and OpenVPN then rejects every client, valid ones included, with `certificate expired`. The auto-refresh keeps it topped up, so a falling value means the refresh is failing. A refresh that doesn't rewrite the CRL logs a warning, and under 7 days of CRL life left logs at error.
+
+With the CRL in OpenBao or AWS, alert on any increase of `vpn_crl_fetch_failures_total{source}`: a revocation made during the outage doesn't apply until a fetch succeeds. A failed fetch is retried after 1 minute, doubling to 15, and logs one error an outage and one line on recovery. `vpn_crl_next_update_timestamp_seconds{source}` gives the time the list in use runs out.
+
+`vpn_wireguard_endpoint_flaps_total{peer}` counts a peer's endpoint returning to an address it left within 10 minutes: a roaming phone moves once and stays, and a key loaded on two devices makes them take turns. Culvert logs a warning naming the peer and both addresses.
 
 ## Documentation, help and licence
 

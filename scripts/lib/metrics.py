@@ -267,7 +267,12 @@ _c_bytes_tx = None
 _g_utilisation = None
 _g_max_clients = None
 _g_crl_expiry = None
+_g_crl_next_update = None
+_c_crl_fetch_failures = None
 _c_wg_endpoint_flaps = None
+# Where the CRL comes from, and how many of its failed fetches are counted.
+_crl_source: str = ""
+_crl_failures_seen = 0
 
 # The MeterProvider pushing the runtime families, None unless OTel push is on.
 _runtime_provider = None
@@ -515,6 +520,7 @@ def _init_metrics(
     global _g_connected, _g_connected_total
     global _c_bytes_rx, _c_bytes_tx
     global _g_utilisation, _g_max_clients, _g_crl_expiry, _c_wg_endpoint_flaps
+    global _g_crl_next_update, _c_crl_fetch_failures, _crl_failures_seen
 
     version, commit = _build_identity(BUILD_INFO_DIR)
     backend = "prometheus"
@@ -599,6 +605,17 @@ def _init_metrics(
         "vpn_crl_seconds_until_expiry",
         "Seconds until the CRL nextUpdate, negative once it has passed",
     )
+    _g_crl_next_update = _mgr.gauge(
+        "vpn_crl_next_update_timestamp_seconds",
+        "The CRL nextUpdate as Unix time, by where the CRL comes from",
+        labels=["source"],
+    )
+    _c_crl_fetch_failures = _mgr.counter(
+        "vpn_crl_fetch_failures_total",
+        "Failed fetches of the CRL from the secrets provider",
+        labels=["source"],
+    )
+    _crl_failures_seen = 0
     # Two devices sharing one WireGuard key take turns as the peer's endpoint.
     _c_wg_endpoint_flaps = _mgr.counter(
         "vpn_wireguard_endpoint_flaps_total",
@@ -632,6 +649,21 @@ def update_metrics() -> None:
         _update_metrics_locked()
 
 
+def _advance_crl_failures() -> None:
+    """Bring the failed-fetch counter up to the record, serving 0 before any."""
+    global _crl_failures_seen
+    if _c_crl_fetch_failures is None or not _crl_source:
+        return
+    from lib.pki import crl_fetch
+
+    total = crl_fetch.failures
+    try:
+        _c_crl_fetch_failures.labels(source=_crl_source).inc(total - _crl_failures_seen)
+        _crl_failures_seen = total
+    except Exception as e:
+        logger.debug(f"Counter update failed: {e}")
+
+
 def _update_metrics_locked() -> None:
     total_clients = 0
     total_rx = 0
@@ -644,11 +676,17 @@ def _update_metrics_locked() -> None:
         _gauge_set(_g_openvpn_up, 1 if _check_openvpn() else 0)
 
         if _pki_dir:
-            from lib.pki import crl_seconds_until_expiry
+            from lib.pki import crl_next_update_time, crl_seconds_until_expiry
 
             remaining = crl_seconds_until_expiry(_pki_dir)
             if remaining is not None:
                 _gauge_set(_g_crl_expiry, remaining)
+            next_update = crl_next_update_time(_pki_dir)
+            if next_update is not None and _crl_source:
+                _gauge_set(
+                    _g_crl_next_update, next_update.timestamp(), source=_crl_source
+                )
+        _advance_crl_failures()
 
         for status_file, listener_name in OPENVPN_STATUS_FILES.items():
             status = collect_openvpn_status(status_file, listener_name)
@@ -745,6 +783,7 @@ def init_metrics(
     otel_protocol: str = "grpc",
     otel_insecure: bool = False,
     pki_dir: str = "",
+    crl_source: str = "",
 ) -> ScrapeAdapter:
     """Initialise metrics collection.
 
@@ -752,12 +791,15 @@ def init_metrics(
     background update loop, and returns the adapter the observability
     port serves /metrics from.
 
-    pki_dir enables the CRL expiry gauge, and empty leaves it unreported.
+    pki_dir enables the CRL gauges, and empty leaves them unreported.
+    crl_source labels where the CRL comes from, and enables the failed-fetch
+    counter.
     """
-    global _max_clients, _protocol, _pki_dir
+    global _max_clients, _protocol, _pki_dir, _crl_source
     _max_clients = max_clients
     _protocol = protocol
     _pki_dir = pki_dir
+    _crl_source = crl_source
 
     _init_metrics(
         "culvert",

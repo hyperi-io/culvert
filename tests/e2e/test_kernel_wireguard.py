@@ -172,6 +172,39 @@ print(json.dumps({
         }
 
 
+class TestLeftoverInterface:
+    """A wg0 an earlier run left goes before the server starts on its namespace."""
+
+    @pytest.mark.parametrize(
+        ("protocol", "ran_wireguard", "removed"),
+        [
+            pytest.param("wireguard", False, True, id="wireguard"),
+            pytest.param("both", False, True, id="both"),
+            pytest.param("openvpn", True, True, id="switched-to-openvpn"),
+            # Culvert never made it, as on a host's own network.
+            pytest.param("openvpn", False, False, id="not-ours"),
+        ],
+    )
+    def test_only_a_wg0_culvert_may_have_made_goes(
+        self, protocol, ran_wireguard, removed
+    ):
+        setup = "ip link add wg0 type wireguard"
+        if ran_wireguard:
+            setup += (
+                " && mkdir -p /etc/vpn/pki/wireguard"
+                " && touch /etc/vpn/pki/wireguard/server_private.key"
+            )
+        shell(NET, setup)
+
+        python(
+            "wireguard.remove_leftover_interface(cfg)",
+            {**WIREGUARD, "CULVERT_PROTOCOL": protocol},
+        )
+
+        kept = shell(NET, "ip link show wg0", check=False).returncode == 0
+        assert kept is not removed
+
+
 class TestSharedIdentity:
     """A changed peers file reaches the running interface, a bad one does not."""
 

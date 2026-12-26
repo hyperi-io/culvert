@@ -133,9 +133,10 @@ sign-in bound, so it skips the comparison.
 for the client on each listener's management socket, and removes the client's
 files. A socket it can't reach is a warning, not a failure: the server's own
 check, every `CULVERT_CRL_POLL_SECONDS` (60), ends that session or restarts
-the listener, so read the output. The server enforces the CRL, so the revoked
-device can't reconnect - independent of whether the person can still log in
-to the IdP. Each gate stands alone:
+the listener, so read the output. OpenVPN reads the CRL again as `nobody` at
+each handshake, so the server makes its PKI directory searchable at start or
+doesn't start. The revoked device then can't reconnect - independent of
+whether the person can still log in to the IdP. Each gate stands alone:
 revoke the cert to kill the device, disable the IdP account or drop the
 group membership to kill the person.
 
@@ -150,7 +151,7 @@ section of [.env.example](../.env.example).
 
 In external mode the server holds no CA key, so `revoke-client` and `generate-client` can't revoke or sign an OpenVPN certificate. Issue and revoke at your CA. Place the issued pair at `pki/issued/jsmith.crt` and `pki/private/jsmith.key`, then run `generate-client --config-only --name jsmith` for the client files.
 
-A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`. A mounted file applies within `CULVERT_CRL_POLL_SECONDS` (60). OpenBao and AWS apply it at the next refresh, every `CULVERT_CRL_REFRESH_HOURS` (24), so run `update-crl` in the container to apply it at once.
+A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`. A mounted file applies within `CULVERT_CRL_POLL_SECONDS` (60). OpenBao and AWS apply it at the next refresh, every `CULVERT_CRL_REFRESH_HOURS` (24), so run `update-crl` in the container to apply it at once. A failed fetch is retried within minutes.
 
 Connected clients can't reach each other, and `CULVERT_CLIENT_ISOLATION=false` lets them.
 

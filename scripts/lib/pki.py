@@ -19,6 +19,7 @@ import math
 import os
 import random
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,98 @@ def checks_crl(cfg) -> bool:
     if cfg.pki_mode != "external" or cfg.secrets_crl_path:
         return True
     return (cfg.pki_dir / "crl.pem").exists()
+
+
+def _openvpn_can_read(path: Path) -> bool:
+    """Whether the user OpenVPN drops to can read path, asked as that user."""
+    # The user and group every server template names.
+    asked = subprocess.run(
+        ["test", "-r", str(path)], user="nobody", group="nogroup", extra_groups=[]
+    )
+    return asked.returncode == 0
+
+
+def ensure_crl_readable(cfg) -> None:
+    """Make sure OpenVPN can still read the CRL after it drops privileges.
+
+    It reads the list again at each handshake, so one it can't reach would leave
+    a later revocation out. Exits when that can't be repaired.
+    """
+    crl = cfg.pki_dir / "crl.pem"
+    if not checks_crl(cfg) or not crl.exists() or _openvpn_can_read(crl):
+        return
+    try:
+        directory = cfg.pki_dir.stat()
+        # Search permission alone, and only on a directory this server owns.
+        if directory.st_uid == os.geteuid():
+            cfg.pki_dir.chmod(stat.S_IMODE(directory.st_mode) | 0o011)
+    except OSError as exc:
+        logger.warning(f"Could not change the mode of {cfg.pki_dir}: {exc}")
+    if _openvpn_can_read(crl):
+        logger.warning(f"Made {cfg.pki_dir} searchable, so OpenVPN can read the CRL")
+        return
+    logger.error(
+        f"OpenVPN runs as nobody and cannot read {crl}, so a later revocation"
+        " would not apply. Give nobody search permission on each directory above"
+        " the file and read permission on the file."
+    )
+    sys.exit(1)
+
+
+class CrlFetch:
+    """What the provider fetches of the CRL have done, for the log and metrics."""
+
+    def __init__(self) -> None:
+        """Start with nothing fetched and nothing failed."""
+        self.failures = 0
+        # Failures since the last success, which spaces the retries.
+        self.streak = 0
+
+    @property
+    def failing(self) -> bool:
+        """Whether the last fetch failed."""
+        return self.streak > 0
+
+    def record(self, ok: bool, source: str) -> None:
+        """Count one fetch, logging when an outage starts and when it ends."""
+        if ok:
+            if self.streak:
+                logger.info("CRL fetch works again")
+            self.streak = 0
+            return
+        self.failures += 1
+        self.streak += 1
+        if self.streak == 1:
+            logger.error(
+                f"The CRL could not be fetched from the {source} provider, so a"
+                " later revocation doesn't apply until a fetch succeeds"
+            )
+
+
+# One record a process: the start's fetch and the refresh loop both write it.
+crl_fetch = CrlFetch()
+
+# A failed fetch is tried again after a minute, doubling to a quarter hour.
+CRL_RETRY_FIRST_SECONDS = 60
+CRL_RETRY_MAX_SECONDS = 900
+
+
+def crl_retry_seconds(failures: int) -> float:
+    """Seconds to wait after this many failed fetches in a row."""
+    return min(CRL_RETRY_FIRST_SECONDS * 2 ** (failures - 1), CRL_RETRY_MAX_SECONDS)
+
+
+def crl_source(cfg) -> str:
+    """Name where the CRL comes from: local, the secrets provider, or disk."""
+    if cfg.pki_mode != "external":
+        return "local"
+    return cfg.secrets_provider if cfg.secrets_crl_path else "disk"
+
+
+def _record_start_fetch(cfg, ok: bool) -> None:
+    """Record the CRL's part of the fetch a start makes, where one is configured."""
+    if cfg.secrets_crl_path:
+        crl_fetch.record(ok, cfg.secrets_provider)
 
 
 # ---------------------------------------------------------------------------
@@ -311,6 +404,7 @@ def fetch_external_pki(cfg) -> bool:
     with secrets_manager(cfg) as manager:
         if not check_provider(manager, provider_name):
             logger.warning(f"Provider '{provider_name}' is unreachable")
+            _record_start_fetch(cfg, False)
             return False
 
         wanted = {
@@ -358,6 +452,7 @@ def fetch_external_pki(cfg) -> bool:
             logger.error(
                 f"Not writing any fetched PKI material: missing {', '.join(missing)}"
             )
+            _record_start_fetch(cfg, False)
             return False
         if "CRL" in fetched and fetched["CRL"] is None:
             logger.warning("CRL could not be fetched, keeping the one on disk")
@@ -376,6 +471,7 @@ def fetch_external_pki(cfg) -> bool:
             logger.error(
                 "Not writing any fetched PKI material, keeping what is on disk"
             )
+            _record_start_fetch(cfg, False)
             return False
 
         # Only a set that passed together is written, so the files on disk are
@@ -386,6 +482,7 @@ def fetch_external_pki(cfg) -> bool:
             dest.parent.mkdir(parents=True, exist_ok=True)
             write_file_atomic(dest, data, perms)
             logger.info(f"  {name}: written to {dest}")
+        _record_start_fetch(cfg, "CRL" in material)
         return True
 
 
@@ -572,8 +669,8 @@ def crl_next_update(pki_dir) -> str | None:
     return None
 
 
-def crl_seconds_until_expiry(pki_dir) -> float | None:
-    """Seconds until the CRL's nextUpdate, negative once it has passed.
+def crl_next_update_time(pki_dir) -> datetime | None:
+    """Return the CRL's nextUpdate as a time.
 
     None when there is no CRL, or openssl cannot read the one there is.
     """
@@ -588,7 +685,18 @@ def crl_seconds_until_expiry(pki_dir) -> float | None:
     except ValueError:
         logger.warning(f"Could not parse CRL nextUpdate: {stamp}")
         return None
-    return (expiry.replace(tzinfo=UTC) - datetime.now(UTC)).total_seconds()
+    return expiry.replace(tzinfo=UTC)
+
+
+def crl_seconds_until_expiry(pki_dir) -> float | None:
+    """Seconds until the CRL's nextUpdate, negative once it has passed.
+
+    None when there is no CRL, or openssl cannot read the one there is.
+    """
+    expiry = crl_next_update_time(pki_dir)
+    if expiry is None:
+        return None
+    return (expiry - datetime.now(UTC)).total_seconds()
 
 
 def revoked_serials(pki_dir) -> frozenset[str]:
@@ -677,7 +785,8 @@ def refetch_external_crl(cfg) -> bool:
             return False
         # A CRL the running CA did not sign makes OpenVPN refuse every client.
         if problem := crl_problem(crl, cfg.pki_dir / "ca.crt"):
-            logger.error(f"Fetched CRL rejected, keeping the one on disk: {problem}")
+            # A warning, because the refresh loop logs the outage once at error.
+            logger.warning(f"Fetched CRL rejected, keeping the one on disk: {problem}")
             return False
         write_file_atomic(cfg.pki_dir / "crl.pem", crl, 0o644)
         return True
@@ -734,12 +843,11 @@ def start_crl_refresh(
         return
     refresh, how = refresher or (None, "read from disk")
 
-    polling = (
-        refresh is not None
-        and poll_seconds > 0
-        and cfg.pki_mode == "external"
-        and cfg.secrets_provider == "file"
-    )
+    from_provider = refresh is not None and cfg.pki_mode == "external"
+    polling = from_provider and poll_seconds > 0 and cfg.secrets_provider == "file"
+    # A failed fetch is tried again long before the next scheduled one. A polled
+    # file has its own retry below.
+    retries = from_provider and not polling and interval_hours > 0
 
     def refresh_once() -> bool:
         """Refresh the CRL, and return False when it could not be applied."""
@@ -750,7 +858,11 @@ def start_crl_refresh(
         try:
             done = refresh(cfg)
         except Exception as e:
-            logger.error(f"CRL refresh error: {e}")
+            # A provider outage is logged once at error, by its record.
+            log = logger.warning if from_provider else logger.error
+            log(f"CRL refresh error: {e}")
+        if from_provider:
+            crl_fetch.record(done, cfg.secrets_provider)
         if done:
             logger.info("CRL refreshed successfully")
         else:
@@ -762,13 +874,21 @@ def start_crl_refresh(
     if poll_seconds > 0:
         step = min(poll_seconds, interval_seconds)
 
+    def next_retry() -> float:
+        wait = min(crl_retry_seconds(crl_fetch.streak), interval_seconds)
+        return _time.monotonic() + wait
+
     def refresh_loop():
         # Compared with the last file tried, so a rejected CRL is logged once.
         tried = read_or_none(cfg.pki_dir / "crl.pem")
         retry = False
         due = _time.monotonic() + interval_seconds
+        if retries and crl_fetch.failing:
+            due = next_retry()
+        # When the CRL's expiry was last logged.
+        said = _time.monotonic()
         while True:
-            _time.sleep(step)
+            _time.sleep(max(min(step, due - _time.monotonic()), 0))
             if proc_manager.shutdown_requested:
                 break
             # A check that raises must not end the thread and the ones after it.
@@ -782,6 +902,8 @@ def start_crl_refresh(
                 if changed or retry or _time.monotonic() >= due:
                     due = _time.monotonic() + interval_seconds
                     done = refresh_once()
+                    if retries and not done:
+                        due = next_retry()
                     # A good CRL that did not land is tried at the next poll, and
                     # a bad one waits for the file to change.
                     retry = bool(
@@ -789,8 +911,12 @@ def start_crl_refresh(
                         and not done
                         and not crl_problem(found, cfg.pki_dir / "ca.crt")
                     )
-                    # A failing refresh is an outage once nextUpdate passes.
-                    log_crl_expiry(cfg)
+                    # A failing refresh is an outage once nextUpdate passes, so
+                    # through one it is said at the scheduled pace, not each retry.
+                    waited = _time.monotonic() - said
+                    if done or crl_fetch.streak <= 1 or waited >= interval_seconds:
+                        said = _time.monotonic()
+                        log_crl_expiry(cfg)
             except Exception as e:
                 logger.error(f"CRL check error: {e}")
             # At every look, so a session that outlived a refresh is found.

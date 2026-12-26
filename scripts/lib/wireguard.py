@@ -679,6 +679,37 @@ def sync_running_interface(conf_path: Path) -> bool:
     return True
 
 
+def remove_leftover_interface(cfg) -> None:
+    """Delete a wg0 an earlier run left, before this run serves anything.
+
+    A network namespace can outlive the server, as a pod's does, and the kernel
+    goes on serving the old interface's peers. Exits when it can't be removed.
+    """
+    # Another wg0 is left alone unless this server runs WireGuard or has run it.
+    own = cfg.pki_dir / "wireguard"
+    if cfg.protocol not in ("wireguard", "both") and not any(
+        (own / name).exists() for name in ("server_private.key", "shared/server.key")
+    ):
+        return
+    try:
+        shown = subprocess.run(["wg", "show", "wg0"], capture_output=True)
+    except FileNotFoundError:
+        return
+    if shown.returncode != 0:
+        return
+    logger.warning("Removing the wg0 interface an earlier run left behind")
+    removed = subprocess.run(
+        ["ip", "link", "del", "dev", "wg0"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if removed.returncode != 0:
+        logger.error(f"Could not remove wg0: {removed.stderr.strip()}")
+        sys.exit(1)
+
+
 def start_wireguard(cfg) -> None:
     """Start the WireGuard interface using wg-quick."""
     logger.info(f"Starting WireGuard on port {cfg.wg_port}")

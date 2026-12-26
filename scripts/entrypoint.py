@@ -43,7 +43,7 @@ from lib.openvpn import (
     configure_server_udp,
     start_server,
 )
-from lib.pki import init_pki, start_crl_refresh
+from lib.pki import crl_source, ensure_crl_readable, init_pki, start_crl_refresh
 from lib.process import (
     ProcessManager,
     setup_directories,
@@ -53,7 +53,12 @@ from lib.process import (
 )
 from lib.stunnel import configure_stunnel
 from lib.wg_shared import start_peer_refresh
-from lib.wireguard import setup_wireguard, start_wg_connection_monitor, start_wireguard
+from lib.wireguard import (
+    remove_leftover_interface,
+    setup_wireguard,
+    start_wg_connection_monitor,
+    start_wireguard,
+)
 from lib.wstunnel import start_wstunnel
 from scalo.logger import logger
 
@@ -77,6 +82,7 @@ def run_server(cfg: Config) -> None:
     # OpenVPN setup
     if cfg.protocol in ("openvpn", "both"):
         init_pki(cfg)
+        ensure_crl_readable(cfg)
         configure_server_udp(cfg)
         configure_stunnel(cfg)
         configure_server_https(cfg)
@@ -112,6 +118,7 @@ def run_server(cfg: Config) -> None:
             otel_protocol=cfg.otel_protocol,
             otel_insecure=cfg.otel_insecure,
             pki_dir=str(cfg.pki_dir),
+            crl_source=crl_source(cfg),
         )
     start_observability(cfg.metrics_addr, metrics)
 
@@ -192,6 +199,8 @@ def main() -> None:
     cfg = Config.from_settings()
 
     if args.command == "server":
+        # First, so no failure later in the start leaves old peers being served.
+        remove_leftover_interface(cfg)
         cfg.validate()
         run_server(cfg)
 

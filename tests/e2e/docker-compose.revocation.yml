@@ -27,8 +27,24 @@ services:
       disable: true
     volumes:
       - shared:/shared
+      - server-pki:/server-pki
     networks:
       - revocation
+
+  # Holds the server's network namespace, which a killed server leaves as it was.
+  netns:
+    image: culvert:dev
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    container_name: culvert-test-e2e-revocation-netns
+    healthcheck:
+      disable: true
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    networks:
+      revocation:
+        aliases:
+          - server
 
   server:
     build:
@@ -48,12 +64,13 @@ services:
       - KILL
     devices:
       - /dev/net/tun
-    sysctls:
-      net.ipv4.ip_forward: "1"
+    network_mode: service:netns
+    depends_on:
+      - netns
     volumes:
       - shared:/shared:ro
-    networks:
-      - revocation
+      # Set to 0700 by the tests, as `easyrsa init-pki` leaves a directory.
+      - server-pki:/etc/vpn/pki
     environment:
       # The tests start a TCP-only server from this file too.
       CULVERT_PROTOCOL: ${CULVERT_E2E_PROTOCOL:-both}
@@ -98,3 +115,4 @@ networks:
 
 volumes:
   shared:
+  server-pki:

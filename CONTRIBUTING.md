@@ -230,7 +230,7 @@ In WireGuard-only mode there is no OpenVPN process to block on, so the entrypoin
 
 - `easyrsa init-pki` is never called. It creates three directories and insists on removing the PKI directory first, unconditionally on 3.2.x. That directory is a volume mount, so the removal fails, and where it could succeed it would take the CA and every certificate. 3.1.x's `init-pki soft` isn't a substitute, because 3.2.x reads that argument as a curve name. Culvert creates the directories itself, and `build-ca` won't overwrite an existing CA, so a half-built PKI fails loudly.
 - The `tls-crypt-v2` server key is minted locally unless a provider supplies one. A client's key derives from it, so two servers with different keys reject each other's clients. Once `CULVERT_SECRETS_TC_KEY_PATH` is set, a failed fetch is fatal, not a fall back to minting.
-- CRL refresh differs by mode. Local PKI regenerates from its CA. External PKI has no CA key, so it re-fetches. OpenVPN re-reads the CRL on every handshake, so a changed file needs no reload. The server ends each session whose certificate the CRL revokes and leaves the rest up. A listener it can't ask over the management socket is restarted when a revocation is new, which reconnects every client on it.
+- CRL refresh differs by mode. Local PKI regenerates from its CA. External PKI has no CA key, so it re-fetches, and retries a failed fetch within minutes. OpenVPN re-reads the CRL on every handshake, so a changed file needs no reload. The server ends each session whose certificate the CRL revokes and leaves the rest up. A listener it can't ask over the management socket is restarted when a revocation is new, which reconnects every client on it.
 
 ### iptables ordering
 

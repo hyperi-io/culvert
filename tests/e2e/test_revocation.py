@@ -170,6 +170,8 @@ def _write_pki() -> None:
         " && wg pubkey < /shared/wg.key > /shared/wg.pub",
     )
     docker_exec(PKI, PUBLISH_CRL)
+    # The server's own directory, not empty so Docker leaves the mode as set.
+    docker_exec(PKI, "touch /server-pki/.kept && chmod 700 /server-pki")
 
 
 def _connect_openvpn(client: str, name: str, proto: str = "udp") -> None:
@@ -319,6 +321,39 @@ class TestRevocationFromAnExternalCa:
         assert not _ping(ALICE, OPENVPN_PEER)
         # Neither the revocation nor the stop was refused a signal.
         assert "Not allowed to signal" not in container_logs(SERVER)
+
+    def test_a_killed_server_keeps_no_revoked_wireguard_peer(self):
+        _until(lambda: _ping(WG, WG_PEER), "wg connects")
+        other = docker_exec(PKI, "wg genkey | wg pubkey").stdout.strip()
+
+        subprocess.run(["docker", "kill", SERVER], check=True, timeout=60)
+        docker_exec(
+            PKI,
+            f"printf '# other\\n[Peer]\\nPublicKey = {other}\\nAllowedIPs ="
+            " 10.8.3.9/32\\n' > /shared/peers.conf",
+        )
+        # The namespace kept wg0, so the kernel still serves the revoked peer.
+        assert _ping(WG, WG_PEER)
+        subprocess.run(["docker", "start", SERVER], check=True, timeout=60)
+        _until(_healthy, "the server starts again", seconds=120)
+
+        # Longer than the client takes to try a new handshake.
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            assert not _ping(WG, WG_PEER), _server_log()
+            time.sleep(1)
+
+
+def _healthy() -> bool:
+    shown = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Health.Status}}", SERVER],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=30,
+    )
+    return shown.stdout.strip() == "healthy"
 
 
 @pytest.mark.e2e
