@@ -175,34 +175,81 @@ print(json.dumps({
 class TestLeftoverInterface:
     """A wg0 an earlier run left goes before the server starts on its namespace."""
 
+    MARK = "ip link set dev wg0 alias culvert"
+    # The key the interface runs on, and the one a server keeps.
+    KEYED = "wg genkey > /tmp/held && wg set wg0 private-key /tmp/held"
+    KEPT = "mkdir -p /etc/vpn/pki/wireguard/shared && cp /tmp/held /etc/vpn/pki/"
+    OTHERS = "mkdir -p /etc/vpn/pki/wireguard && wg genkey > /etc/vpn/pki/"
+
     @pytest.mark.parametrize(
-        ("protocol", "ran_wireguard", "removed"),
+        ("setup", "gone"),
         [
-            pytest.param("wireguard", False, True, id="wireguard"),
-            pytest.param("both", False, True, id="both"),
-            pytest.param("openvpn", True, True, id="switched-to-openvpn"),
-            # Culvert never made it, as on a host's own network.
-            pytest.param("openvpn", False, False, id="not-ours"),
+            pytest.param(MARK, True, id="marked"),
+            pytest.param("true", False, id="unmarked"),
+            pytest.param("ip link set dev wg0 alias uplink", False, id="another-mark"),
         ],
     )
-    def test_only_a_wg0_culvert_may_have_made_goes(
-        self, protocol, ran_wireguard, removed
-    ):
-        setup = "ip link add wg0 type wireguard"
-        if ran_wireguard:
-            setup += (
-                " && mkdir -p /etc/vpn/pki/wireguard"
-                " && touch /etc/vpn/pki/wireguard/server_private.key"
-            )
-        shell(NET, setup)
+    def test_the_first_step_takes_only_a_marked_wg0(self, setup, gone):
+        shell(NET, f"ip link add wg0 type wireguard && {setup}")
 
-        python(
-            "wireguard.remove_leftover_interface(cfg)",
-            {**WIREGUARD, "CULVERT_PROTOCOL": protocol},
-        )
+        python("wireguard.remove_marked_interface()", WIREGUARD)
 
         kept = shell(NET, "ip link show wg0", check=False).returncode == 0
-        assert kept is not removed
+        assert kept is not gone
+
+    @pytest.mark.parametrize(
+        ("protocol", "setup", "starts", "gone"),
+        [
+            pytest.param(
+                "wireguard",
+                f"{KEYED} && {KEPT}wireguard/server_private.key",
+                True,
+                True,
+                id="our-key",
+            ),
+            pytest.param(
+                "both",
+                f"{KEYED} && {KEPT}wireguard/shared/server.key",
+                True,
+                True,
+                id="our-shared-key",
+            ),
+            pytest.param(
+                "openvpn",
+                f"{KEYED} && {KEPT}wireguard/server_private.key",
+                True,
+                True,
+                id="switched-to-openvpn",
+            ),
+            pytest.param("wireguard", KEYED, False, False, id="not-ours"),
+            # A first start that failed leaves a key of its own behind.
+            pytest.param(
+                "both",
+                f"{KEYED} && {OTHERS}wireguard/server_private.key",
+                False,
+                False,
+                id="not-ours-beside-our-key",
+            ),
+            # As on a host's own network, where OpenVPN alone never needs wg0.
+            pytest.param("openvpn", KEYED, True, False, id="not-ours-openvpn"),
+        ],
+    )
+    def test_an_unmarked_wg0_goes_only_on_this_servers_key(
+        self, protocol, setup, starts, gone
+    ):
+        shell(NET, f"ip link add wg0 type wireguard && {setup}")
+
+        done = python(
+            "wireguard.remove_leftover_interface(cfg)",
+            {**WIREGUARD, "CULVERT_PROTOCOL": protocol},
+            check=False,
+        )
+
+        assert (done.returncode == 0) is starts, done.stdout + done.stderr
+        # A refusal names the reason, not just a crash.
+        assert ("can't identify" in done.stdout + done.stderr) is not starts
+        kept = shell(NET, "ip link show wg0", check=False).returncode == 0
+        assert kept is not gone
 
 
 class TestSharedIdentity:

@@ -134,8 +134,8 @@ for the client on each listener's management socket, and removes the client's
 files. A socket it can't reach is a warning, not a failure: the server's own
 check, every `CULVERT_CRL_POLL_SECONDS` (60), ends that session or restarts
 the listener, so read the output. OpenVPN reads the CRL again as `nobody` at
-each handshake, so the server makes its PKI directory searchable at start or
-doesn't start. The revoked device then can't reconnect - independent of
+each handshake, so the server makes its PKI directory searchable and the CRL
+readable at start, or doesn't start. The revoked device then can't reconnect - independent of
 whether the person can still log in to the IdP. Each gate stands alone:
 revoke the cert to kill the device, disable the IdP account or drop the
 group membership to kill the person.

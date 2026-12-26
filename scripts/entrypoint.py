@@ -55,6 +55,7 @@ from lib.stunnel import configure_stunnel
 from lib.wg_shared import start_peer_refresh
 from lib.wireguard import (
     remove_leftover_interface,
+    remove_marked_interface,
     setup_wireguard,
     start_wg_connection_monitor,
     start_wireguard,
@@ -175,6 +176,10 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    if args.command == "server":
+        # Before anything that can fail, so a failed start serves no old peer.
+        remove_marked_interface()
+
     # Healthcheck runs without config loading (lightweight probe)
     if args.command == "healthcheck":
         import http.client
@@ -199,7 +204,7 @@ def main() -> None:
     cfg = Config.from_settings()
 
     if args.command == "server":
-        # First, so no failure later in the start leaves old peers being served.
+        # A wg0 with no mark takes the settings to identify.
         remove_leftover_interface(cfg)
         cfg.validate()
         run_server(cfg)

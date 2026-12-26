@@ -24,24 +24,46 @@ from lib.config import (
 class TestMainValidatesBeforeRun:
     """main('server') must validate config before starting the server."""
 
-    def test_server_command_validates_then_runs(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("loads", "expected"),
+        [
+            pytest.param(
+                True, ["marked", "load", "clear", "validate", "run"], id="starts"
+            ),
+            # The old interface is gone before settings that may never load.
+            pytest.param(False, ["marked", "load"], id="settings-do-not-load"),
+        ],
+    )
+    def test_server_command_validates_then_runs(self, monkeypatch, loads, expected):
         entrypoint = importlib.import_module("entrypoint")
 
         calls = []
         cfg = Config(server_cn="vpn.example.com", protocol="wireguard")
-        monkeypatch.setattr(
-            entrypoint.Config, "from_settings", classmethod(lambda cls: cfg)
-        )
+
+        def load(cls):
+            calls.append("load")
+            if not loads:
+                raise SystemExit(1)
+            return cfg
+
+        monkeypatch.setattr(entrypoint.Config, "from_settings", classmethod(load))
         monkeypatch.setattr(cfg, "validate", lambda: calls.append("validate"))
         monkeypatch.setattr(entrypoint, "run_server", lambda c: calls.append("run"))
+        monkeypatch.setattr(
+            entrypoint, "remove_marked_interface", lambda: calls.append("marked")
+        )
         monkeypatch.setattr(
             entrypoint, "remove_leftover_interface", lambda c: calls.append("clear")
         )
         monkeypatch.setattr("sys.argv", ["entrypoint", "server"])
 
-        entrypoint.main()
+        if loads:
+            entrypoint.main()
+        else:
+            with pytest.raises(SystemExit):
+                entrypoint.main()
         # A start that fails validation must not leave an old interface serving.
-        assert calls == ["clear", "validate", "run"]
+        assert calls == expected
 
 
 class TestValidateIPv4:

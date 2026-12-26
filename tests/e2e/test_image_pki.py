@@ -156,15 +156,22 @@ class TestCrlReadableByOpenVpn:
     @pytest.mark.parametrize(
         ("broken", "starts", "mode"),
         [
-            pytest.param("true", True, "755", id="readable"),
-            pytest.param(f"chmod 700 {DIR}", True, "711", id="its-directory"),
-            pytest.param(f"chmod 700 {DIR}/..", False, "755", id="a-parent"),
-            pytest.param(f"chmod 600 {DIR}/crl.pem", False, "755", id="the-file"),
+            pytest.param("true", True, "755 644", id="readable"),
+            pytest.param(f"chmod 700 {DIR}", True, "711 644", id="its-directory"),
+            pytest.param(f"chmod 700 {DIR}/..", False, "755 644", id="a-parent"),
+            # As an imported PKI arrives.
+            pytest.param(f"chmod 600 {DIR}/crl.pem", True, "755 644", id="the-file"),
             pytest.param(
                 f"chown 1000 {DIR} && chmod 700 {DIR}",
                 False,
-                "700",
+                "700 644",
                 id="another-owners",
+            ),
+            pytest.param(
+                f"chown 1000 {DIR}/crl.pem && chmod 600 {DIR}/crl.pem",
+                False,
+                "755 600",
+                id="another-owners-file",
             ),
         ],
     )
@@ -181,7 +188,8 @@ class TestCrlReadableByOpenVpn:
         assert (done.returncode == 0) is starts, done.stdout + done.stderr
         # A refusal names the reason, not just a crash.
         assert ("cannot read" in done.stdout + done.stderr) is not starts
-        assert shell(NET, f"stat -c %a {self.DIR}").stdout.strip() == mode
+        modes = shell(NET, f"stat -c %a {self.DIR} {self.DIR}/crl.pem").stdout.split()
+        assert " ".join(modes) == mode
         readable = shell(NET, f"{self.AS_NOBODY} {self.DIR}/crl.pem", check=False)
         assert (readable.returncode == 0) is starts
 

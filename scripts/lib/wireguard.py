@@ -576,6 +576,9 @@ def generate_https_tunnel_client_config(
 # Interface lifecycle (used by entrypoint)
 # ---------------------------------------------------------------------------
 
+# The alias start_wireguard puts on wg0. The kernel keeps it with the interface.
+INTERFACE_ALIAS = "culvert"
+
 
 def setup_wireguard(cfg) -> LiveIdentity | None:
     """Set up WireGuard interface and configuration.
@@ -679,25 +682,25 @@ def sync_running_interface(conf_path: Path) -> bool:
     return True
 
 
-def remove_leftover_interface(cfg) -> None:
-    """Delete a wg0 an earlier run left, before this run serves anything.
-
-    A network namespace can outlive the server, as a pod's does, and the kernel
-    goes on serving the old interface's peers. Exits when it can't be removed.
-    """
-    # Another wg0 is left alone unless this server runs WireGuard or has run it.
-    own = cfg.pki_dir / "wireguard"
-    if cfg.protocol not in ("wireguard", "both") and not any(
-        (own / name).exists() for name in ("server_private.key", "shared/server.key")
-    ):
-        return
+def _interface_alias() -> str | None:
+    """Return wg0's alias, empty when it has none, or None when there is no wg0."""
     try:
-        shown = subprocess.run(["wg", "show", "wg0"], capture_output=True)
+        shown = subprocess.run(
+            ["ip", "-j", "link", "show", "dev", "wg0"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
     except FileNotFoundError:
-        return
+        return None
     if shown.returncode != 0:
-        return
-    logger.warning("Removing the wg0 interface an earlier run left behind")
+        return None
+    return json.loads(shown.stdout)[0].get("ifalias", "")
+
+
+def _delete_interface() -> None:
+    """Delete wg0, exiting when the kernel keeps it."""
     removed = subprocess.run(
         ["ip", "link", "del", "dev", "wg0"],
         capture_output=True,
@@ -707,6 +710,57 @@ def remove_leftover_interface(cfg) -> None:
     )
     if removed.returncode != 0:
         logger.error(f"Could not remove wg0: {removed.stderr.strip()}")
+        sys.exit(1)
+
+
+def _holds_server_key(cfg) -> bool:
+    """Whether wg0 runs on a private key this server has kept."""
+    shown = subprocess.run(
+        ["wg", "show", "wg0", "public-key"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if shown.returncode != 0:
+        return False
+    own = cfg.pki_dir / "wireguard"
+    return any(
+        path.is_file()
+        and derive_public_key(path.read_text().strip()) == shown.stdout.strip()
+        for path in (own / "server_private.key", own / "shared" / "server.key")
+    )
+
+
+def remove_marked_interface() -> None:
+    """Delete the wg0 an earlier run marked as culvert's.
+
+    A network namespace can outlive the server, as a pod's does, and the kernel
+    goes on serving the old peers. This takes no settings, so a start that fails
+    to load them serves nothing either. No setting renames wg0.
+    """
+    if _interface_alias() == INTERFACE_ALIAS:
+        logger.warning("Removing the wg0 interface an earlier run left behind")
+        _delete_interface()
+
+
+def remove_leftover_interface(cfg) -> None:
+    """Deal with a wg0 that carries no mark, as an earlier release left it.
+
+    It goes when it holds this server's key. Any other wg0 stops a WireGuard
+    start and is otherwise left alone.
+    """
+    if _interface_alias() is None:
+        return
+    if _holds_server_key(cfg):
+        logger.warning("Removing the wg0 interface an earlier run left behind")
+        _delete_interface()
+    elif cfg.protocol in ("wireguard", "both"):
+        logger.error(
+            "A wg0 interface that culvert can't identify as its own already exists."
+            " Remove it with `ip link del dev wg0`, or recreate the network"
+            " namespace."
+        )
         sys.exit(1)
 
 
@@ -722,6 +776,18 @@ def start_wireguard(cfg) -> None:
     )
     if result.returncode != 0:
         logger.error(f"Failed to start WireGuard: {result.stderr}")
+        sys.exit(1)
+    # A later start finds this run's wg0 by the mark, before it reads anything.
+    marked = subprocess.run(
+        ["ip", "link", "set", "dev", "wg0", "alias", INTERFACE_ALIAS],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if marked.returncode != 0:
+        logger.error(f"Could not mark wg0 as culvert's: {marked.stderr.strip()}")
+        _delete_interface()
         sys.exit(1)
     logger.info("WireGuard interface wg0 is up")
 

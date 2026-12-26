@@ -89,15 +89,17 @@ def ensure_crl_readable(cfg) -> None:
     crl = cfg.pki_dir / "crl.pem"
     if not checks_crl(cfg) or not crl.exists() or _openvpn_can_read(crl):
         return
-    try:
-        directory = cfg.pki_dir.stat()
-        # Search permission alone, and only on a directory this server owns.
-        if directory.st_uid == os.geteuid():
-            cfg.pki_dir.chmod(stat.S_IMODE(directory.st_mode) | 0o011)
-    except OSError as exc:
-        logger.warning(f"Could not change the mode of {cfg.pki_dir}: {exc}")
+    # Search on the directory and read on the list, and only on what this
+    # server owns. An imported PKI can arrive with neither.
+    for path, bits in ((cfg.pki_dir, 0o011), (crl, 0o044)):
+        try:
+            found = path.stat()
+            if found.st_uid == os.geteuid():
+                path.chmod(stat.S_IMODE(found.st_mode) | bits)
+        except OSError as exc:
+            logger.warning(f"Could not change the mode of {path}: {exc}")
     if _openvpn_can_read(crl):
-        logger.warning(f"Made {cfg.pki_dir} searchable, so OpenVPN can read the CRL")
+        logger.warning(f"Changed modes in {cfg.pki_dir}, so OpenVPN can read the CRL")
         return
     logger.error(
         f"OpenVPN runs as nobody and cannot read {crl}, so a later revocation"

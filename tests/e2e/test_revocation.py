@@ -25,6 +25,7 @@ from tidy import register_teardown
 
 PKI = f"{REVOCATION_PROJECT}-pki"
 SERVER = f"{REVOCATION_PROJECT}-server"
+NETNS = f"{REVOCATION_PROJECT}-netns"
 ALICE = f"{REVOCATION_PROJECT}-alice"
 BOB = f"{REVOCATION_PROJECT}-bob"
 WG = f"{REVOCATION_PROJECT}-wg"
@@ -322,26 +323,49 @@ class TestRevocationFromAnExternalCa:
         # Neither the revocation nor the stop was refused a signal.
         assert "Not allowed to signal" not in container_logs(SERVER)
 
-    def test_a_killed_server_keeps_no_revoked_wireguard_peer(self):
+    @pytest.mark.parametrize("settings_load", [True, False])
+    def test_a_killed_server_keeps_no_revoked_wireguard_peer(self, settings_load):
+        client = docker_exec(WG, "wg pubkey < /tmp/key").stdout.strip()
+        _publish_peer(client, "10.8.3.2")
         _until(lambda: _ping(WG, WG_PEER), "wg connects")
         other = docker_exec(PKI, "wg genkey | wg pubkey").stdout.strip()
 
         subprocess.run(["docker", "kill", SERVER], check=True, timeout=60)
-        docker_exec(
-            PKI,
-            f"printf '# other\\n[Peer]\\nPublicKey = {other}\\nAllowedIPs ="
-            " 10.8.3.9/32\\n' > /shared/peers.conf",
-        )
+        _publish_peer(other, "10.8.3.9")
         # The namespace kept wg0, so the kernel still serves the revoked peer.
         assert _ping(WG, WG_PEER)
-        subprocess.run(["docker", "start", SERVER], check=True, timeout=60)
-        _until(_healthy, "the server starts again", seconds=120)
+        if settings_load:
+            subprocess.run(["docker", "start", SERVER], check=True, timeout=60)
+            _until(_healthy, "the server starts again", seconds=120)
+            # The interface it made carries the mark the next start looks for.
+            alias = docker_exec(SERVER, "cat /sys/class/net/wg0/ifalias")
+            assert alias.stdout == "culvert\n"
+        else:
+            # A new container in the same namespace, with a word no boolean takes.
+            up = compose_cmd(REVOCATION_PROJECT, "up", "--no-deps", "-d", "server")
+            env = {**os.environ, "CULVERT_E2E_UDP": "maybe"}
+            subprocess.run(up, env=env, check=True, timeout=120)
+            _until(
+                lambda: "true or false" in container_logs(SERVER),
+                "the start fails on its settings",
+            )
+            gone = docker_exec(NETNS, "ip link show wg0", check=False)
+            assert gone.returncode != 0, gone.stdout
 
         # Longer than the client takes to try a new handshake.
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             assert not _ping(WG, WG_PEER), _server_log()
             time.sleep(1)
+
+
+def _publish_peer(public_key: str, address: str) -> None:
+    """Make this the only WireGuard peer the external source lists."""
+    docker_exec(
+        PKI,
+        f"printf '# peer\\n[Peer]\\nPublicKey = {public_key}\\nAllowedIPs ="
+        f" {address}/32\\n' > /shared/peers.conf",
+    )
 
 
 def _healthy() -> bool:
