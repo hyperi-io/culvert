@@ -28,7 +28,7 @@ from lib.config import Config
 from lib.download import start_client_download_server
 from lib.health import mark_serving, set_children, set_protocol, start_observability
 from lib.management import RevocationCheck
-from lib.metrics import init_metrics
+from lib.metrics import init_metrics, use_rendered_status_files
 from lib.network import (
     setup_forward_guards,
     setup_handshake_guard,
@@ -71,7 +71,6 @@ def run_server(cfg: Config) -> None:
 
     # Infrastructure setup
     setup_directories(cfg)
-    clear_openvpn_status()
     start_log_rotation(*setup_log_rotation(cfg))
     setup_network(cfg)
     setup_routing_control(cfg)
@@ -86,6 +85,9 @@ def run_server(cfg: Config) -> None:
         ensure_crl_readable(cfg)
         configure_stunnel(cfg)
         configure_servers(cfg)
+        # Before any listener starts, so an earlier run's sessions count nowhere.
+        use_rendered_status_files(cfg)
+        clear_openvpn_status()
         setup_scripts(cfg)
         auto_generate_clients(cfg)
         setup_oauth2(cfg)
@@ -217,7 +219,7 @@ def main() -> None:
 
     elif args.command == "init-pki-only":
         # A mistyped PKI mode would otherwise mint a CA of its own.
-        cfg.validate()
+        cfg.validate_pki()
         setup_directories(cfg)
         init_pki(cfg)
         logger.info("PKI initialized. Exiting.")

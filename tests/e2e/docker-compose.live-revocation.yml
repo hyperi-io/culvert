@@ -59,6 +59,9 @@ services:
       # No path prefix, the default.
       CULVERT_WG_HTTPS_TUNNEL_ENABLED: "true"
       CULVERT_DRAIN_SECONDS: "0"
+      # No look or refresh of the server's own, so only revoke-client ends a session.
+      CULVERT_CRL_POLL_SECONDS: "0"
+      CULVERT_CRL_REFRESH_HOURS: "0"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:9090/readyz"]
       interval: 5s
@@ -77,6 +80,11 @@ services:
   wstunnel:
     <<: *client
     container_name: culvert-test-e2e-live-wstunnel
+
+  # Never revoked: its session has to stay up.
+  bob:
+    <<: *client
+    container_name: culvert-test-e2e-live-bob
 
 volumes:
   clients:

@@ -91,6 +91,7 @@ class TestServerStartMetrics:
             "ensure_crl_readable",
             "configure_stunnel",
             "configure_servers",
+            "use_rendered_status_files",
             "setup_scripts",
             "auto_generate_clients",
             "setup_oauth2",
@@ -144,22 +145,44 @@ class TestToolCommands:
         tool = f"/usr/local/bin/{argv[0]}"
         assert ran == [(tool, [tool, *argv[1:]])]
 
-    def test_init_pki_only_refuses_settings_a_server_would(
-        self, monkeypatch, clean_env
+    @pytest.mark.parametrize(
+        ("setting", "value", "said"),
+        [
+            pytest.param("CULVERT_PKI_MODE", "extern", "CULVERT_PKI_MODE", id="mode"),
+            pytest.param("CULVERT_KEY_TYPE", "dsa", "CULVERT_KEY_TYPE", id="key-type"),
+            pytest.param("CULVERT_PKI_MODE", "local", None, id="good"),
+            # A server setting init-pki-only never reads.
+            pytest.param("CULVERT_UDP_PORT", "0", None, id="unrelated"),
+        ],
+    )
+    def test_init_pki_only_checks_the_pki_settings_alone(
+        self, monkeypatch, clean_env, setting, value, said
     ):
         """A mistyped mode would otherwise mint a CA of its own."""
+        from scalo.logger import logger
+
         entrypoint = importlib.import_module("entrypoint")
         made = []
         monkeypatch.setattr(entrypoint.sys, "argv", ["/entrypoint.py", "init-pki-only"])
+        monkeypatch.setattr(entrypoint.scalo.logger, "setup", lambda **kwargs: None)
         monkeypatch.setattr(entrypoint, "setup_directories", lambda cfg: None)
         monkeypatch.setattr(entrypoint, "init_pki", made.append)
         monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
-        monkeypatch.setenv("CULVERT_PKI_MODE", "extern")
+        monkeypatch.setenv(setting, value)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="ERROR", format="{message}")
+        try:
+            if said:
+                with pytest.raises(SystemExit) as stopped:
+                    entrypoint.main()
+                assert stopped.value.code == 1
+            else:
+                entrypoint.main()
+        finally:
+            logger.remove(sink)
 
-        with pytest.raises(SystemExit):
-            entrypoint.main()
-
-        assert made == []
+        assert len(made) == (said is None)
+        assert said is None or any(said in line for line in lines), lines
 
 
 class TestValidateIPv4:

@@ -232,6 +232,22 @@ class TestWireGuardOverHTTPS:
                 f"Expected '{TARGET_RESPONSE}', got '{body}' with UDP 51820"
                 " blocked - WireGuard over HTTPS did not carry the traffic"
             )
+            # The same command and prefix, forwarding to the server's health port.
+            docker_exec(
+                CLIENT_CONTAINER,
+                "sed -n '/^# Linux and macOS:$/{n;s/^#   //p}'"
+                f" /etc/vpn/clients/{config_name} | sed -e 's/ --tls-verify-certificate//'"
+                """ -e "s|udp://[^']*|tcp://127.0.0.1:18090:127.0.0.1:9090|" """
+                "> /tmp/other.sh && (timeout 20 env sh /tmp/other.sh"
+                " >/tmp/other.log 2>&1 &) && sleep 2",
+            )
+            other = docker_exec(
+                CLIENT_CONTAINER,
+                "curl -sf --max-time 5 http://127.0.0.1:18090/livez",
+                check=False,
+            )
+            log = docker_exec(CLIENT_CONTAINER, "cat /tmp/other.log").stdout
+            assert other.returncode != 0 and "400" in log, f"{other.stdout}\n{log}"
         finally:
             disconnect_wireguard_https_tunnel(config_name)
 

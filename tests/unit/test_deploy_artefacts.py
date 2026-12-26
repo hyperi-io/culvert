@@ -216,10 +216,21 @@ class TestPodSurface:
         needed = {"NET_ADMIN", "SETPCAP", "SETGID", "SETUID", "KILL"}
         assert needed | {"NET_BIND_SERVICE"} <= granted
 
-    def test_an_e2e_server_runs_on_these_capabilities_alone(self, contract):
+    @pytest.mark.parametrize(
+        ("stack", "service"),
+        [
+            ("revocation", "server"),
+            ("revocation", "server-b"),
+            # The one with HTTPS on a privileged port.
+            ("live-revocation", "server"),
+        ],
+    )
+    def test_an_e2e_server_runs_on_these_capabilities_alone(
+        self, contract, stack, service
+    ):
         """Docker grants more by default, so only a server without them proves it."""
-        path = REPO_ROOT / "tests" / "e2e" / "docker-compose.revocation.yml"
-        server = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["server"]
+        path = REPO_ROOT / "tests" / "e2e" / f"docker-compose.{stack}.yml"
+        server = yaml.safe_load(path.read_text(encoding="utf-8"))["services"][service]
 
         assert server["cap_drop"] == ["ALL"]
         assert server["cap_add"] == contract.security.capabilities_add

@@ -15,7 +15,7 @@ management socket ends it now.
 
 import socket
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import Path
 
 from scalo.logger import logger
@@ -24,7 +24,8 @@ from lib.pki import revoked_serials, validate_client_name
 
 RUN_DIR = Path("/run/vpn")
 PASSWORD_FILE = Path("/etc/vpn/management.pwd")
-# Written by scripts/record-serial.sh: one file a tunnel address, "serial time".
+# Written by scripts/record-serial.sh: one file a tunnel address,
+# "issuer-fingerprint serial time".
 SERIALS_DIR = Path("/run/culvert-serials")
 TIMEOUT_SECONDS = 5.0
 
@@ -113,18 +114,20 @@ def management_socket(run_dir: Path, listener: str) -> Path:
     return relay if relay.exists() else own
 
 
-def _recorded_serial(serials_dir: Path, session: dict[str, str]) -> int | None:
-    """Return the session's certificate serial, or None when it wasn't recorded.
+def _recorded_serial(
+    serials_dir: Path, session: dict[str, str]
+) -> tuple[str, int] | None:
+    """Return the session's issuer and serial, or None when it wasn't recorded.
 
     The record's connect time must match the session's, because a tunnel address
     passes to the next client.
     """
     try:
         record = serials_dir / session["Virtual Address"]
-        serial, since = record.read_text(encoding="utf-8").split()
+        issuer, serial, since = record.read_text(encoding="utf-8").split()
         if since != session["Connected Since (time_t)"]:
             return None
-        return int(serial.replace(":", ""), 16)
+        return issuer.replace(":", "").lower(), int(serial.replace(":", ""), 16)
     except KeyError, OSError, ValueError:
         return None
 
@@ -148,7 +151,7 @@ def _list_sessions(
 
 def end_revoked_sessions(
     listener: str,
-    revoked: set[int],
+    revoked: Collection[tuple[str, int]],
     run_dir: Path = RUN_DIR,
     password_file: Path = PASSWORD_FILE,
     serials_dir: Path = SERIALS_DIR,
@@ -244,16 +247,15 @@ class RevocationCheck:
                 self._due.clear()
                 self._failing.clear()
                 return
-            serials = {int(serial, 16) for serial in revoked}
             for name in live:
-                self._end_on(name, serials)
+                self._end_on(name, revoked)
 
-    def _end_on(self, name: str, serials: set[int]) -> None:
+    def _end_on(self, name: str, revoked: Collection[tuple[str, int]]) -> None:
         """End one listener's revoked sessions, or leave it due for the next call."""
         listener = name.removeprefix("openvpn-")
         due = name in self._due
         try:
-            end_revoked_sessions(listener, serials, *self._paths, unrecorded=due)
+            end_revoked_sessions(listener, revoked, *self._paths, unrecorded=due)
         except (OSError, ManagementError) as exc:
             if not (due and self._restart(name, exc)):
                 if name not in self._failing:

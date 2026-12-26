@@ -36,12 +36,24 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     run_teardowns()
 
 
+def _ci_asked_for(path: Path) -> bool:
+    """Whether the CI job running this selected the test's tier.
+
+    A job that selects a tier besides unit names it in CULVERT_CI_TIERS.
+    """
+    if not os.environ.get("CI"):
+        return False
+    tier = path.relative_to(Path(__file__).parent).parts[0]
+    return tier in os.environ.get("CULVERT_CI_TIERS", "unit").split()
+
+
 @pytest.hookimpl(wrapper=True)
-def pytest_runtest_makereport():
-    """Fail a test CI skipped, by name: everything it runs can run there."""
+def pytest_runtest_makereport(item: pytest.Item):
+    """Fail a test CI selected and skipped, by name: all of it can run there."""
     report = yield
     # An expected failure reads as a skip, and isn't one.
-    if os.environ.get("CI") and report.skipped and not hasattr(report, "wasxfail"):
+    skipped = report.skipped and not hasattr(report, "wasxfail")
+    if skipped and _ci_asked_for(item.path):
         report.outcome = "failed"
         report.longrepr = f"skipped in CI, where it has to run: {report.longrepr}"
     return report
@@ -80,15 +92,16 @@ def mock_pki_dir(temp_dir):
 
 @pytest.fixture
 def write_crl():
-    """Write a real, openssl-parseable CRL expiring at a given time.
+    """Write a real CRL expiring at a given time.
 
-    Real X.509 rather than a stubbed string: the code under test shells out
-    to `openssl crl`, so anything less would not exercise the parse.
+    Real X.509 rather than a stubbed string, so the parse and the signature
+    check are exercised.
     """
 
     def _write(path, next_update, *, issuer=None, revoked=(), issued=None, number=None):
-        """Sign with issuer (an issue_cert CA) or a throwaway key, revoking serials.
+        """Sign with issuer (an issue_cert CA) or a throwaway CA, revoking serials.
 
+        A throwaway CA is written to ca.crt beside the list, where there is none.
         issued is the list's lastUpdate and number its CRL number, where a test
         orders two lists.
         """
@@ -104,6 +117,19 @@ def write_crl():
             name = x509.Name(
                 [x509.NameAttribute(NameOID.COMMON_NAME, "culvert-test-ca")]
             )
+            ca_file = path.parent / "ca.crt"
+            if not ca_file.exists():
+                cert = (
+                    x509.CertificateBuilder()
+                    .subject_name(name)
+                    .issuer_name(name)
+                    .public_key(key.public_key())
+                    .serial_number(x509.random_serial_number())
+                    .not_valid_before(datetime.now(UTC) - timedelta(days=1))
+                    .not_valid_after(datetime.now(UTC) + timedelta(days=365))
+                    .sign(key, hashes.SHA256())
+                )
+                ca_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
         else:
             key, name = issuer.key, issuer.cert.subject
         # Issued before it expires, whether next_update is past or future.

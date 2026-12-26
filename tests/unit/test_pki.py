@@ -709,13 +709,14 @@ class TestCrlRefresh:
         assert not lib.pki.crl_fetch.failing
 
     def test_an_expired_crl_is_reported_at_startup(
-        self, crl_env, write_crl, manager, lines
+        self, crl_env, material, write_crl, manager, lines
     ):
         """The loop sleeps before its first pass, so startup reports the margin."""
         from lib.pki import start_crl_refresh
 
         cfg, pki, _ = crl_env
-        write_crl(pki / "crl.pem", datetime.now(UTC) - timedelta(days=1))
+        expired = datetime.now(UTC) - timedelta(days=1)
+        write_crl(pki / "crl.pem", expired, issuer=material.ca)
         manager.shutdown_requested = True
         start_crl_refresh(cfg, manager)
         assert any("CRL has expired" in line for line in lines), lines
@@ -881,8 +882,8 @@ class TestCrlRefresh:
         lib.pki.start_crl_refresh(cfg, manager, interval_hours=0.25 / 3600)
 
         assert done.wait(timeout=30), "nothing was retried"
-        # Once at the start of the refresh, then again at the scheduled pace.
-        assert 2 <= len(said) < 6
+        # Once at the start of the refresh, and again while the outage lasts.
+        assert len(said) >= 2
 
     @pytest.mark.parametrize(
         ("failures", "seconds"),
@@ -999,16 +1000,138 @@ class TestCrlRefresh:
         assert sum("older than the CRL in use" in ln for ln in lines) == 1, lines
 
     @pytest.mark.parametrize(
-        ("shape", "problem"),
+        ("offered", "taken"),
         [
-            pytest.param("der", "not a whole PEM CRL", id="der"),
-            pytest.param("cut", "not a whole PEM CRL", id="second-list-cut-short"),
-            pytest.param("foreign", "not a CRL signed", id="second-list-foreign"),
-            pytest.param("two", None, id="both-lists-ours"),
+            pytest.param([1, 2], True, id="one-more"),
+            pytest.param([2], False, id="one-dropped"),
+        ],
+    )
+    def test_two_lists_with_the_same_marks_lose_no_revocation(
+        self, crl_env, material, write_crl, offered, taken
+    ):
+        """With no number and one issue time, neither is the newer."""
+        from lib.pki import install_crl
+
+        cfg, pki, src = crl_env
+        issued = datetime.now(UTC) - timedelta(days=2)
+        expiry = issued + timedelta(days=30)
+        for path, serials in ((pki / "crl.pem", [1]), (src / "crl.pem", offered)):
+            write_crl(path, expiry, issuer=material.ca, issued=issued, revoked=serials)
+
+        refusal = install_crl(cfg, (src / "crl.pem").read_bytes())
+
+        assert (refusal is None) is taken, refusal
+
+    def test_the_held_list_is_read_under_the_lock(
+        self, crl_env, material, write_crl, tmp_path
+    ):
+        """Two fetches at once must not put the older list back."""
+        from lib.pki import install_crl
+        from lib.process import exclusive_lock
+
+        cfg, pki, _ = crl_env
+        expiry = datetime.now(UTC) + timedelta(days=30)
+        lists = {}
+        for number in (1, 2, 3):
+            path = tmp_path / f"list-{number}"
+            write_crl(path, expiry, issuer=material.ca, number=number)
+            lists[number] = path.read_bytes()
+        (pki / "crl.pem").write_bytes(lists[1])
+        said = []
+        late = threading.Thread(
+            target=lambda: said.append(install_crl(cfg, lists[2])), daemon=True
+        )
+
+        with exclusive_lock(pki / "crl.lock"):
+            late.start()
+            late.join(timeout=0.5)
+            assert late.is_alive(), "it went ahead without the lock"
+            (pki / "crl.pem").write_bytes(lists[3])
+        late.join(timeout=30)
+
+        assert said and "older than the CRL in use" in said[0], said
+        assert (pki / "crl.pem").read_bytes() == lists[3]
+
+    def test_each_cas_newest_list_and_earliest_expiry_count(
+        self, issue_cert, write_crl, tmp_path
+    ):
+        """A second CA's list can run out first, and one CA's can be there twice."""
+        from lib.pki import crl_next_update_time, revoked_serials
+
+        root, sub = (issue_cert(name, is_ca=True) for name in ("root", "sub"))
+        (tmp_path / "ca.crt").write_bytes(root.cert_pem + sub.cert_pem)
+        soon = datetime.now(UTC).replace(microsecond=0) + timedelta(days=3)
+        later = soon + timedelta(days=30)
+        parts = []
+        for ca, expiry, number, serial in (
+            (root, later, 2, 22),
+            (root, later, 1, 11),
+            (sub, soon, 1, 33),
+        ):
+            write_crl(
+                tmp_path / "part", expiry, issuer=ca, number=number, revoked=[serial]
+            )
+            parts.append((tmp_path / "part").read_bytes())
+        (tmp_path / "crl.pem").write_bytes(b"".join(parts))
+
+        assert crl_next_update_time(tmp_path) == soon
+        assert sorted(serial for _, serial in revoked_serials(tmp_path)) == [22, 33]
+
+    def test_the_served_list_has_to_catch_up_with_the_newest_seen(
+        self, crl_env, material, write_crl, lines
+    ):
+        """An older list stays reported through a second, newer-but-still-old one."""
+        from lib.pki import ServedCrl
+
+        cfg, pki, _ = crl_env
+        expiry = datetime.now(UTC) + timedelta(days=30)
+        crl = pki / "crl.pem"
+        write_crl(crl, expiry, issuer=material.ca, number=6)
+        served = ServedCrl(cfg)
+
+        for number in (4, 5):
+            write_crl(crl, expiry, issuer=material.ca, number=number)
+            served.look()
+        assert sum("older than the CRL in use" in ln for ln in lines) == 2, lines
+        assert not any("good CRL again" in ln for ln in lines), lines
+
+        write_crl(crl, expiry, issuer=material.ca, number=6)
+        served.look()
+
+        assert any("good CRL again" in ln for ln in lines), lines
+
+    def test_a_list_the_start_rejected_is_counted_once(
+        self, crl_env, material, write_crl, manager, monkeypatch
+    ):
+        """The first poll finds the same file, and leaves it."""
+        import lib.pki
+
+        monkeypatch.setattr(lib.pki, "crl_fetch", lib.pki.CrlFetch())
+        cfg, pki, src = crl_env
+        expiry = datetime.now(UTC) + timedelta(days=30)
+        write_crl(pki / "crl.pem", expiry, issuer=material.ca, number=6)
+        write_crl(src / "crl.pem", expiry, issuer=material.ca, number=5)
+        assert lib.pki.fetch_external_pki(cfg)
+        done = self._looks(manager, 4)
+
+        lib.pki.start_crl_refresh(cfg, manager, poll_seconds=0.05)
+
+        assert done.wait(timeout=30)
+        assert lib.pki.crl_fetch.failures == 1
+
+    @pytest.mark.parametrize(
+        ("shape", "problem", "revoked"),
+        [
+            pytest.param("der", "not a whole PEM CRL", [], id="der"),
+            pytest.param("cut", "not a whole PEM CRL", [], id="second-list-cut-short"),
+            pytest.param("forged", "not a CRL signed", [], id="our-name-not-our-key"),
+            pytest.param("stranger", "not a CRL signed", [], id="no-list-of-ours"),
+            pytest.param("foreign", None, [4242], id="an-extra-cas-list"),
+            pytest.param("two", None, [4242, 5151], id="both-lists-ours"),
         ],
     )
     def test_a_file_openvpn_would_misread_is_refused(
-        self, issue_cert, write_crl, tmp_path, shape, problem
+        self, issue_cert, write_crl, tmp_path, shape, problem, revoked
     ):
         """OpenVPN reads PEM only, and every list in the file."""
         from cryptography import x509
@@ -1016,8 +1139,8 @@ class TestCrlRefresh:
         from lib.pki import crl_problem, revoked_serials
 
         expiry = datetime.now(UTC) + timedelta(days=30)
-        ours, sub, foreign = (
-            issue_cert(name, is_ca=True) for name in ("root", "sub", "other")
+        ours, sub, foreign, forger = (
+            issue_cert(name, is_ca=True) for name in ("root", "sub", "other", "root")
         )
         (tmp_path / "ca.crt").write_bytes(ours.cert_pem + sub.cert_pem)
         lists = {}
@@ -1025,6 +1148,7 @@ class TestCrlRefresh:
             ("first", ours, 4242),
             ("second", sub, 5151),
             ("foreign", foreign, 6161),
+            ("forged", forger, 7171),
         ):
             write_crl(tmp_path / name, expiry, issuer=ca, revoked=[serial])
             lists[name] = (tmp_path / name).read_bytes()
@@ -1033,18 +1157,18 @@ class TestCrlRefresh:
                 serialization.Encoding.DER
             ),
             "cut": lists["first"] + lists["second"][:200],
+            "forged": lists["forged"],
+            "stranger": lists["foreign"],
             "foreign": lists["first"] + lists["foreign"],
             "two": lists["first"] + lists["second"],
         }[shape]
+        (tmp_path / "crl.pem").write_bytes(crl)
 
         found = crl_problem(crl, tmp_path / "ca.crt")
 
         assert (found is None) == (problem is None), found
         assert problem is None or problem in str(found)
-        if shape == "two":
-            (tmp_path / "crl.pem").write_bytes(crl)
-            # 4242 and 5151, as openssl prints them.
-            assert revoked_serials(tmp_path) == {"1092", "141F"}
+        assert sorted(serial for _, serial in revoked_serials(tmp_path)) == revoked
 
     @pytest.mark.parametrize(
         ("change", "said"),
@@ -1114,8 +1238,8 @@ class TestCrlRefresh:
 
         cfg, pki, _ = crl_env
         cfg.secrets_crl_path = ""
-        (pki / "crl.pem").write_bytes(material.crl)
-        (pki / "crl.pem").chmod(0)
+        # A regular file that fails every read, for root too.
+        (pki / "crl.pem").symlink_to("/proc/self/mem")
         (pki / "tc.key").write_bytes(TC_SERVER_KEY)
 
         with pytest.raises(SystemExit):

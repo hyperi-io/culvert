@@ -105,6 +105,27 @@ class TestShippedServerTemplates:
         # A start deletes these, so none may sit where instances share logs.
         assert directives["status"][0].startswith("/run/vpn/"), name
 
+    def test_a_mounted_templates_status_file_is_still_counted(
+        self, tmp_path, monkeypatch, clean_env
+    ):
+        """An operator's own template can name any path."""
+        from lib import metrics
+        from lib.config import Config
+        from lib.process import connected_clients
+
+        shipped = dict(metrics.OPENVPN_STATUS_FILES)
+        monkeypatch.setattr(metrics, "OPENVPN_STATUS_FILES", shipped)
+        own = tmp_path / "own-status.log"
+        own.write_text("CLIENT_LIST\talice\t1.2.3.4:5\t10.8.0.2\n", encoding="utf-8")
+        conf = tmp_path / "server.conf"
+        conf.write_text(f"port 1194\nstatus {own} 10\n", encoding="utf-8")
+        cfg = Config(server_cn="vpn.example.com", server_conf=conf)
+
+        metrics.use_rendered_status_files(cfg)
+
+        assert metrics.OPENVPN_STATUS_FILES == {str(own): "udp"}
+        assert connected_clients() == 1
+
     def test_https_listener_binds_loopback_only(self):
         """The stunnel-fronted listener must not be reachable directly.
 

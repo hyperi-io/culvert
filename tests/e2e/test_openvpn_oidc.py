@@ -184,11 +184,15 @@ class TestOidcSignIn:
         certificate = f"/etc/vpn/pki/issued/{MEMBER}.crt"
         shown = docker_exec(SERVER, f"openssl x509 -in {certificate} -noout -serial")
         serial = shown.stdout.strip().partition("=")[2]
+        ca = docker_exec(
+            SERVER, "openssl x509 -in /etc/vpn/pki/ca.crt -noout -fingerprint -sha256"
+        )
+        issuer = ca.stdout.strip().partition("=")[2].replace(":", "").lower()
 
         def end(revoked: str) -> str:
             script = (
                 "from lib.management import end_revoked_sessions;"
-                f" end_revoked_sessions('udp', {{0x{revoked}}})"
+                f" end_revoked_sessions('udp', {{('{issuer}', 0x{revoked})}})"
             )
             done = docker_exec(SERVER, f'python3 -c "{script}"')
             return done.stdout + done.stderr

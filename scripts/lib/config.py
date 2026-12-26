@@ -930,11 +930,7 @@ class Config:
                 " applied"
             )
 
-        # PKI mode
-        if self.pki_mode not in ("local", "external"):
-            errors.append(
-                f"CULVERT_PKI_MODE='{self.pki_mode}' must be 'local' or 'external'"
-            )
+        errors.extend(self._pki_errors())
 
         # stunnel cert/key required when HTTPS listener enabled
         if self.https_enabled and self.protocol in (
@@ -990,50 +986,6 @@ class Config:
                 " use only letters, digits, '.', '_', '~' and '-'"
             )
 
-        # External PKI validation
-        if self.pki_mode == "external":
-            valid_providers = ("file", "openbao", "aws")
-            if not self.secrets_provider:
-                errors.append(
-                    "CULVERT_SECRETS_PROVIDER is required when PKI_MODE=external"
-                )
-            elif self.secrets_provider not in valid_providers:
-                errors.append(
-                    f"CULVERT_SECRETS_PROVIDER="
-                    f"'{self.secrets_provider}'"
-                    f" must be one of {valid_providers}"
-                )
-
-            # A WireGuard-only server reads none of the OpenVPN material.
-            openvpn_paths = [
-                ("secrets_ca_cert_path", "CULVERT_SECRETS_CA_CERT_PATH"),
-                ("secrets_server_cert_path", "CULVERT_SECRETS_SERVER_CERT_PATH"),
-                ("secrets_server_key_path", "CULVERT_SECRETS_SERVER_KEY_PATH"),
-            ]
-            for field_name, var_name in openvpn_paths:
-                if self.protocol != "wireguard" and not getattr(self, field_name):
-                    errors.append(f"{var_name} is required when PKI_MODE=external")
-
-            if self.secrets_provider == "openbao":
-                if not self.secrets_openbao_address:
-                    errors.append(
-                        "CULVERT_SECRETS_OPENBAO_ADDRESS"
-                        " is required for openbao provider"
-                    )
-                if (
-                    self.secrets_openbao_auth_method == "kubernetes"
-                    and not self.secrets_openbao_role
-                ):
-                    errors.append(
-                        "CULVERT_SECRETS_OPENBAO_ROLE is required for kubernetes auth"
-                    )
-
-            if self.secrets_provider == "aws":
-                if not self.secrets_aws_region:
-                    errors.append(
-                        "CULVERT_SECRETS_AWS_REGION is required for aws provider"
-                    )
-
         wg_paths = (self.secrets_wg_server_key_path, self.secrets_wg_peers_path)
         if self.protocol in ("wireguard", "both") and any(wg_paths):
             both = (
@@ -1079,10 +1031,6 @@ class Config:
                 )
             except ValueError:
                 pass
-
-        # Key type
-        if self.key_type not in ("ec", "rsa"):
-            errors.append(f"CULVERT_KEY_TYPE='{self.key_type}' must be 'ec' or 'rsa'")
 
         if self.log_mode not in ("file", "stdout", "both"):
             errors.append(
@@ -1184,17 +1132,82 @@ class Config:
                     f"CULVERT_OAUTH2_TLS_KEY='{self.oauth2_tls_key}' does not exist yet"
                 )
 
-        # Report results
-        for warning in warnings:
-            logger.warning(f"CONFIG: {warning}")
+        _report_validation(errors, warnings)
 
-        if errors:
-            for error in errors:
-                logger.error(f"CONFIG: {error}")
-            logger.error(f"Configuration validation failed: {len(errors)} error(s)")
-            sys.exit(1)
+    def validate_pki(self) -> None:
+        """Validate only what `init-pki-only` reads.
 
-        logger.debug("Configuration validation passed")
+        Raises SystemExit on validation failure.
+        """
+        errors = self._pki_errors()
+        if self.pki_mode == "local":
+            try:
+                validate_hostname(self.server_cn, "CULVERT_SERVER_CN")
+            except ValidationError as e:
+                errors.append(str(e))
+        _report_validation(errors)
+
+    def _pki_errors(self) -> list[str]:
+        """Return what is wrong with the settings the PKI is built from."""
+        errors: list[str] = []
+        if self.pki_mode not in ("local", "external"):
+            errors.append(
+                f"CULVERT_PKI_MODE='{self.pki_mode}' must be 'local' or 'external'"
+            )
+        if self.key_type not in ("ec", "rsa"):
+            errors.append(f"CULVERT_KEY_TYPE='{self.key_type}' must be 'ec' or 'rsa'")
+        if self.pki_mode != "external":
+            return errors
+
+        valid_providers = ("file", "openbao", "aws")
+        if not self.secrets_provider:
+            errors.append("CULVERT_SECRETS_PROVIDER is required when PKI_MODE=external")
+        elif self.secrets_provider not in valid_providers:
+            errors.append(
+                f"CULVERT_SECRETS_PROVIDER='{self.secrets_provider}'"
+                f" must be one of {valid_providers}"
+            )
+
+        # A WireGuard-only server reads none of the OpenVPN material.
+        openvpn_paths = [
+            ("secrets_ca_cert_path", "CULVERT_SECRETS_CA_CERT_PATH"),
+            ("secrets_server_cert_path", "CULVERT_SECRETS_SERVER_CERT_PATH"),
+            ("secrets_server_key_path", "CULVERT_SECRETS_SERVER_KEY_PATH"),
+        ]
+        for field_name, var_name in openvpn_paths:
+            if self.protocol != "wireguard" and not getattr(self, field_name):
+                errors.append(f"{var_name} is required when PKI_MODE=external")
+
+        if self.secrets_provider == "openbao":
+            if not self.secrets_openbao_address:
+                errors.append(
+                    "CULVERT_SECRETS_OPENBAO_ADDRESS is required for openbao provider"
+                )
+            if (
+                self.secrets_openbao_auth_method == "kubernetes"
+                and not self.secrets_openbao_role
+            ):
+                errors.append(
+                    "CULVERT_SECRETS_OPENBAO_ROLE is required for kubernetes auth"
+                )
+
+        if self.secrets_provider == "aws" and not self.secrets_aws_region:
+            errors.append("CULVERT_SECRETS_AWS_REGION is required for aws provider")
+        return errors
+
+
+def _report_validation(errors: list[str], warnings: list[str] | None = None) -> None:
+    """Log what validation found, and stop startup on any error."""
+    for warning in warnings or []:
+        logger.warning(f"CONFIG: {warning}")
+
+    if errors:
+        for error in errors:
+            logger.error(f"CONFIG: {error}")
+        logger.error(f"Configuration validation failed: {len(errors)} error(s)")
+        sys.exit(1)
+
+    logger.debug("Configuration validation passed")
 
 
 _TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
@@ -1253,6 +1266,9 @@ def _settings_int(s, key: str, default: int) -> int:
         return default
     # A boolean is an int to Python, so `true` would read as 1.
     if isinstance(val, bool):
+        _reject_setting(key, val, "a whole number")
+    # int() would cut 0.5 to 0, which turns some settings off.
+    if isinstance(val, float) and not val.is_integer():
         _reject_setting(key, val, "a whole number")
     if isinstance(val, int):
         return val

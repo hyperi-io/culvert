@@ -7,7 +7,6 @@
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
 import re
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -115,13 +114,18 @@ class TestRealStunnelTemplate:
     A broken shipped template would sail past a synthetic fixture.
     """
 
-    def _render(self, tmp_path, https_port=443, internal_port=1195, log_mode="file"):
+    def _render(
+        self, tmp_path, https_port=443, internal_port=1195, log_mode="file", edit=None
+    ):
         template = REPO_ROOT / "config" / "stunnel-server.conf.template"
         assert template.exists(), f"shipped template missing at {template}"
 
         server_dir = tmp_path / "server"
         server_dir.mkdir()
-        shutil.copy(template, server_dir / "stunnel-server.conf.template")
+        mounted = template.read_text(encoding="utf-8")
+        if edit:
+            mounted = mounted.replace(*edit, 1)
+        (server_dir / template.name).write_text(mounted, encoding="utf-8")
 
         log_dir = tmp_path / "log"
         log_dir.mkdir()
@@ -186,6 +190,14 @@ class TestRealStunnelTemplate:
 
         assert not re.search(r"(?m)^output\s*=", content)
         assert re.search(r"(?m)^foreground\s*=\s*yes$", content)
+
+    def test_a_mounted_templates_log_file_is_taken_out(self, tmp_path):
+        """A template from an earlier release names one, and stunnel then exits."""
+        earlier = "output = /var/log/vpn/stunnel.log\ncert ="
+        content, _, _ = self._render(tmp_path, edit=("cert =", earlier))
+
+        assert not re.search(r"(?m)^\s*output\s*=", content)
+        assert re.search(r"(?m)^cert\s*=", content)
 
     def test_requires_tls_13(self, tmp_path):
         """The listener must not negotiate below TLS 1.3."""

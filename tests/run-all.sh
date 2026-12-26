@@ -26,6 +26,7 @@ main() {
     local verbose=""
     local skip_e2e=""
     local failed=0
+    local not_run=""
 
     # Parse arguments
     while [[ $# -gt 0 ]]; do
@@ -86,16 +87,18 @@ main() {
         else
             log_warn "E2E tests skipped (Docker not available)"
             log_warn "Run manually with: pytest tests/e2e/ -m e2e"
+            not_run="${not_run} e2e"
         fi
     else
         log_warn "E2E tests skipped (--skip-e2e)"
+        not_run="${not_run} e2e"
     fi
 
     #---------------------------------------------------------------------------
     # Integration Tests
     #---------------------------------------------------------------------------
-    # They need a real OpenBao: tests/integration/docker-compose.openbao.yml.
-    if [[ -n "${OPENBAO_ADDR:-}" ]]; then
+    # They write to an OpenBao: tests/integration/docker-compose.openbao.yml.
+    if [[ -n "${CULVERT_TEST_OPENBAO_ADDR:-}" ]]; then
         log_header "Integration Tests"
         if (cd "${SCRIPT_DIR}/.." && pytest tests/integration/ ${verbose}); then
             log_info "Integration tests: PASSED"
@@ -104,7 +107,8 @@ main() {
             failed=1
         fi
     else
-        log_warn "Integration tests NOT run: set OPENBAO_ADDR and OPENBAO_TOKEN"
+        log_warn "Integration tests skipped: set CULVERT_TEST_OPENBAO_ADDR and _TOKEN"
+        not_run="${not_run} integration"
     fi
 
     #---------------------------------------------------------------------------
@@ -112,12 +116,17 @@ main() {
     #---------------------------------------------------------------------------
     log_header "Test Summary"
 
-    if [[ ${failed} -eq 0 ]]; then
-        log_info "All tests PASSED"
-        exit 0
-    else
+    if [[ -n "${not_run}" ]]; then
+        log_warn "Tiers NOT run:${not_run}"
+    fi
+    if [[ ${failed} -ne 0 ]]; then
         log_error "Some tests FAILED"
         exit 1
+    fi
+    if [[ -n "${not_run}" ]]; then
+        log_info "The tiers that ran PASSED"
+    else
+        log_info "All tests PASSED"
     fi
 }
 

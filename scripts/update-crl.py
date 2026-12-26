@@ -30,7 +30,7 @@ import scalo.logger  # noqa: E402
 from lib.config import Config  # noqa: E402
 from lib.pki import (  # noqa: E402
     WAIVER_KEEPS_LIST,
-    crl_next_update,
+    crl_next_update_time,
     crl_refresher,
     revoked_serials,
 )
@@ -55,7 +55,9 @@ def get_crl_expiry() -> str:
     """Get CRL expiry date."""
     if not (PKI_DIR / "crl.pem").exists():
         return "N/A"
-    return crl_next_update(PKI_DIR) or "unknown"
+    due = crl_next_update_time(PKI_DIR)
+    # The form openssl prints, which pads a one-digit day with a space.
+    return f"{due:%b} {due.day:2} {due:%H:%M:%S %Y} GMT" if due else "unknown"
 
 
 def reload_server(pid: int | None = None, proc: Path = Path("/proc")) -> bool:

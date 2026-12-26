@@ -399,6 +399,7 @@ name = "culvert"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "pyyaml" },
     { name = "scalo", extra = ["metrics", "secrets-aws", "secrets-vault"] },
 ]
@@ -416,7 +417,6 @@ secrets-vault = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "cryptography" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
@@ -426,6 +426,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=51,<52" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "scalo", extras = ["metrics", "secrets-vault", "secrets-aws"], specifier = ">=2.32.49,<3" },
     { name = "scalo", extras = ["opentelemetry"], marker = "extra == 'otel'" },
@@ -436,7 +437,6 @@ provides-extras = ["secrets-vault", "secrets-aws", "otel"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "cryptography", specifier = ">=51,<52" },
     { name = "pytest", specifier = ">=9.1,<10" },
     { name = "pytest-cov", specifier = ">=7.1,<8" },
     { name = "pytest-xdist", specifier = ">=3.8,<4" },

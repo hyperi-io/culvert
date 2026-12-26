@@ -759,12 +759,18 @@ class TestMistypedSettingsStopStartup:
             # A boolean is an int to Python, so it would read as 1 or 0.
             ("CULVERT_MAX_CLIENTS", "true"),
             ("CULVERT_CRL_POLL_SECONDS", "false"),
+            # Cut to 0, which turns the refresh off.
+            ("CULVERT_CRL_REFRESH_HOURS", "0.5"),
         ],
     )
     def test_unrecognised_value_exits(self, clean_env, monkeypatch, name, value):
         monkeypatch.setenv(name, value)
         with pytest.raises(SystemExit):
             Config.from_settings()
+
+    def test_a_float_that_is_a_whole_number_is_taken(self, clean_env, monkeypatch):
+        monkeypatch.setenv("CULVERT_CRL_REFRESH_HOURS", "12.0")
+        assert Config.from_settings().crl_refresh_hours == 12
 
     def test_empty_boolean_reads_as_unset(self, clean_env, monkeypatch):
         """Compose passes ${VAR:-} as an empty string for an unset variable."""

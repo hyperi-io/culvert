@@ -41,16 +41,40 @@ from scalo.logger import logger
 from scalo.metrics import create_metrics
 from scalo.metrics.groups import AppMetrics
 
+from lib.config import openvpn_listeners
 from lib.process import wg_show
 
-# Each listener's status file, as its server template names it, with
+# Each listener's status file, as the shipped templates name it, with
 # `status-version 3` beside it. Outside the log directory, which several
-# instances can share.
+# instances can share. A start replaces these with what it rendered.
 OPENVPN_STATUS_FILES = {
     "/run/vpn/status.log": "udp",
     "/run/vpn/status-https.log": "https",
     "/run/vpn/status-tcp.log": "tcp",
 }
+
+
+def use_rendered_status_files(cfg) -> None:
+    """Take each listener's status file from its rendered server config.
+
+    An operator's own template can name any path.
+    """
+    found = {}
+    for listener in openvpn_listeners(cfg):
+        if not listener.enabled or not listener.conf.is_file():
+            continue
+        words = [line.split() for line in listener.conf.read_text().splitlines()]
+        named = [each[1] for each in words if each[:1] == ["status"] and each[1:]]
+        if named:
+            found[named[-1]] = listener.name
+        else:
+            logger.warning(
+                f"{listener.conf} has no status line, so its clients are neither"
+                " counted nor drained"
+            )
+    OPENVPN_STATUS_FILES.clear()
+    OPENVPN_STATUS_FILES.update(found)
+
 
 # ---------------------------------------------------------------------------
 # Data types (used by parsers and tests)

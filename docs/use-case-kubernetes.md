@@ -267,8 +267,8 @@ optional, so drop its path if the Secret holds none. Without it the server mints
 a tls-crypt-v2 key and a client config works against that server and no other.
 
 A server that holds no CRL doesn't start. Where your CA publishes none, set
-`CULVERT_SECRETS_CRL_PATH: none`, delete any old `crl.pem` from the volume, and
-revoked certificates keep working. With the path set and no file there, OpenVPN
+`CULVERT_SECRETS_CRL_PATH: none`, delete any old `crl.pem` from the volume and
+restart the pod, and revoked certificates keep working. With the path set and no file there, OpenVPN
 starts only on an earlier CRL in the volume, and misses later revocations.
 
 The fetched files are checked as one set before any is written: the server

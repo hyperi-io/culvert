@@ -19,8 +19,10 @@ record="/run/culvert-serials/$2"
 case "$1" in
     add | update)
         rm -f "$record"
-        # shellcheck disable=SC2154  # OpenVPN sets both in the environment.
-        printf '%s %s\n' "$tls_serial_hex_0" "$time_unix" >"$record"
+        # The issuer is the certificate at depth 1, as two CAs can share a serial.
+        # shellcheck disable=SC2154  # OpenVPN sets all three in the environment.
+        printf '%s %s %s\n' "$tls_digest_sha256_1" "$tls_serial_hex_0" "$time_unix" \
+            >"$record"
         ;;
     delete) rm -f "$record" ;;
 esac

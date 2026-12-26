@@ -25,6 +25,7 @@ from tidy import register_teardown
 
 PKI = f"{REVOCATION_PROJECT}-pki"
 SERVER = f"{REVOCATION_PROJECT}-server"
+SERVER_B = f"{REVOCATION_PROJECT}-server-b"
 NETNS = f"{REVOCATION_PROJECT}-netns"
 ALICE = f"{REVOCATION_PROJECT}-alice"
 BOB = f"{REVOCATION_PROJECT}-bob"
@@ -180,9 +181,11 @@ def _write_pki() -> None:
     docker_exec(PKI, "touch /server-pki/.kept && chmod 700 /server-pki")
 
 
-def _connect_openvpn(client: str, name: str, proto: str = "udp") -> None:
+def _connect_openvpn(
+    client: str, name: str, proto: str = "udp", server: str = "server"
+) -> None:
     options = (
-        f"--client --dev tun0 --proto {proto} --remote server 1194 --nobind"
+        f"--client --dev tun0 --proto {proto} --remote {server} 1194 --nobind"
         " --connect-retry 1 2 --ca /shared/ca.crt"
         f" --cert /shared/{name}.crt --key /shared/{name}.key"
         f" --tls-crypt-v2 /shared/{name}.tc --remote-cert-tls server"
@@ -208,8 +211,9 @@ def _external_ca(*clients: str) -> Generator[None]:
         tidy_stack(REVOCATION_PROJECT)
 
 
-def _start_server(env: dict[str, str]) -> None:
-    up = compose_cmd(REVOCATION_PROJECT, "up", "--build", "--wait", "-d", "server")
+def _start_server(env: dict[str, str], *services: str) -> None:
+    named = services or ("server",)
+    up = compose_cmd(REVOCATION_PROJECT, "up", "--build", "--wait", "-d", *named)
     subprocess.run(
         up,
         env={**os.environ, **env},
@@ -449,5 +453,62 @@ class TestRevocationOnATcpOnlyServer:
         assert UP in _openvpn_log(TCP_LOG)
 
 
+@pytest.fixture(scope="class")
+def two_servers():
+    """Two servers, each on its own copy of one external identity."""
+    with _external_ca("client-alice", "client-bob"):
+        docker_exec(
+            PKI,
+            "cd /shared && cp ca.crt server.crt server.key tc.key crl.pem /shared-b/",
+        )
+        _start_server({"CULVERT_E2E_PROTOCOL": "openvpn"}, "server", "server-b")
+        yield
+
+
+@pytest.mark.usefixtures("two_servers")
+class TestTwoServersOnOneExternalIdentity:
+    """No volume in common, only the CA's list and the shared tls-crypt-v2 key."""
+
+    def test_a_revoked_client_is_refused_by_both(self):
+        for client, name in ((ALICE, "alice"), (BOB, "bob")):
+            _connect_openvpn(client, name, server="server-b")
+            _until(lambda c=client: _ping(c, OPENVPN_PEER), f"{client} on server b")
+
+        docker_exec(
+            PKI,
+            f"cd /root && {EASYRSA} revoke alice && {PUBLISH_CRL}"
+            " && cp /root/ca/crl.pem /shared-b/.crl && chmod 644 /shared-b/.crl"
+            " && mv /shared-b/.crl /shared-b/crl.pem",
+        )
+
+        # alice's client tries the same server again, and is refused there.
+        _until(
+            lambda: "certificate revoked: CN=alice" in _openvpn_log_of(SERVER_B),
+            "the second server refuses alice",
+        )
+        assert not _ping(ALICE, OPENVPN_PEER)
+        assert _ping(BOB, OPENVPN_PEER)
+        assert _client_log(BOB).count(UP) == 1
+
+        docker_exec(ALICE, "pkill openvpn; rm -f /tmp/openvpn.log", check=False)
+        _until(
+            lambda: docker_exec(ALICE, "pgrep openvpn", check=False).returncode != 0,
+            "alice's client stops",
+        )
+        refused = _openvpn_log_of(SERVER).count("certificate revoked: CN=alice")
+        _connect_openvpn(ALICE, "alice")
+        _until(
+            lambda: (
+                _openvpn_log_of(SERVER).count("certificate revoked: CN=alice") > refused
+            ),
+            "the first server refuses alice",
+        )
+        assert UP not in _client_log(ALICE)
+
+
+def _openvpn_log_of(server: str, path: str = UDP_LOG) -> str:
+    return docker_exec(server, f"cat {path}").stdout
+
+
 def _openvpn_log(path: str = UDP_LOG) -> str:
-    return docker_exec(SERVER, f"cat {path}").stdout
+    return _openvpn_log_of(SERVER, path)

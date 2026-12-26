@@ -37,11 +37,11 @@ Each file in `tests/unit/` names what it tests in its header.
 
 ## OpenBao Test (`tests/integration/`)
 
-`test_openbao_pki.py` fetches a PKI from a real OpenBao. It skips unless `OPENBAO_ADDR` is set. CI runs it against the throwaway server in `docker-compose.openbao.yml`:
+`test_openbao_pki.py` fetches a PKI from a real OpenBao. It writes to that server, so it reads `CULVERT_TEST_OPENBAO_ADDR` and `_TOKEN` and skips without them. CI runs it against the throwaway server in `docker-compose.openbao.yml`:
 
 ```bash
 docker compose -f tests/integration/docker-compose.openbao.yml up -d --wait
-OPENBAO_ADDR=http://127.0.0.1:8200 OPENBAO_TOKEN=culvert-test pytest tests/integration/ -v
+env CULVERT_TEST_OPENBAO_ADDR=http://127.0.0.1:8200 CULVERT_TEST_OPENBAO_TOKEN=culvert-test pytest tests/integration/ -v
 docker compose -f tests/integration/docker-compose.openbao.yml down -v
 ```
 
@@ -49,7 +49,7 @@ docker compose -f tests/integration/docker-compose.openbao.yml down -v
 
 Test full VPN connectivity against a self-contained docker-compose stack
 (server + client + target containers brought up by `conftest.py`).
-`test_wireguard_fleet.py` brings up its own two WireGuard servers on one key and one peers file. `test_shared_pki.py` runs two servers on one PKI volume.
+`test_wireguard_fleet.py` brings up its own two WireGuard servers on one key and one peers file. `test_shared_pki.py` runs two servers on one PKI volume. `test_revocation.py` also runs two on one external identity with no shared volume.
 
 `test_kernel_firewall.py` and `test_kernel_wireguard.py` call the shipped functions inside culvert's own image and read the result back with `iptables-save`, `wg show` and `ip link show`. They test the firewall rules `scripts/lib/network.py` installs and the live `wg` sync. They need Docker and the `wireguard` kernel module on the Docker host.
 
@@ -93,10 +93,11 @@ created it, so you can tell at a glance what a stray object belongs to:
 | docker e2e connectivity | `culvert-test-e2e-server`, `-client`, `-client-b`, `-target`, `-apparmor` |
 | docker e2e kernel | `culvert-test-e2e-kernel-net`, `-noadmin`, `-peer-a`, `-peer-b` |
 | docker e2e WireGuard fleet | `culvert-test-e2e-wg-fleet-admin`, `-server-a`, `-server-b`, `-client-a`, `-client-b` |
-| docker e2e revocation | `culvert-test-e2e-revocation-server`, `-netns`, `-pki`, `-alice`, `-bob`, `-wg` |
+| docker e2e revocation | `culvert-test-e2e-revocation-*` |
 | docker e2e routing control | `culvert-test-e2e-routing-server`, `-receiver`, `-client-a`, `-client-b`, `-admin`, `-admin-unrouted`, `-nonadmin` |
 | docker e2e OIDC sign-in | `culvert-test-e2e-oidc-server`, `-dex`, `-client` |
 | docker e2e shared PKI | `culvert-test-e2e-shared-pki-first`, `-second` |
+| docker e2e live revocation | `culvert-test-e2e-live-*` |
 | docker OpenBao fetch | `culvert-test-openbao` |
 | cluster | `culvert-test-k8s-client`, `culvert-test-k8s-target`, release `culvert-test` |
 
@@ -122,12 +123,12 @@ not delete the namespace: a namespace still Terminating when the next run starts
 makes every pod creation fail, which reads as a cluster fault rather than as
 leftover state.
 
-`tests/run-all.sh` runs the unit and e2e tiers. Without Docker it skips e2e with a warning and still exits 0.
+`tests/run-all.sh` runs the unit and e2e tiers, and the integration tier when `CULVERT_TEST_OPENBAO_ADDR` is set. It skips a tier it can't run, and its summary names each one.
 
 ```bash
 # Unit tests only (fast, no Docker)
 python3 -m pytest tests/unit/ -v
 
-# Unit and e2e
+# Every tier this host can run
 ./tests/run-all.sh
 ```

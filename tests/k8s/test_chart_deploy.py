@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 from conftest import ready_pod, release_name
@@ -31,6 +32,7 @@ from conftest import ready_pod, release_name
 pytestmark = pytest.mark.k8s
 
 RELEASE = release_name()
+CONTRACT = Path(__file__).parents[2] / "deploy" / "deployment-contract.json"
 
 
 def _pod_name(kubectl) -> str:
@@ -75,15 +77,10 @@ class TestChartInstalls:
         )
         sec = json.loads(result.stdout) if result.stdout.strip() else {}
         added = (sec.get("capabilities") or {}).get("add") or []
-        assert "NET_ADMIN" in added, f"NET_ADMIN not granted: {sec}"
-        # OpenVPN drops to user nobody once its sockets are bound and needs
-        # the first three to do it, or it exits 1 and the chart never starts.
-        # A stop or a reload can't reach it afterwards without KILL.
-        for cap in ("SETPCAP", "SETGID", "SETUID", "KILL"):
-            assert cap in added, (
-                f"{cap} not granted: {sec}. OpenVPN needs it to drop to nobody,"
-                " or to be stopped and reloaded once it has."
-            )
+        # The contract says what each one is for.
+        contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        wanted = contract["security"]["capabilities_add"]
+        assert set(wanted) <= set(added), f"{wanted} not all granted: {sec}"
         assert sec.get("allowPrivilegeEscalation") is False, (
             f"allowPrivilegeEscalation should be false: {sec}"
         )
