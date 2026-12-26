@@ -12,6 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+import lib.health
 import lib.openvpn as openvpn_mod
 import lib.process
 import pytest
