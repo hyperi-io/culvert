@@ -37,8 +37,10 @@ services:
     entrypoint: ["sleep", "infinity"]
     init: true
     container_name: culvert-test-e2e-revocation-netns
+    # Some Compose releases fail `up --wait` on a dependency with no check.
     healthcheck:
-      disable: true
+      test: ["CMD", "true"]
+      interval: 1s
     sysctls:
       net.ipv4.ip_forward: "1"
     networks:
