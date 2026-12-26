@@ -7,6 +7,7 @@
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -222,16 +223,64 @@ class TestWstunnelTlsVerification:
             path_prefix=path_prefix,
         )
 
-    def test_the_path_prefix_rides_in_the_documented_command(self) -> None:
-        config = self._config("vpn.example.com", path_prefix="k3y")
+    @pytest.mark.parametrize(
+        ("endpoint", "prefix"),
+        [
+            pytest.param("vpn.example.com", "", id="any-path"),
+            pytest.param("vpn.example.com", "k3y", id="prefix"),
+            # A shell expands the one and globs the other, unquoted.
+            pytest.param("[2001:db8::1]", "~root", id="shell-metacharacters"),
+        ],
+    )
+    def test_one_command_is_printed_for_each_shell(
+        self, endpoint: str, prefix: str
+    ) -> None:
+        config = self._config(endpoint, path_prefix=prefix)
 
+        command = (
+            "wstunnel client -L 'udp://127.0.0.1:51820:127.0.0.1:51820'"
+            f" --tls-verify-certificate 'wss://{endpoint}:443'"
+        )
+        secret = f"WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX='{prefix}'"
+        posix = f"{secret} {command}" if prefix else command
+        powershell = f"$env:{secret}; {command}" if prefix else command
+        lines = config.splitlines()
+        assert lines[lines.index("# Linux and macOS:") + 1] == f"#   {posix}"
+        assert lines[lines.index("# Windows PowerShell:") + 1] == f"#   {powershell}"
         # A variable, because a flag shows in the client host's process list.
-        assert "#   WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX=k3y wstunnel client " in config
         assert "--http-upgrade-path-prefix" not in config
-        assert "$env:WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX" in config
 
-    def test_no_path_prefix_when_the_server_accepts_any(self) -> None:
-        assert "PATH_PREFIX" not in self._config("vpn.example.com")
+    @pytest.mark.parametrize("prefix", ["k3y", "~root"])
+    def test_a_posix_shell_passes_every_value_on_unchanged(
+        self, tmp_path, prefix: str
+    ) -> None:
+        stub = tmp_path / "wstunnel"
+        stub.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX" "$@"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        config = self._config("[2001:db8::1]", path_prefix=prefix).splitlines()
+        line = config[config.index("# Linux and macOS:") + 1].removeprefix("#   ")
+
+        ran = subprocess.run(
+            ["sh", "-c", line],
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+
+        assert ran.stdout.splitlines() == [
+            prefix,
+            "client",
+            "-L",
+            "udp://127.0.0.1:51820:127.0.0.1:51820",
+            "--tls-verify-certificate",
+            "wss://[2001:db8::1]:443",
+        ]
 
     def test_verification_is_always_requested(self) -> None:
         assert "--tls-verify-certificate" in self._config("vpn.example.com")
@@ -239,7 +288,7 @@ class TestWstunnelTlsVerification:
     def test_sni_override_when_the_dialled_address_is_not_the_cert_name(self) -> None:
         config = self._config("203.0.113.10", tls_server_name="vpn.example.com")
 
-        assert "--tls-sni-override vpn.example.com" in config
+        assert "--tls-sni-override 'vpn.example.com'" in config
 
     def test_no_sni_override_when_the_endpoint_is_the_cert_name(self) -> None:
         config = self._config("vpn.example.com", tls_server_name="vpn.example.com")

@@ -221,8 +221,7 @@ def setup_log_rotation(
     """Write the logrotate config for the server's logs, returning it and its state.
 
     copytruncate, because OpenVPN, stunnel and the daemon logs keep an O_APPEND
-    descriptor open and never reopen it. The status files are not logs: OpenVPN
-    rewrites them in place every few seconds, so they are not listed.
+    descriptor open and never reopen it.
     """
     log_dir = Path(cfg.log_dir)
     logs = " ".join(
@@ -462,14 +461,17 @@ class ProcessManager:
         now = time.monotonic()
         for name, (cmd, daemon, log_file, on_kill) in list(self._commands.items()):
             proc = self.processes.get(name)
-            if name not in self.failed_starts and proc and proc.poll() is None:
+            failed = name in self.failed_starts
+            if not failed and proc and proc.poll() is None:
                 continue
             due = self._restart_at.get(name)
             if due is None:
                 # A negative code is a signal, so the child tidied nothing up.
                 # An optional child may crash with any code and tidy nothing.
+                # One that failed to start left nothing since its last death.
                 optional = name in self._optional
-                if on_kill and proc and ((proc.poll() or 0) < 0 or optional):
+                swept = failed or proc is None
+                if on_kill and not swept and ((proc.poll() or 0) < 0 or optional):
                     # Whatever it raises, the other tunnels need the supervisor.
                     try:
                         on_kill()

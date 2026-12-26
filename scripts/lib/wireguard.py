@@ -499,25 +499,30 @@ def generate_https_tunnel_client_config(
     # wstunnel accepts any certificate unless verification is asked for.
     tls_flags = " --tls-verify-certificate"
     if tls_server_name and tls_server_name != server_endpoint:
-        tls_flags += f" --tls-sni-override {tls_server_name}"
+        tls_flags += f" --tls-sni-override '{tls_server_name}'"
+    # Every value is single-quoted, so no shell expands or globs one. None of
+    # them can hold a quote.
+    command = (
+        "wstunnel client"
+        f" -L 'udp://127.0.0.1:51820:127.0.0.1:{server_port}'"
+        f"{tls_flags}"
+        f" 'wss://{server_endpoint}:{wstunnel_port}'"
+    )
     # In the environment, so the secret stays out of the client's process list.
-    secret, windows = "", []
+    posix, powershell = command, command
     if path_prefix:
-        secret = f"WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX={path_prefix} "
-        windows = [
-            "# Windows PowerShell: set $env:WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX first,",
-            "# then run the command from `wstunnel` on.",
-        ]
+        secret = f"WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX='{path_prefix}'"
+        posix = f"{secret} {command}"
+        powershell = f"$env:{secret}; {command}"
 
     header = [
         "# WireGuard over HTTPS (wstunnel required)",
         "#",
-        "# Start wstunnel before activating this WireGuard config:",
-        f"#   {secret}wstunnel client"
-        f" -L udp://127.0.0.1:51820:127.0.0.1:{server_port}"
-        f"{tls_flags}"
-        f" wss://{server_endpoint}:{wstunnel_port}",
-        *windows,
+        "# Start wstunnel before activating this WireGuard config.",
+        "# Linux and macOS:",
+        f"#   {posix}",
+        "# Windows PowerShell:",
+        f"#   {powershell}",
         "#",
         "# The WireGuard Endpoint below connects to the local wstunnel listener.",
         "# wstunnel carries the UDP tunnel inside WebSocket/TLS, so it travels",

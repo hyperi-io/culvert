@@ -218,7 +218,7 @@ class TestCrlReadableByOpenVpn:
 
 @pytest.mark.usefixtures("kernel")
 def test_stunnel_without_its_own_log_writes_to_stderr():
-    """stdout and both modes rely on the supervisor getting its lines."""
+    """Every log mode relies on the supervisor getting its lines."""
     shell(
         NET,
         "mkdir -p /var/log/vpn && openssl req -x509 -newkey rsa:2048 -nodes"
@@ -264,6 +264,34 @@ class TestExternalPkiWithoutACrl:
 
         assert refused.returncode != 0
         assert "CULVERT_SECRETS_CRL_PATH" in refused.stdout + refused.stderr
+
+    def test_an_externally_issued_certificate_gets_configs(self):
+        """The operator places the CA-signed pair, and generate-client does the rest."""
+        env = {
+            **EXTERNAL,
+            "CULVERT_SECRETS_CRL_PATH": "none",
+            "CULVERT_STUNNEL_CERT": "/tmp/ext/server.crt",
+            "CULVERT_STUNNEL_KEY": "/tmp/ext/server.key",
+        }
+        shell(NET, EXTERNAL_PKI)
+        python(RENDER, env)
+        shell(
+            NET,
+            "cd /tmp/ext && openssl req -x509 -newkey ec"
+            " -pkeyopt ec_paramgen_curve:secp384r1 -nodes -sha384 -days 2"
+            " -subj /CN=alice -CA ca.crt -CAkey ca.key"
+            " -addext extendedKeyUsage=clientAuth"
+            f" -keyout {PKI}/private/alice.key -out {PKI}/issued/alice.crt",
+        )
+
+        shell(
+            NET,
+            "generate-client --protocol openvpn --config-only --name alice",
+            env=env,
+        )
+
+        config = shell(NET, "cat /etc/vpn/clients/alice-udp-split.ovpn").stdout
+        assert "BEGIN OpenVPN tls-crypt-v2 client key" in config
 
     def test_every_listener_starts(self):
         shell(NET, EXTERNAL_PKI)

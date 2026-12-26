@@ -20,6 +20,7 @@ import json
 import os
 import ssl
 import urllib.request
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -29,7 +30,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 SECRET_BASE = "secret/data/culvert-test"
-SECRET_NAMES = ("ca-cert", "server-cert", "server-key")
+SECRET_NAMES = ("ca-cert", "server-cert", "server-key", "crl")
 
 
 def _bao_request(method: str, path: str, data: dict | None = None):
@@ -54,6 +55,27 @@ def _bao_request(method: str, path: str, data: dict | None = None):
     return urllib.request.urlopen(req, timeout=10, context=ctx)
 
 
+def _store(name: str, content: str) -> None:
+    _bao_request("POST", f"{SECRET_BASE}/{name}", {"data": {"value": content}})
+
+
+def _config(pki, **extra):
+    from lib.config import Config
+
+    return Config(
+        pki_mode="external",
+        pki_dir=pki,
+        secrets_provider="openbao",
+        secrets_openbao_address=os.environ["OPENBAO_ADDR"],
+        secrets_openbao_auth_method="token",
+        secrets_openbao_token=os.environ.get("OPENBAO_TOKEN", ""),
+        secrets_ca_cert_path=f"{SECRET_BASE}/ca-cert",
+        secrets_server_cert_path=f"{SECRET_BASE}/server-cert",
+        secrets_server_key_path=f"{SECRET_BASE}/server-key",
+        **extra,
+    )
+
+
 @pytest.fixture
 def openbao_test_secrets(issue_cert):
     """Store a real CA, server certificate and key in OpenBao, then clean up.
@@ -67,17 +89,13 @@ def openbao_test_secrets(issue_cert):
         zip(
             SECRET_NAMES,
             (pem.decode() for pem in (ca.cert_pem, server.cert_pem, server.key_pem)),
-            strict=True,
+            strict=False,
         )
     )
     for name, content in secrets.items():
-        _bao_request(
-            "POST",
-            f"{SECRET_BASE}/{name}",
-            {"data": {"value": content}},
-        )
+        _store(name, content)
 
-    yield secrets
+    yield secrets | {"ca": ca}
 
     # Cleanup
     for name in SECRET_NAMES:
@@ -113,7 +131,6 @@ def test_openbao_health():
 
 def test_fetch_certs_from_openbao(openbao_test_secrets, tmp_path):
     """Fetch test certs from real OpenBao via full external PKI flow."""
-    from lib.config import Config
     from lib.pki import fetch_external_pki
 
     pki = tmp_path / "pki"
@@ -121,19 +138,7 @@ def test_fetch_certs_from_openbao(openbao_test_secrets, tmp_path):
     (pki / "issued").mkdir()
     (pki / "private").mkdir()
 
-    cfg = Config(
-        pki_mode="external",
-        pki_dir=pki,
-        secrets_provider="openbao",
-        secrets_openbao_address=os.environ["OPENBAO_ADDR"],
-        secrets_openbao_auth_method="token",
-        secrets_openbao_token=os.environ.get("OPENBAO_TOKEN", ""),
-        secrets_ca_cert_path=f"{SECRET_BASE}/ca-cert",
-        secrets_server_cert_path=f"{SECRET_BASE}/server-cert",
-        secrets_server_key_path=f"{SECRET_BASE}/server-key",
-    )
-
-    result = fetch_external_pki(cfg)
+    result = fetch_external_pki(_config(pki))
     assert result is True
 
     assert (pki / "ca.crt").read_text() == openbao_test_secrets["ca-cert"]
@@ -141,3 +146,35 @@ def test_fetch_certs_from_openbao(openbao_test_secrets, tmp_path):
     assert cert == openbao_test_secrets["server-cert"]
     key = (pki / "private" / "server.key").read_text()
     assert key == openbao_test_secrets["server-key"]
+
+
+def test_a_refresh_takes_a_new_crl_from_openbao_and_no_older_one(
+    openbao_test_secrets, write_crl, tmp_path
+):
+    """The list the CA publishes reaches disk, and never goes back."""
+    from lib.pki import fetch_external_pki, refetch_external_crl, revoked_serials
+
+    pki = tmp_path / "pki"
+    pki.mkdir()
+
+    def publish(number, revoked=()):
+        crl = tmp_path / f"crl-{number}.pem"
+        expiry = datetime.now(UTC) + timedelta(days=1)
+        ca = openbao_test_secrets["ca"]
+        write_crl(crl, expiry, issuer=ca, number=number, revoked=revoked)
+        _store("crl", crl.read_text())
+        return crl.read_bytes()
+
+    first = publish(1)
+    cfg = _config(pki, secrets_crl_path=f"{SECRET_BASE}/crl")
+    assert fetch_external_pki(cfg)
+    assert (pki / "crl.pem").read_bytes().strip() == first.strip()
+
+    second = publish(2, revoked=[4242])
+    assert refetch_external_crl(cfg)
+    assert (pki / "crl.pem").read_bytes().strip() == second.strip()
+    assert revoked_serials(pki) == {"1092"}
+
+    publish(1)
+    assert not refetch_external_crl(cfg)
+    assert (pki / "crl.pem").read_bytes().strip() == second.strip()

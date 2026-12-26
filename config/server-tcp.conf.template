@@ -85,7 +85,7 @@ learn-address /usr/local/bin/record-serial
 
 reneg-sec ${OPENVPN_RENEG_SEC}
 
-status /var/log/vpn/status-tcp.log 10
+status /run/vpn/status-tcp.log 10
 status-version 3
 log-append /var/log/vpn/openvpn-tcp.log
 verb ${OPENVPN_VERB}

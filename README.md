@@ -84,7 +84,7 @@ A profile is a YAML of site defaults under `profiles/`, loaded with `CULVERT_PRO
 
 Kubernetes has no profile but has a walkthrough: [docs/use-case-kubernetes.md](docs/use-case-kubernetes.md), the chart at `oci://ghcr.io/hyperi-io/charts/culvert`, one replica by default, assembled from [deploy/deployment-contract.json](deploy/deployment-contract.json) on the scalo-service library chart.
 
-External PKI keeps the CA key at your CA, so Culvert neither signs nor revokes OpenVPN client certificates. Issue one there, place it at `pki/issued/<name>.crt` and `pki/private/<name>.key`, and run `generate-client --config-only --name <name>`. Revoke at the CA and the refresh from `CULVERT_SECRETS_CRL_PATH` ends the session. The server doesn't start without a CRL. Setting that path to `none` starts it anyway, and revoked certificates keep working.
+External PKI keeps the CA key at your CA, so Culvert neither signs nor revokes OpenVPN client certificates. Issue one there, place it at `pki/issued/<name>.crt` and `pki/private/<name>.key`, and run `generate-client --config-only --name <name>`. Revoke at the CA and the refresh from `CULVERT_SECRETS_CRL_PATH` ends the session. The server doesn't start without a CRL. Setting that path to `none` starts it anyway. `none` only lifts the need for a list at start. A `crl.pem` already in the PKI directory is still enforced and nothing renews it, so delete it to run without one. With no list, revoked certificates keep working.
 
 One listener (`CULVERT_METRICS_ADDR`, default `0.0.0.0:9090`) serves `/livez`, `/readyz` and, with `CULVERT_METRICS_ENABLED=true`, `/metrics`. OTLP push needs metrics on as well, then `CULVERT_OTEL_ENABLED=true` and `CULVERT_OTEL_ENDPOINT`. Point a `startupProbe` at `/livez`: Kubernetes suspends liveness until it passes.
 
@@ -100,7 +100,7 @@ Alert on three metrics:
 | `vpn_crl_fetch_failures_total` | it increases | A new revocation may not apply |
 | `vpn_wireguard_endpoint_flaps_total{peer}` | it increases | Two devices may share a key |
 
-At a negative expiry OpenVPN rejects every client with `certificate expired`. With the CRL in OpenBao or AWS and `CULVERT_CRL_REFRESH_HOURS` above 0, a failed fetch is retried after 1 minute, doubling to 15. A flap is a peer's endpoint returning to an address seen in the last 10 minutes, and the log warning names the peer and both addresses. A roaming phone moves once and stays.
+At a negative expiry OpenVPN rejects every client with `certificate expired`. With the CRL in OpenBao or AWS and `CULVERT_CRL_REFRESH_HOURS` above 0, a failed fetch is retried after 1 minute, doubling to 15. A flap is a peer's endpoint returning to an address seen in the last 10 minutes, and the log warning names the peer and both addresses. A phone that leaves a network and rejoins it in that time counts too.
 
 ## Documentation, help and licence
 

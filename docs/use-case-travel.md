@@ -58,9 +58,11 @@ WireGuard, set a secret path prefix, for example `openssl rand -hex 16`:
 CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX=<secret>
 ```
 
-Clients issued after that set it as `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX` in front
-of their wstunnel command, which keeps it out of the client's process list. The
-server reads it from a file rather than its command line. To rotate, list `<new>,<old>`, reissue every client, then drop
+Clients issued after that set it as `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`, which
+keeps it out of the client's process list. The server reads it from a file rather
+than its command line. A client config with `--http-upgrade-path-prefix` in its
+command still shows the secret there, and `--status` doesn't mark it, so issue
+that client again. To rotate, list `<new>,<old>`, reissue every client, then drop
 `<old>`. `generate-client --status` lists the clients still issued with the old
 one as STALE.
 
@@ -96,11 +98,16 @@ For WireGuard, start the wstunnel client, then activate a `wg-https-`
 config. The first lines of each `wg-https-*.conf` hold the exact command:
 
 ```bash
-wstunnel client -L udp://127.0.0.1:51820:127.0.0.1:51820 \
-  --tls-verify-certificate wss://vpn.example.com:4443
+# Linux and macOS
+wstunnel client -L 'udp://127.0.0.1:51820:127.0.0.1:51820' --tls-verify-certificate 'wss://vpn.example.com:4443'
 # a full tunnel needs the server routed outside it first (Linux shown)
 sudo ip route add <server address> via <your gateway>
 # then activate laptop/wg-https-full.conf in your WireGuard client
+```
+
+```powershell
+# Windows PowerShell
+wstunnel client -L 'udp://127.0.0.1:51820:127.0.0.1:51820' --tls-verify-certificate 'wss://vpn.example.com:4443'
 ```
 
 Behind an HTTP proxy, run `generate-client --name laptop --proxy proxy.example.com:8080` on the server, with `--config-only` added for a client that already has a certificate. It writes `laptop-proxy-split.ovpn`, `laptop-proxy-full.ovpn` and `laptop-proxy-stunnel.conf`. stunnel asks the proxy to `CONNECT` to the HTTPS listener, so start it with the proxy file and then connect a proxy `.ovpn`. For a proxy that wants a password, add `--proxy-auth` and replace `CHANGE_ME` in the stunnel file.

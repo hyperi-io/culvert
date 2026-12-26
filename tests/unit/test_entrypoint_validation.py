@@ -70,9 +70,11 @@ class TestServerStartMetrics:
     """What run_server leaves for the session counts and the metrics gauges."""
 
     def test_old_status_files_go_and_each_tunnel_is_given_its_room(
-        self, monkeypatch, tmp_path
+        self, monkeypatch, tmp_path, manager
     ):
         entrypoint = importlib.import_module("entrypoint")
+        # The fixture puts pytest's signal handlers back afterwards.
+        monkeypatch.setattr(entrypoint, "ProcessManager", lambda: manager)
         stale = tmp_path / "status-tcp.log"
         stale.write_text("CLIENT_LIST\told\n", encoding="utf-8")
         monkeypatch.setattr("lib.metrics.OPENVPN_STATUS_FILES", {str(stale): "tcp"})
@@ -96,10 +98,14 @@ class TestServerStartMetrics:
             "start_observability",
             "RevocationCheck",
             "start_crl_refresh",
-            "start_server",
         ):
             monkeypatch.setattr(entrypoint, name, lambda *a, **k: ())
         given = {}
+        monkeypatch.setattr(
+            entrypoint,
+            "start_server",
+            lambda *a, **k: given.update(stale_at_start=stale.exists()),
+        )
         monkeypatch.setattr(entrypoint, "init_metrics", lambda *a, **k: given.update(k))
         cfg = Config(
             server_cn="vpn.example.com",
@@ -111,7 +117,49 @@ class TestServerStartMetrics:
         entrypoint.run_server(cfg)
 
         assert given["capacity"] == {"udp": 20, "tcp": 20}
-        assert not stale.exists()
+        assert given["stale_at_start"] is False
+
+
+class TestToolCommands:
+    """The container's commands that hand over to a tool, or only set up the PKI."""
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["generate-client", "--name", "alice"],
+            ["generate-client", "--status"],
+            ["revoke-client", "--protocol", "wireguard", "alice"],
+            ["update-crl"],
+        ],
+        ids=lambda argv: " ".join(argv),
+    )
+    def test_a_tool_gets_its_arguments_as_given(self, monkeypatch, argv):
+        entrypoint = importlib.import_module("entrypoint")
+        ran = []
+        monkeypatch.setattr(entrypoint.sys, "argv", ["/entrypoint.py", *argv])
+        monkeypatch.setattr(entrypoint.os, "execvp", lambda *a: ran.append(a))
+
+        entrypoint.main()
+
+        tool = f"/usr/local/bin/{argv[0]}"
+        assert ran == [(tool, [tool, *argv[1:]])]
+
+    def test_init_pki_only_refuses_settings_a_server_would(
+        self, monkeypatch, clean_env
+    ):
+        """A mistyped mode would otherwise mint a CA of its own."""
+        entrypoint = importlib.import_module("entrypoint")
+        made = []
+        monkeypatch.setattr(entrypoint.sys, "argv", ["/entrypoint.py", "init-pki-only"])
+        monkeypatch.setattr(entrypoint, "setup_directories", lambda cfg: None)
+        monkeypatch.setattr(entrypoint, "init_pki", made.append)
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_PKI_MODE", "extern")
+
+        with pytest.raises(SystemExit):
+            entrypoint.main()
+
+        assert made == []
 
 
 class TestValidateIPv4:

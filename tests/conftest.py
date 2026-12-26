@@ -36,6 +36,17 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     run_teardowns()
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport():
+    """Fail a test CI skipped, by name: everything it runs can run there."""
+    report = yield
+    # An expected failure reads as a skip, and isn't one.
+    if os.environ.get("CI") and report.skipped and not hasattr(report, "wasxfail"):
+        report.outcome = "failed"
+        report.longrepr = f"skipped in CI, where it has to run: {report.longrepr}"
+    return report
+
+
 @pytest.fixture
 def temp_dir():
     """Create a temporary directory for tests."""
@@ -75,8 +86,12 @@ def write_crl():
     to `openssl crl`, so anything less would not exercise the parse.
     """
 
-    def _write(path, next_update, *, issuer=None, revoked=()):
-        """Sign with issuer (an issue_cert CA) or a throwaway key, revoking serials."""
+    def _write(path, next_update, *, issuer=None, revoked=(), issued=None, number=None):
+        """Sign with issuer (an issue_cert CA) or a throwaway key, revoking serials.
+
+        issued is the list's lastUpdate and number its CRL number, where a test
+        orders two lists.
+        """
         from datetime import timedelta
 
         from cryptography import x509
@@ -92,13 +107,15 @@ def write_crl():
         else:
             key, name = issuer.key, issuer.cert.subject
         # Issued before it expires, whether next_update is past or future.
-        last_update = min(datetime.now(UTC), next_update) - timedelta(days=1)
+        last_update = issued or min(datetime.now(UTC), next_update) - timedelta(days=1)
         builder = (
             x509.CertificateRevocationListBuilder()
             .issuer_name(name)
             .last_update(last_update)
             .next_update(next_update)
         )
+        if number is not None:
+            builder = builder.add_extension(x509.CRLNumber(number), critical=False)
         for serial in revoked:
             builder = builder.add_revoked_certificate(
                 x509.RevokedCertificateBuilder()

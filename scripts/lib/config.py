@@ -1044,6 +1044,11 @@ class Config:
             elif self.pki_mode != "external":
                 errors.append(f"{both} need CULVERT_PKI_MODE=external")
 
+        if self.crl_refresh_hours < 0:
+            errors.append(
+                f"CULVERT_CRL_REFRESH_HOURS={self.crl_refresh_hours} must be 0 or more"
+            )
+
         if self.crl_poll_seconds < 0:
             errors.append(
                 f"CULVERT_CRL_POLL_SECONDS={self.crl_poll_seconds} must be 0 or more"
@@ -1246,6 +1251,9 @@ def _settings_int(s, key: str, default: int) -> int:
     val = s.get(key, default)
     if val is None or val == "":
         return default
+    # A boolean is an int to Python, so `true` would read as 1.
+    if isinstance(val, bool):
+        _reject_setting(key, val, "a whole number")
     if isinstance(val, int):
         return val
     try:

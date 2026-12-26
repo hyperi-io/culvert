@@ -35,8 +35,8 @@ TCP_PEER = "10.8.1.1"
 WG_PEER = "10.8.3.1"
 UP = "Initialization Sequence Completed"
 # Each OpenVPN listener writes its own status file and log.
-UDP_STATUS, UDP_LOG = "/var/log/vpn/status.log", "/var/log/vpn/openvpn.log"
-TCP_STATUS, TCP_LOG = "/var/log/vpn/status-tcp.log", "/var/log/vpn/openvpn-tcp.log"
+UDP_STATUS, UDP_LOG = "/run/vpn/status.log", "/var/log/vpn/openvpn.log"
+TCP_STATUS, TCP_LOG = "/run/vpn/status-tcp.log", "/var/log/vpn/openvpn-tcp.log"
 TCP_ONLY = {
     "CULVERT_E2E_PROTOCOL": "openvpn",
     "CULVERT_E2E_UDP": "false",

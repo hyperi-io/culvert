@@ -92,6 +92,22 @@ main() {
     fi
 
     #---------------------------------------------------------------------------
+    # Integration Tests
+    #---------------------------------------------------------------------------
+    # They need a real OpenBao: tests/integration/docker-compose.openbao.yml.
+    if [[ -n "${OPENBAO_ADDR:-}" ]]; then
+        log_header "Integration Tests"
+        if (cd "${SCRIPT_DIR}/.." && pytest tests/integration/ ${verbose}); then
+            log_info "Integration tests: PASSED"
+        else
+            log_error "Integration tests: FAILED"
+            failed=1
+        fi
+    else
+        log_warn "Integration tests NOT run: set OPENBAO_ADDR and OPENBAO_TOKEN"
+    fi
+
+    #---------------------------------------------------------------------------
     # Summary
     #---------------------------------------------------------------------------
     log_header "Test Summary"

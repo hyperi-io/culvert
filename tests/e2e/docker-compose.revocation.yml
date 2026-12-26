@@ -64,6 +64,7 @@ services:
       - SETGID
       - SETUID
       - KILL
+      - NET_BIND_SERVICE
     devices:
       - /dev/net/tun
     network_mode: service:netns

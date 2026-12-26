@@ -29,6 +29,7 @@ for _scripts_path in ["/etc/vpn/scripts", str(Path(__file__).parent)]:
 import scalo.logger  # noqa: E402
 from lib.config import Config  # noqa: E402
 from lib.pki import (  # noqa: E402
+    WAIVER_KEEPS_LIST,
     crl_next_update,
     crl_refresher,
     revoked_serials,
@@ -66,12 +67,18 @@ def reload_server(pid: int | None = None, proc: Path = Path("/proc")) -> bool:
     """
     pid = SERVER_PID if pid is None else pid
     try:
-        argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+        cmdline = (proc / str(pid) / "cmdline").read_bytes()
     except OSError:
         return False
-    if not any(arg.endswith(b"entrypoint.py") for arg in argv) or b"server" not in argv:
+    argv = [arg for arg in cmdline.split(b"\0") if arg]
+    script = [i for i, arg in enumerate(argv) if arg.endswith(b"entrypoint.py")]
+    # With no command the entrypoint runs the server.
+    if not script or argv[script[0] + 1 :][:1] not in ([], [b"server"]):
         return False
-    os.kill(pid, signal.SIGHUP)
+    try:
+        os.kill(pid, signal.SIGHUP)
+    except OSError:
+        return False
     return True
 
 
@@ -81,9 +88,10 @@ def update_crl(cfg) -> None:
     if refresher is None:
         # No refresher with a path set means the path is the waiver.
         if cfg.secrets_crl_path:
+            listed = (cfg.pki_dir / "crl.pem").exists()
             logger.error(
-                "CULVERT_SECRETS_CRL_PATH is none, so the CRL is waived and there"
-                " is nothing to fetch."
+                "CULVERT_SECRETS_CRL_PATH is none, so there is nothing to fetch."
+                f" {WAIVER_KEEPS_LIST if listed else 'No CRL is checked.'}"
             )
         else:
             logger.error(
@@ -107,8 +115,8 @@ def update_crl(cfg) -> None:
             )
         else:
             logger.warning(
-                "CRL revokes new certificates, and no culvert server is PID 1 to"
-                " tell. Their sessions last until they renegotiate.",
+                "CRL revokes new certificates, and no culvert server at PID 1 could"
+                " be told. Their sessions last until they renegotiate.",
                 count=len(newly),
             )
 

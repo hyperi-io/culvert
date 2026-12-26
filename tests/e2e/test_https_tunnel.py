@@ -99,6 +99,16 @@ class TestWebPortsSpeakTLS:
         )
         assert "TLSv1.3" in report, f"Expected TLS 1.3 on 443, got:\n{report}"
 
+    @pytest.mark.parametrize(
+        "options",
+        ["-tls1_2", "-tls1_3 -ciphersuites TLS_AES_128_GCM_SHA256"],
+        ids=["tls-1.2", "weaker-suite"],
+    )
+    def test_https_listener_refuses_anything_weaker(self, options):
+        report = tls_handshake(443, options=options)
+        assert "CONNECTION ESTABLISHED" not in report, report
+        assert "alert" in report, f"Expected the listener to refuse:\n{report}"
+
     def test_wstunnel_listener_completes_tls_handshake(self):
         """wstunnel on 4443 must serve WSS, so TLS must terminate there too."""
         report = tls_handshake(4443)

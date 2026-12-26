@@ -4,10 +4,10 @@
 setuid = nobody
 setgid = nogroup
 
+# Logs to stderr, which the supervisor writes: nobody can't open a file of root's.
 foreground = yes
 
 debug = 4
-output = /var/log/vpn/stunnel.log
 
 cert = ${STUNNEL_CERT_PATH}
 key = ${STUNNEL_KEY_PATH}

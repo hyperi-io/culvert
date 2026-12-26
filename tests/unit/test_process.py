@@ -410,6 +410,24 @@ class TestRestart:
 
         assert calls == cleared
 
+    def test_a_death_is_cleared_up_once_however_often_the_restart_fails(
+        self, manager, tmp_path
+    ):
+        calls: list[str] = []
+        command = tmp_path / "child"
+        command.write_text("#!/bin/sh\nkill -KILL $$\n")
+        command.chmod(0o755)
+        child = manager.start(
+            "openvpn-udp", [str(command)], on_kill=lambda: calls.append("tun0")
+        )
+        child.wait(timeout=10)
+        command.unlink()
+
+        self._supervise(manager, lambda: manager.restarts.get("openvpn-udp", 0) == 2)
+        manager.check_children()
+
+        assert calls == ["tun0"]
+
     @pytest.mark.parametrize("gone", [False, True], ids=["exits", "cannot-start"])
     def test_a_child_that_keeps_dying_ends_the_server(
         self, manager, monkeypatch, tmp_path, gone

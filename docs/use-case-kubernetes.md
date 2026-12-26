@@ -79,7 +79,8 @@ extraPorts:
   - { name: oauth2-udp, port: 9000, protocol: TCP, public: true }
   - { name: oauth2-https, port: 9001, protocol: TCP, public: true }
   - { name: oauth2-tcp, port: 9002, protocol: TCP, public: true }
-  - { name: client-download, port: 8443, protocol: TCP, public: true }
+  # It serves private keys, so publish it only with its TLS pair set.
+  - { name: client-download, port: 8443, protocol: TCP, public: false }
 ```
 
 </details>
@@ -168,7 +169,10 @@ entry so the port reaches the Service.
 | `oauth2-udp` | 9000/TCP | `CULVERT_OAUTH2_ENABLED=true` | OIDC callback for the UDP listener |
 | `oauth2-https` | 9001/TCP | `CULVERT_OAUTH2_ENABLED=true` | OIDC callback for the HTTPS listener |
 | `oauth2-tcp` | 9002/TCP | `CULVERT_OAUTH2_ENABLED=true` | OIDC callback for the TCP listener |
-| `client-download` | 8443/TCP | `CULVERT_CLIENT_DOWNLOAD_ENABLED=true` | `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and a token |
+| `client-download` | 8443/TCP | `CULVERT_CLIENT_DOWNLOAD_ENABLED=true` | A token, TLS, and bind `0.0.0.0` |
+
+The TLS for `client-download` is its `CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and
+`_KEY` pair, or an ingress that ends it.
 
 WireGuard is the exception. Set `config.protocol` to `wireguard` or `both` and
 the chart opens `51820/UDP` itself, with no `extraPorts` entry.

@@ -44,11 +44,12 @@ from scalo.metrics.groups import AppMetrics
 from lib.process import wg_show
 
 # Each listener's status file, as its server template names it, with
-# `status-version 3` beside it.
+# `status-version 3` beside it. Outside the log directory, which several
+# instances can share.
 OPENVPN_STATUS_FILES = {
-    "/var/log/vpn/status.log": "udp",
-    "/var/log/vpn/status-https.log": "https",
-    "/var/log/vpn/status-tcp.log": "tcp",
+    "/run/vpn/status.log": "udp",
+    "/run/vpn/status-https.log": "https",
+    "/run/vpn/status-tcp.log": "tcp",
 }
 
 # ---------------------------------------------------------------------------

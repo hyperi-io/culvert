@@ -153,7 +153,11 @@ section of [.env.example](../.env.example).
 
 In external mode the server holds no CA key, so `revoke-client` and `generate-client` can't revoke or sign an OpenVPN certificate. Issue and revoke at your CA. Place the issued pair at `pki/issued/jsmith.crt` and `pki/private/jsmith.key`, then run `generate-client --config-only --name jsmith` for the client files.
 
-A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`, and the server doesn't start without a CRL unless that path is `none`. A mounted file applies within `CULVERT_CRL_POLL_SECONDS` (60). OpenBao and AWS apply it at the next refresh, every `CULVERT_CRL_REFRESH_HOURS` (24), so run `update-crl` in the container to apply it at once. A failed fetch is retried within minutes.
+A revocation reaches the server through `CULVERT_SECRETS_CRL_PATH`, and the server doesn't start without a CRL unless that path is `none`. `none` only lifts the need for a list at start. A `crl.pem` already in the PKI directory is still enforced and nothing renews it, so delete it to run without one.
+
+The server rejects a list older than the one in use, by CRL number or else by issue time. To take one anyway, delete `pki/crl.pem` and run `update-crl`. If `pki/crl.pem` goes while the server runs, OpenVPN keeps the last list it loaded until it restarts. A file it reads no list from admits no client.
+
+A mounted file applies within `CULVERT_CRL_POLL_SECONDS` (60). OpenBao and AWS apply it at the next refresh, every `CULVERT_CRL_REFRESH_HOURS` (24), so run `update-crl` in the container to apply it at once. A failed fetch is retried within minutes.
 
 Related pages:
 

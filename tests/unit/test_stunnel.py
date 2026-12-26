@@ -104,13 +104,6 @@ class TestConfigureStunnel:
         assert str(cert_file) in content
         assert str(key_file) in content
         assert "1195" in content
-        # Log file created at 0640 (matches the logrotate target) even on
-        # the non-root path where the nobody:nogroup chown fails
-        stunnel_log = log_dir / "stunnel.log"
-        assert stunnel_log.exists()
-        import stat
-
-        assert stat.S_IMODE(stunnel_log.stat().st_mode) == 0o640
 
 
 class TestRealStunnelTemplate:
@@ -186,17 +179,13 @@ class TestRealStunnelTemplate:
         )
         assert re.search(rf"(?m)^\s*key\s*=\s*{re.escape(str(key_file))}\s*$", content)
 
-    @pytest.mark.parametrize(
-        ("mode", "writes_its_own"),
-        [("file", True), ("stdout", False), ("both", False)],
-    )
-    def test_only_file_mode_has_stunnel_write_its_log(
-        self, tmp_path, mode, writes_its_own
-    ):
-        """Elsewhere the supervisor takes its output, and writes any file."""
+    @pytest.mark.parametrize("mode", ["file", "stdout", "both"])
+    def test_stunnel_opens_no_log_of_its_own(self, tmp_path, mode):
+        """It reopens one as nobody, so the supervisor takes its stderr."""
         content, _, _ = self._render(tmp_path, log_mode=mode)
 
-        assert bool(re.search(r"(?m)^output\s*=", content)) is writes_its_own
+        assert not re.search(r"(?m)^output\s*=", content)
+        assert re.search(r"(?m)^foreground\s*=\s*yes$", content)
 
     def test_requires_tls_13(self, tmp_path):
         """The listener must not negotiate below TLS 1.3."""

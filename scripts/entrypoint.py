@@ -173,6 +173,13 @@ def main() -> None:
     )
     parser.add_argument("args", nargs="*", help="Command arguments")
 
+    # A tool parses its own flags, which this parser would reject.
+    command, *rest = sys.argv[1:] or ["server"]
+    if command in ("generate-client", "revoke-client", "update-crl"):
+        tool = f"/usr/local/bin/{command}"
+        os.execvp(tool, [tool, *rest])
+        return
+
     args = parser.parse_args()
 
     if args.command == "server":
@@ -209,24 +216,11 @@ def main() -> None:
         run_server(cfg)
 
     elif args.command == "init-pki-only":
+        # A mistyped PKI mode would otherwise mint a CA of its own.
+        cfg.validate()
         setup_directories(cfg)
         init_pki(cfg)
         logger.info("PKI initialized. Exiting.")
-
-    elif args.command == "generate-client":
-        os.execvp(
-            "/usr/local/bin/generate-client",
-            ["/usr/local/bin/generate-client"] + args.args,
-        )
-
-    elif args.command == "revoke-client":
-        os.execvp(
-            "/usr/local/bin/revoke-client",
-            ["/usr/local/bin/revoke-client"] + args.args,
-        )
-
-    elif args.command == "update-crl":
-        os.execvp("/usr/local/bin/update-crl", ["/usr/local/bin/update-crl"])
 
     elif args.command == "shell":
         os.execvp("/bin/bash", ["/bin/bash"])

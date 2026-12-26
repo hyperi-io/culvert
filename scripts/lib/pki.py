@@ -94,6 +94,49 @@ def checks_crl(cfg) -> bool:
     return (cfg.pki_dir / "crl.pem").exists()
 
 
+# Said wherever the waiver is, so the two never read differently.
+WAIVER_KEEPS_LIST = (
+    f"`{NO_CRL}` only lifts the need for a list at start. A crl.pem already in the"
+    " PKI directory is still enforced and nothing renews it, so delete it to run"
+    " without one."
+)
+
+
+def crl_outlook(cfg) -> str:
+    """Return how a list the external CA publishes reaches this server."""
+    if not checks_crl(cfg):
+        return "This server checks no CRL, so the certificate keeps working."
+    if not cfg.crl_ref:
+        then = (
+            f"Then rename the CA's new list, whole and mode 0644, to"
+            f" {cfg.pki_dir / 'crl.pem'}. A server that started without a list needs"
+            " a restart to check one."
+        )
+        if cfg.secrets_crl_path:
+            then = f"{WAIVER_KEEPS_LIST} {then}"
+        if cfg.crl_poll_seconds <= 0 and cfg.crl_refresh_hours <= 0:
+            then += (
+                " Nothing here watches the file, so a live session lasts until it"
+                " renegotiates."
+            )
+        return then
+    if cfg.secrets_provider == "file" and cfg.crl_poll_seconds > 0:
+        return (
+            "The server reads CULVERT_SECRETS_CRL_PATH every"
+            f" {cfg.crl_poll_seconds} s, and ends the session once the new list is"
+            " there."
+        )
+    if cfg.crl_refresh_hours > 0:
+        return (
+            "The server fetches CULVERT_SECRETS_CRL_PATH every"
+            f" {cfg.crl_refresh_hours} h. Run `update-crl` to apply the new list now."
+        )
+    return (
+        "Nothing refreshes the CRL here (CULVERT_CRL_REFRESH_HOURS is 0), so run"
+        " `update-crl` to apply the new list."
+    )
+
+
 def _openvpn_can_read(path: Path) -> bool:
     """Whether the user OpenVPN drops to can read path, asked as that user."""
     # The user and group every server template names.
@@ -288,12 +331,95 @@ def _openssl(args: list[str], data: bytes) -> subprocess.CompletedProcess:
     )
 
 
+CRL_BEGIN = b"-----BEGIN X509 CRL-----"
+_CRL_BLOCK = re.compile(CRL_BEGIN + rb".*?-----END X509 CRL-----", re.DOTALL)
+
+
+def crl_blocks(crl: bytes) -> list[bytes]:
+    """Return the PEM lists in crl, or none when one of them is cut short.
+
+    OpenVPN reads PEM only, and every list in the file.
+    """
+    blocks = _CRL_BLOCK.findall(crl)
+    return blocks if len(blocks) == crl.count(CRL_BEGIN) else []
+
+
 def crl_problem(crl: bytes, ca_file: Path) -> str | None:
     """Return why crl cannot be used with the CA in ca_file, or None."""
-    # OpenSSL before 3.2 exits 0 on a bad signature and says so only on stderr.
-    checked = _openssl(["crl", "-noout", "-CAfile", str(ca_file)], crl)
-    if checked.returncode != 0 or b"verify OK" not in checked.stderr:
-        return "the CRL is not a CRL signed by the CA"
+    blocks = crl_blocks(crl)
+    if not blocks:
+        return "the file is not a whole PEM CRL, so OpenVPN reads no list from it"
+    for block in blocks:
+        # OpenSSL before 3.2 exits 0 on a bad signature and says so only on stderr.
+        checked = _openssl(["crl", "-noout", "-CAfile", str(ca_file)], block)
+        if checked.returncode != 0 or b"verify OK" not in checked.stderr:
+            return "the CRL is not a CRL signed by the CA"
+    return None
+
+
+def _openssl_time(stamp: str) -> datetime | None:
+    """Return a time as openssl prints it, or None when it is something else."""
+    # e.g. "Aug  4 22:51:20 2026 GMT". openssl pads a single-digit day to two
+    # columns, and strptime absorbs the run.
+    stamp = stamp.strip().removesuffix(" GMT").removesuffix(" UTC")
+    try:
+        return datetime.strptime(stamp, "%b %d %H:%M:%S %Y").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _crl_marks(crl: bytes) -> dict[str, tuple[int | None, datetime]]:
+    """Return each issuer's CRL number and issue time, from every list in crl."""
+    asked = ["crl", "-noout", "-issuer", "-crlnumber", "-lastupdate"]
+    marks = {}
+    for block in crl_blocks(crl):
+        shown = _openssl(asked, block).stdout.decode(errors="replace")
+        fields = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+        issued = _openssl_time(fields.get("lastUpdate", ""))
+        if issued is None:
+            continue
+        # A list with no number prints <NONE>.
+        number = fields.get("crlNumber", "")
+        marks[fields.get("issuer", "")] = (
+            int(number, 16) if number.startswith("0x") else None,
+            issued,
+        )
+    return marks
+
+
+def crl_rollback(new: bytes, held: bytes) -> str | None:
+    """Return why new is a step back from held, or None.
+
+    CRL numbers decide where both lists carry one, their issue times otherwise.
+    """
+    marks = _crl_marks(new)
+    for issuer, (number, issued) in _crl_marks(held).items():
+        if issuer not in marks:
+            return f"it has no list from {issuer}, which the one in use does"
+        new_number, new_issued = marks[issuer]
+        if number is not None and new_number is not None and number != new_number:
+            older = new_number < number
+        else:
+            older = new_issued < issued
+        if older:
+            return "it is older than the CRL in use"
+    return None
+
+
+def crl_refusal(cfg, crl: bytes) -> str | None:
+    """Return why crl must not replace the server's list, or None."""
+    ca_file = cfg.pki_dir / "ca.crt"
+    if problem := crl_problem(crl, ca_file):
+        return problem
+    held = read_or_none(cfg.pki_dir / "crl.pem")
+    # A list this CA didn't sign says nothing about what it has revoked.
+    if held is None or crl_problem(held, ca_file):
+        return None
+    if back := crl_rollback(crl, held):
+        return (
+            f"{back}. To take it anyway, delete {cfg.pki_dir / 'crl.pem'} and run"
+            " update-crl"
+        )
     return None
 
 
@@ -526,13 +652,21 @@ def fetch_external_pki(cfg) -> bool:
 
         # Only a set that passed together is written, so the files on disk are
         # never one server's certificate beside another's key.
+        crl_written = False
         for name, data in material.items():
             _, relative, perms = wanted[name]
             dest = cfg.pki_dir / relative
+            # The CA is written first, so the list is checked against it.
+            if name == "CRL" and (refusal := crl_refusal(cfg, data)):
+                logger.error(
+                    f"Fetched CRL not written, keeping the one on disk: {refusal}"
+                )
+                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             write_file_atomic(dest, data, perms)
             logger.info(f"  {name}: written to {dest}")
-        _record_start_fetch(cfg, "CRL" in material)
+            crl_written = crl_written or name == "CRL"
+        _record_start_fetch(cfg, crl_written)
         return True
 
 
@@ -594,12 +728,15 @@ def init_pki(cfg) -> None:
 
         # A list another CA signed would leave this CA's revocations unenforced.
         crl_pem = cfg.pki_dir / "crl.pem"
-        if crl_pem.is_file() and (problem := crl_problem(crl_pem.read_bytes(), ca_crt)):
-            logger.error(
-                f"Cannot start on {crl_pem}: {problem}. Put this CA's list there, or"
-                " delete the file if this CA publishes none."
-            )
-            sys.exit(1)
+        if crl_pem.is_file():
+            held = read_or_none(crl_pem)
+            problem = "it can't be read" if held is None else crl_problem(held, ca_crt)
+            if problem:
+                logger.error(
+                    f"Cannot start on {crl_pem}: {problem}. Put this CA's list there,"
+                    " or delete the file if this CA publishes none."
+                )
+                sys.exit(1)
 
         # Mint a tls-crypt-v2 key only when none is configured. A locally minted
         # key is fine for a single server and wrong for several: a client's key
@@ -737,15 +874,10 @@ def crl_next_update_time(pki_dir) -> datetime | None:
     stamp = crl_next_update(pki_dir)
     if stamp is None:
         return None
-    # e.g. "Aug  4 22:51:20 2026 GMT". openssl pads a single-digit day to two
-    # columns, and strptime absorbs the run.
-    stamp = stamp.removesuffix(" GMT").removesuffix(" UTC")
-    try:
-        expiry = datetime.strptime(stamp, "%b %d %H:%M:%S %Y")
-    except ValueError:
+    expiry = _openssl_time(stamp)
+    if expiry is None:
         logger.warning(f"Could not parse CRL nextUpdate: {stamp}")
-        return None
-    return expiry.replace(tzinfo=UTC)
+    return expiry
 
 
 def crl_seconds_until_expiry(pki_dir) -> float | None:
@@ -761,17 +893,15 @@ def crl_seconds_until_expiry(pki_dir) -> float | None:
 
 def revoked_serials(pki_dir) -> frozenset[str]:
     """Return the serial numbers the CRL revokes, empty with no readable CRL."""
-    crl_path = Path(pki_dir) / "crl.pem"
-    if not crl_path.exists():
-        return frozenset()
-    result = run(
-        ["openssl", "crl", "-in", str(crl_path), "-noout", "-text"],
-        check=False,
-        capture=True,
-    )
-    if result.returncode != 0:
-        return frozenset()
-    return frozenset(re.findall(r"Serial Number: ([0-9A-Fa-f]+)", result.stdout))
+    crl = read_or_none(Path(pki_dir) / "crl.pem")
+    serials: set[str] = set()
+    for block in crl_blocks(crl or b""):
+        result = _openssl(["crl", "-noout", "-text"], block)
+        if result.returncode != 0:
+            return frozenset()
+        shown = result.stdout.decode(errors="replace")
+        serials.update(re.findall(r"Serial Number: ([0-9A-Fa-f]+)", shown))
+    return frozenset(serials)
 
 
 def log_crl_expiry(cfg) -> float | None:
@@ -837,10 +967,12 @@ def refetch_external_crl(cfg) -> bool:
         crl = fetch_secret(manager, cfg.secrets_provider, cfg.crl_ref, "CRL")
         if crl is None:
             return False
-        # A CRL the running CA did not sign makes OpenVPN refuse every client.
-        if problem := crl_problem(crl, cfg.pki_dir / "ca.crt"):
-            # A warning, because the refresh loop logs the outage once at error.
-            logger.warning(f"Fetched CRL rejected, keeping the one on disk: {problem}")
+        # A list another CA signed makes OpenVPN refuse every client, and an
+        # older one admits clients revoked since.
+        if refusal := crl_refusal(cfg, crl):
+            # At error once an outage, which the record then counts.
+            log = logger.warning if crl_fetch.failing else logger.error
+            log(f"Fetched CRL rejected, keeping the one on disk: {refusal}")
             return False
         write_file_atomic(cfg.pki_dir / "crl.pem", crl, 0o644)
         return True
@@ -860,6 +992,58 @@ def crl_refresher(cfg):
     if not cfg.crl_ref:
         return None
     return refetch_external_crl, "re-fetched from the secrets provider"
+
+
+class ServedCrl:
+    """Say when the crl.pem OpenVPN reads turns into one it shouldn't use."""
+
+    def __init__(self, cfg) -> None:
+        """Start from the list the server started on."""
+        self.path = cfg.pki_dir / "crl.pem"
+        self.ca_file = cfg.pki_dir / "ca.crt"
+        self.seen = self._state()
+        # The last good list, which a later one must not step back from.
+        self.good = self.seen[0]
+        self.wrong = False
+
+    def _state(self) -> tuple:
+        """Return the file's bytes, mode and owner, or Nones with no file."""
+        try:
+            held = self.path.stat()
+        except OSError:
+            return (None, None, None)
+        return (read_or_none(self.path), held.st_mode, held.st_uid)
+
+    def look(self) -> None:
+        """Check the file again, when anything about it has changed."""
+        state = self._state()
+        if state == self.seen:
+            return
+        self.seen = state
+        served = state[0]
+        if served is None:
+            self.wrong = True
+            logger.error(
+                f"{self.path} is gone or can't be read. OpenVPN keeps the last list"
+                " it loaded until it restarts."
+            )
+            return
+        if problem := crl_problem(served, self.ca_file):
+            self.wrong = True
+            logger.error(f"{self.path}: {problem}. Put a good list there.")
+            return
+        back = crl_rollback(served, self.good) if self.good else None
+        self.good = served
+        if back:
+            self.wrong = True
+            logger.error(f"{self.path}: {back}, so clients revoked since are admitted")
+        # Only root can ask the question as another user.
+        elif os.geteuid() == 0 and not _openvpn_can_read(self.path):
+            self.wrong = True
+            logger.error(f"{self.path}: the user OpenVPN runs as can't read it")
+        elif self.wrong:
+            self.wrong = False
+            logger.info(f"{self.path} is a good CRL again")
 
 
 def start_crl_refresh(
@@ -945,8 +1129,10 @@ def start_crl_refresh(
         # Compared with the last file tried, so a rejected CRL is logged once.
         tried = read_or_none(cfg.pki_dir / "crl.pem")
         retry = False
-        # Whether the polled file could not be read at the last look.
-        unread = False
+        # Whether the polled file could not be read at the last look. A start
+        # whose fetch failed has already counted the outage.
+        unread = polling and crl_fetch.failing
+        served = ServedCrl(cfg) if cfg.pki_mode == "external" else None
         due = _time.monotonic() + interval_seconds
         if retries and crl_fetch.failing:
             due = next_retry()
@@ -975,15 +1161,14 @@ def start_crl_refresh(
                         tried = found
                 if changed or retry or _time.monotonic() >= due:
                     due = _time.monotonic() + interval_seconds
-                    done = refresh_once()
+                    # A file that can't be read was counted when it went.
+                    done = False if unread else refresh_once()
                     if retries and not done:
                         due = next_retry()
                     # A good CRL that did not land is tried at the next poll, and
                     # a bad one waits for the file to change.
                     retry = bool(
-                        found is not None
-                        and not done
-                        and not crl_problem(found, cfg.pki_dir / "ca.crt")
+                        found is not None and not done and not crl_refusal(cfg, found)
                     )
                     # A failing refresh is an outage once nextUpdate passes, so
                     # through one it is said at the scheduled pace, not each retry.
@@ -991,6 +1176,8 @@ def start_crl_refresh(
                     if done or crl_fetch.streak <= 1 or waited >= interval_seconds:
                         said = _time.monotonic()
                         log_crl_expiry(cfg)
+                if served:
+                    served.look()
             except Exception as e:
                 logger.error(f"CRL check error: {e}")
             # At every look, so a session that outlived a refresh is found.

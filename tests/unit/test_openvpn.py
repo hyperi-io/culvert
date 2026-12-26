@@ -102,6 +102,8 @@ class TestShippedServerTemplates:
         }
         assert directives.get("status-version") == ["3"], name
         assert directives["status"][0] in OPENVPN_STATUS_FILES, name
+        # A start deletes these, so none may sit where instances share logs.
+        assert directives["status"][0].startswith("/run/vpn/"), name
 
     def test_https_listener_binds_loopback_only(self):
         """The stunnel-fronted listener must not be reachable directly.

@@ -34,6 +34,7 @@ FLEET_PROJECT = "culvert-test-e2e-wg-fleet"
 KERNEL_PROJECT = "culvert-test-e2e-kernel"
 REVOCATION_PROJECT = "culvert-test-e2e-revocation"
 SHARED_PKI_PROJECT = "culvert-test-e2e-shared-pki"
+LIVE_PROJECT = "culvert-test-e2e-live-revocation"
 
 # Project names no stack runs under now, swept so a stray under one is cleared.
 LEGACY_PROJECTS = ("culvert-e2e", "culvert-routing-e2e")
@@ -46,6 +47,7 @@ COMPOSE_FILES = {
     KERNEL_PROJECT: COMPOSE_DIR / "docker-compose.kernel.yml",
     REVOCATION_PROJECT: COMPOSE_DIR / "docker-compose.revocation.yml",
     SHARED_PKI_PROJECT: COMPOSE_DIR / "docker-compose.shared-pki.yml",
+    LIVE_PROJECT: COMPOSE_DIR / "docker-compose.live-revocation.yml",
 }
 
 

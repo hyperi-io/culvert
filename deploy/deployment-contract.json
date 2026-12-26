@@ -107,7 +107,8 @@
       "SETPCAP",
       "SETGID",
       "SETUID",
-      "KILL"
+      "KILL",
+      "NET_BIND_SERVICE"
     ]
   },
   "singleton": false,

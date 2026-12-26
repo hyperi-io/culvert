@@ -49,8 +49,8 @@ from lib.management import (  # noqa: E402
     kill_client_sessions,
 )
 from lib.pki import (  # noqa: E402
-    checks_crl,
     client_tc_key_path,
+    crl_outlook,
     easyrsa,
     is_tc_client_key,
     legacy_client_tc_key_path,
@@ -402,19 +402,10 @@ Examples:
     ):
         # Refused before anything is touched: ending the session first would only
         # let the client straight back in on a CRL that does not revoke it yet.
-        if not checks_crl(vpn_cfg):
-            then = " This server checks no CRL, so the certificate keeps working."
-        elif vpn_cfg.crl_ref:
-            then = (
-                " The CRL refresh from CULVERT_SECRETS_CRL_PATH picks that up and"
-                " ends the session."
-            )
-        else:
-            then = f" Then put the CA's new list at {PKI_DIR / 'crl.pem'}."
         logger.error(
             "CULVERT_PKI_MODE=external: the CA key is not on this server, so"
             f" revoke-client cannot revoke {args.client_name}'s certificate. Revoke it"
-            f" at your CA.{then}"
+            f" at your CA. {crl_outlook(vpn_cfg)}"
             + (
                 ""
                 if vpn_cfg.wg_shared_identity

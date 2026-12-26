@@ -163,7 +163,15 @@ def deployment_contract(
             run_as_group=0,
             fs_group=0,
             read_only_root_filesystem=False,
-            capabilities_add=["NET_ADMIN", "SETPCAP", "SETGID", "SETUID", "KILL"],
+            capabilities_add=[
+                "NET_ADMIN",
+                "SETPCAP",
+                "SETGID",
+                "SETUID",
+                "KILL",
+                # The HTTPS listener binds 443.
+                "NET_BIND_SERVICE",
+            ],
         ),
         oci_labels=OciLabels(
             title=APP_NAME,

@@ -61,7 +61,7 @@ def _wait_for_status_sessions(
     while time.monotonic() < deadline:
         status = docker_exec(
             SERVER_CONTAINER,
-            "cat /var/log/vpn/status.log",
+            "cat /run/vpn/status.log",
             check=False,
         ).stdout
         sessions = [

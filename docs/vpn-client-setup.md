@@ -150,17 +150,24 @@ The HTTPS-tunnel configs (`wg-https-*.conf`) need wstunnel on your machine.
 
 ### WireGuard over HTTPS: connect
 
-1. Start wstunnel first:
+1. Start wstunnel first, on Linux and macOS:
 
    ```bash
-   wstunnel client -L udp://127.0.0.1:51820:127.0.0.1:51820 \
-     --tls-verify-certificate wss://vpn.example.com:4443
+   wstunnel client -L 'udp://127.0.0.1:51820:127.0.0.1:51820' --tls-verify-certificate 'wss://vpn.example.com:4443'
+   ```
+
+   or in Windows PowerShell:
+
+   ```powershell
+   wstunnel client -L 'udp://127.0.0.1:51820:127.0.0.1:51820' --tls-verify-certificate 'wss://vpn.example.com:4443'
    ```
 
    (Replace `vpn.example.com` with your VPN server hostname. The first lines of
-   each `wg-https-*.conf` hold the exact command for that config, including
-   any `--tls-sni-override` and the server's secret
-   `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`.)
+   each `wg-https-*.conf` hold both commands for that config, including any
+   `--tls-sni-override` and the server's secret
+   `WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX`. A config with
+   `--http-upgrade-path-prefix` in its command predates that variable: ask for it
+   to be issued again.)
 
    A full tunnel would route wstunnel's connection into the tunnel it
    holds. Before you activate `wg-https-full.conf`, route the server's address
@@ -178,7 +185,10 @@ The HTTPS-tunnel configs (`wg-https-*.conf`) need wstunnel on your machine.
 VPN_SERVER="vpn.example.com"
 WS_PORT="4443"
 
-wstunnel client -L udp://127.0.0.1:51820:127.0.0.1:51820 \
+# Uncomment if your config's command sets one, and copy its value
+# export WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX='<secret>'
+
+wstunnel client -L 'udp://127.0.0.1:51820:127.0.0.1:51820' \
   --tls-verify-certificate "wss://${VPN_SERVER}:${WS_PORT}" &
 WSTUNNEL_PID=$!
 sleep 2

@@ -280,7 +280,11 @@ def disconnect_wireguard(
 
 
 def connect_wireguard_https_tunnel(
-    config_name: str, server: str = "", ca: str = "", prefix: str = ""
+    config_name: str,
+    server: str = "",
+    ca: str = "",
+    prefix: str = "",
+    container: str = CLIENT_CONTAINER,
 ) -> None:
     """Start wstunnel client + WireGuard for WireGuard-over-HTTPS mode.
 
@@ -293,37 +297,38 @@ def connect_wireguard_https_tunnel(
     src = f"/etc/vpn/clients/{config_name}"
     # Copy config, strip DNS line
     docker_exec(
-        CLIENT_CONTAINER,
+        container,
         f"mkdir -p /etc/wireguard && sed '/^DNS/d' {src} > /etc/wireguard/wg0.conf",
     )
 
     # Run the wstunnel command the config itself documents. Without a CA to trust
     # the certificate check is dropped. setsid daemonises it inside docker exec.
+    # The line under this heading is the POSIX one.
     documented = docker_exec(
-        CLIENT_CONTAINER, f"sed -n 's/^#   \\(.*wstunnel client .*\\)$/\\1/p' {src}"
+        container, f"sed -n '/^# Linux and macOS:$/{{n;s/^#   //p}}' {src}"
     ).stdout.strip()
     assert documented, f"{config_name} documents no wstunnel command"
     command = documented
     secret = "WSTUNNEL_HTTP_UPGRADE_PATH_PREFIX="
     if ca:
         assert " --tls-verify-certificate" in command, command
-        assert command.startswith(secret), command
         command = f"SSL_CERT_FILE={ca} {command}"
     else:
         command = command.replace(" --tls-verify-certificate", "")
     if server:
         command = re.sub(r"wss://[^:]+:", f"wss://{server}:", command)
     if prefix:
-        command = re.sub(rf"({secret})\S+", rf"\g<1>{prefix}", command)
+        assert secret in command, command
+        command = re.sub(rf"({secret})'[^']*'", rf"\g<1>'{prefix}'", command)
     docker_exec(
-        CLIENT_CONTAINER,
+        container,
         f"setsid env {command} </dev/null >/tmp/wstunnel.log 2>&1 &",
     )
     time.sleep(2)
 
     # Start WireGuard (connects to local wstunnel listener)
     docker_exec(
-        CLIENT_CONTAINER,
+        container,
         "wg-quick up wg0",
     )
 
@@ -388,7 +393,9 @@ def tcp_port_reachable(port: int, host: str = SERVER_IP, timeout: int = 5) -> bo
     return result.returncode == 0
 
 
-def tls_handshake(port: int, host: str = SERVER_IP, timeout: int = 10) -> str:
+def tls_handshake(
+    port: int, host: str = SERVER_IP, timeout: int = 10, options: str = ""
+) -> str:
     """Complete a TLS handshake against host:port and return openssl's report.
 
     Proves the listener really is speaking TLS, not just accepting bytes on a
@@ -398,7 +405,7 @@ def tls_handshake(port: int, host: str = SERVER_IP, timeout: int = 10) -> str:
     result = docker_exec(
         CLIENT_CONTAINER,
         f"timeout {timeout} openssl s_client -connect {host}:{port}"
-        " -servername vpn-server -brief </dev/null 2>&1",
+        f" -servername vpn-server -brief {options} </dev/null 2>&1",
         timeout=timeout + 5,
         check=False,
     )

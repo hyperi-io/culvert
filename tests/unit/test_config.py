@@ -267,6 +267,25 @@ class TestDrainSeconds:
         with nullcontext() if valid else pytest.raises(SystemExit):
             cfg.validate()
 
+    @pytest.mark.parametrize(
+        ("value", "want", "valid"),
+        [
+            pytest.param(None, 24, True, id="default"),
+            pytest.param("0", 0, True, id="off"),
+            pytest.param("1", 1, True, id="hourly"),
+            pytest.param("-1", -1, False, id="negative"),
+        ],
+    )
+    def test_crl_refresh_hours(self, clean_env, monkeypatch, value, want, valid):
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_HTTPS_ENABLED", "false")
+        if value is not None:
+            monkeypatch.setenv("CULVERT_CRL_REFRESH_HOURS", value)
+        cfg = Config.from_settings()
+        assert cfg.crl_refresh_hours == want
+        with nullcontext() if valid else pytest.raises(SystemExit):
+            cfg.validate()
+
 
 class TestConfigNetworkProfiles:
     """Tuning is data, carried by a profile YAML -- see TestShippedProfiles."""
@@ -737,6 +756,9 @@ class TestMistypedSettingsStopStartup:
             ("CULVERT_CLIENT_ISOLATION", "enabled"),
             ("CULVERT_UDP_PORT", "119x"),
             ("CULVERT_MAX_CLIENTS", "lots"),
+            # A boolean is an int to Python, so it would read as 1 or 0.
+            ("CULVERT_MAX_CLIENTS", "true"),
+            ("CULVERT_CRL_POLL_SECONDS", "false"),
         ],
     )
     def test_unrecognised_value_exits(self, clean_env, monkeypatch, name, value):

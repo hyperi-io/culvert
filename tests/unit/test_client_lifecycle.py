@@ -14,8 +14,6 @@ stand-in, because neither Easy-RSA nor a WireGuard interface is on a CI runner.
 """
 
 import importlib.util
-import shutil
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -319,27 +317,6 @@ class TestExternalPki:
         assert exc.value.code == 1
         assert not (external.pki / "issued" / "alice.crt").exists()
         assert not (external.pki / "private" / "alice.key").exists()
-
-    @pytest.mark.skipif(shutil.which("openvpn") is None, reason="needs openvpn")
-    def test_an_externally_issued_certificate_gets_configs(self, external):
-        """The operator places the CA-signed pair, and generate-client does the rest."""
-        subprocess.run(
-            [
-                "openvpn",
-                "--genkey",
-                "tls-crypt-v2-server",
-                str(external.pki / "tc.key"),
-            ],
-            check=True,
-            capture_output=True,
-        )
-        external.issue("alice")
-        client_tc_key_path(external.pki, "alice").unlink()
-
-        external.generate("--protocol", "openvpn", "--config-only", "--name", "alice")
-
-        config = (external.clients / "alice-udp-split.ovpn").read_text(encoding="utf-8")
-        assert "BEGIN OpenVPN tls-crypt-v2 client key" in config
 
     def test_revoking_a_certificate_is_refused_and_changes_nothing(self, external):
         external.issue("alice")

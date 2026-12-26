@@ -194,15 +194,38 @@ class TestMainRefusals:
         assert "--protocol" not in "".join(lines)
 
     @pytest.mark.parametrize(
-        ("crl_path", "mounted", "said"),
+        ("crl_path", "mounted", "settings", "said"),
         [
-            pytest.param("/ca/crl.pem", False, "CRL refresh from", id="fetched"),
-            pytest.param("", True, "new list at", id="mounted"),
-            pytest.param("none", False, "checks no CRL", id="waived"),
+            pytest.param(
+                "/ca/crl.pem",
+                False,
+                {"PROVIDER": "file"},
+                "reads CULVERT_SECRETS_CRL_PATH every 60 s",
+                id="polled",
+            ),
+            pytest.param(
+                "kv/crl",
+                False,
+                {"PROVIDER": "openbao"},
+                "fetches CULVERT_SECRETS_CRL_PATH every 24 h. Run `update-crl`",
+                id="scheduled",
+            ),
+            pytest.param(
+                "kv/crl",
+                False,
+                {"PROVIDER": "openbao", "CRL_REFRESH_HOURS": "0"},
+                "Nothing refreshes the CRL here",
+                id="refresh-off",
+            ),
+            pytest.param("", True, {}, "rename the CA's new list", id="mounted"),
+            pytest.param("none", False, {}, "checks no CRL", id="waived"),
+            pytest.param(
+                "none", True, {}, "only lifts the need", id="waived-but-mounted"
+            ),
         ],
     )
     def test_an_external_certificate_is_revoked_at_the_ca(
-        self, cli, monkeypatch, crl_path, mounted, said
+        self, cli, monkeypatch, crl_path, mounted, settings, said
     ):
         """The promise made is one this server's CRL setting can keep."""
         issued = cli.pki / "issued"
@@ -212,6 +235,9 @@ class TestMainRefusals:
             (cli.pki / "crl.pem").write_text("crl", encoding="utf-8")
         monkeypatch.setenv("CULVERT_PKI_MODE", "external")
         monkeypatch.setenv("CULVERT_SECRETS_CRL_PATH", crl_path)
+        for name, value in settings.items():
+            prefix = "CULVERT_SECRETS_" if name == "PROVIDER" else "CULVERT_"
+            monkeypatch.setenv(prefix + name, value)
         lines: list[str] = []
         sink = logger.add(lines.append, level="ERROR", format="{message}")
         try:

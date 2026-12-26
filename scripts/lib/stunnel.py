@@ -13,9 +13,6 @@ forwards to OpenVPN on an internal localhost port, so the VPN travels as an
 ordinary HTTPS session and gets out of networks that only permit web traffic.
 """
 
-import os
-import re
-import shutil
 from pathlib import Path
 
 from scalo.logger import logger
@@ -64,23 +61,6 @@ def configure_stunnel(cfg) -> None:
     }
 
     generate_config(template, cfg.stunnel_conf, variables)
-    if cfg.log_mode != "file":
-        # In the foreground it logs to stderr too, which the supervisor takes.
-        content = cfg.stunnel_conf.read_text()
-        cfg.stunnel_conf.write_text(re.sub(r"(?m)^output\s*=.*\n", "", content))
-
-    # Create the stunnel log writable by the dropped-privilege stunnel user.
-    # Match the logrotate target (0640 nobody nogroup) rather than leaving it
-    # world-writable. The chown is best-effort because it is not permitted
-    # where stunnel does not actually run (e.g. unit tests not running as
-    # root), and there the 0640 applies to the invoking user instead.
-    stunnel_log = cfg.log_dir / "stunnel.log"
-    stunnel_log.touch(exist_ok=True)
-    os.chmod(stunnel_log, 0o640)
-    try:
-        shutil.chown(stunnel_log, user="nobody", group="nogroup")
-    except PermissionError, LookupError, OSError:
-        pass
 
     logger.info(
         f"stunnel configured: port {cfg.https_port}"

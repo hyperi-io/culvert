@@ -65,6 +65,7 @@ jobs:
           - leg: revocation and connections
             tests: >-
               tests/e2e/test_revocation.py
+              tests/e2e/test_live_revocation.py
               tests/e2e/test_routing_control.py
               tests/e2e/test_openvpn_connect.py
               tests/e2e/test_concurrent_clients.py
@@ -79,6 +80,7 @@ jobs:
               tests/e2e/test_wireguard_fleet.py
               tests/e2e/test_openvpn_oidc.py
     env:
+      # An ordinary push passes these jobs without running them: its pull request ran them.
       RUN_E2E: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, 'Release:') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,7 +96,9 @@ jobs:
         run: sudo modprobe wireguard
       - name: Host AppArmor profiles for wg
         if: env.RUN_E2E == 'true'
-        run: find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f\n'
+        run: |
+          found="$(find /etc/apparmor.d -maxdepth 1 -name 'wg*' -printf '%f ')"
+          echo "::notice::wg AppArmor profiles on this runner: ${found:-none, so this run covers no host profile}"
       - if: env.RUN_E2E == 'true'
         run: uv run --locked pytest -v -rs -o addopts= -m e2e ${{ matrix.tests }}
       # The fetch from a throwaway OpenBao, which takes seconds, on one leg.

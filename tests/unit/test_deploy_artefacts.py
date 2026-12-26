@@ -208,10 +208,13 @@ class TestPodSurface:
 
         NET_ADMIN alone is not enough: retaining it across the drop needs
         SETPCAP, and the drop itself needs SETUID and SETGID. Signalling it
-        afterwards needs KILL, or a stop or a revocation never reaches it.
+        afterwards needs KILL, or a stop or a revocation never reaches it. The
+        HTTPS listener binds 443, which needs NET_BIND_SERVICE where the runtime
+        keeps the low ports privileged.
         """
         granted = set(contract.security.capabilities_add)
-        assert {"NET_ADMIN", "SETPCAP", "SETGID", "SETUID", "KILL"} <= granted
+        needed = {"NET_ADMIN", "SETPCAP", "SETGID", "SETUID", "KILL"}
+        assert needed | {"NET_BIND_SERVICE"} <= granted
 
     def test_an_e2e_server_runs_on_these_capabilities_alone(self, contract):
         """Docker grants more by default, so only a server without them proves it."""
@@ -302,7 +305,9 @@ class TestOptInListeners:
         port_field, _ = OPT_IN_LISTENERS[name]
         assert port["port"] == getattr(Config(), port_field)
         assert port["protocol"] == "TCP"
-        assert port["public"] is True
+        # The download server hands out private keys, so it stays off the
+        # public Service until its TLS pair is set.
+        assert port["public"] is (name != "client-download")
 
     @pytest.mark.parametrize("name", OPT_IN_LISTENERS)
     def test_switch_is_a_config_flag_and_is_in_the_table(self, name):
