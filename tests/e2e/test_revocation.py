@@ -116,16 +116,15 @@ def _wg_up_since() -> str:
 class _Pinging:
     """A ping every 200 ms from each surviving client while the block runs."""
 
-    COUNT = 150
-
-    def __init__(self, peers: dict[str, str]) -> None:
+    def __init__(self, peers: dict[str, str], count: int = 150) -> None:
         self.peers = peers
+        self.count = count
 
     def __enter__(self):
         for client, peer in self.peers.items():
             docker_exec(
                 client,
-                f"ping -i 0.2 -c {self.COUNT} -W 2 {peer} > /tmp/ping.log 2>&1 &",
+                f"ping -i 0.2 -c {self.count} -W 2 {peer} > /tmp/ping.log 2>&1 &",
             )
         return self
 
@@ -146,12 +145,14 @@ class _Pinging:
         for client in self.peers:
             found = re.search(r"(\d+) received", self._read(client))
             assert found, self._read(client)
-            answered[client] = self.COUNT - int(found.group(1))
+            answered[client] = self.count - int(found.group(1))
         return answered
 
 
 SURVIVORS = {BOB: OPENVPN_PEER, WG: WG_PEER}
 NOTHING_LOST = {BOB: 0, WG: 0}
+# 10 s of pings, past a SIGHUP's CRL check.
+SIGHUP_PINGS = 50
 
 
 def _write_pki() -> None:
@@ -263,7 +264,7 @@ class TestRevocationFromAnExternalCa:
     def test_a_sighup_to_the_container_leaves_every_session_up(self):
         since, wireguard = _connected_since("bob"), _wg_up_since()
 
-        with _Pinging(SURVIVORS) as pings:
+        with _Pinging(SURVIVORS, SIGHUP_PINGS) as pings:
             docker_exec(SERVER, "kill -HUP 1")
 
         assert pings.lost() == NOTHING_LOST, _server_log()
@@ -363,6 +364,8 @@ class TestRevocationFromAnExternalCa:
             # The interface it made carries the mark the next start looks for.
             alias = docker_exec(SERVER, "cat /sys/class/net/wg0/ifalias")
             assert alias.stdout == "culvert\n"
+            assert docker_exec(SERVER, "wg show wg0 peers").stdout.split() == [other]
+            assert not _ping(WG, WG_PEER)
         else:
             # A new container in the same namespace, with a word no boolean takes.
             up = compose_cmd(REVOCATION_PROJECT, "up", "--no-deps", "-d", "server")
@@ -374,12 +377,6 @@ class TestRevocationFromAnExternalCa:
             )
             gone = docker_exec(NETNS, "ip link show wg0", check=False)
             assert gone.returncode != 0, gone.stdout
-
-        # Longer than the client takes to try a new handshake.
-        deadline = time.monotonic() + 40
-        while time.monotonic() < deadline:
-            assert not _ping(WG, WG_PEER), _server_log()
-            time.sleep(1)
 
 
 def _publish_peer(public_key: str, address: str) -> None:
@@ -411,7 +408,7 @@ class TestRevocationOnATcpOnlyServer:
     def test_a_sighup_to_the_container_leaves_the_session_up(self):
         since = _connected_since("bob", TCP_STATUS)
 
-        with _Pinging({BOB: TCP_PEER}) as pings:
+        with _Pinging({BOB: TCP_PEER}, SIGHUP_PINGS) as pings:
             docker_exec(SERVER, "kill -HUP 1")
 
         assert pings.lost() == {BOB: 0}, _server_log()

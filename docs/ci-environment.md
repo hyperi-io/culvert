@@ -44,6 +44,6 @@ There are two workflows: `ci.yml` (the main pipeline, delegating to the shared h
 | `workflow_dispatch` (`from-head=true`) | Same publish path, triggered by hand |
 | Dependency Check (weekly, Mon 09:00 UTC) | PR when the pinned `openvpn-auth-oauth2` or `wstunnel` is behind a release that has waited 7 days |
 
-The `e2e` job runs the kernel firewall and WireGuard, image PKI, WireGuard fleet, revocation, routing control, control-channel suite, server start, HTTPS tunnel, WireGuard connectivity and OIDC sign-in tests.
+The `e2e` job runs as two legs side by side. One runs the revocation and routing control tests. The other runs the kernel firewall and WireGuard, image PKI, shared PKI, WireGuard fleet, control-channel suite, server start, HTTPS tunnel, WireGuard connectivity and OIDC sign-in tests.
 
 A release pushes the image as `vX.Y.Z`, `latest` and `sha-<first 8 hex of the commit>`, and the Helm chart as `oci://ghcr.io/hyperi-io/charts/culvert` at `X.Y.Z`. [supply-chain.md](supply-chain.md) lists where each third-party binary comes from.

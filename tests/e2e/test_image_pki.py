@@ -262,12 +262,15 @@ class TestExternalPkiWithoutACrl:
         python(RENDER, EXTERNAL)
         shell(NET, "mkdir -p /run/vpn /var/log/vpn")
 
+        # Stops each server as soon as it is up, and after 8 s when it never is.
+        up = "grep -qs 'Initialization Sequence Completed' /var/log/vpn/openvpn*.log"
         for config in ("server.conf", "server-tcp.conf", "server-https.conf"):
             log = shell(
                 NET,
                 "rm -f /var/log/vpn/openvpn*.log;"
-                f" timeout 8 openvpn --config /etc/vpn/server/{config};"
-                " cat /var/log/vpn/openvpn*.log",
+                f" timeout 8 openvpn --config /etc/vpn/server/{config} &"
+                f" until {up} || ! kill -0 $!; do sleep 0.1; done;"
+                " kill $! 2>/dev/null; wait; cat /var/log/vpn/openvpn*.log",
                 check=False,
             ).stdout
             assert "Initialization Sequence Completed" in log, f"{config}:\n{log}"
