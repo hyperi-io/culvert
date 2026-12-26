@@ -270,6 +270,8 @@ class TestTlsCertificateCoversServerName:
             pytest.param("*.other.test", ("*.other.test",), id="other-wildcard"),
             # A wildcard covers one label, so it cannot reach a deeper name.
             pytest.param("*.test", ("*.test",), id="wildcard-too-shallow"),
+            # With a SAN present the CN counts for nothing, as clients read it.
+            pytest.param(SERVER_CN, ("another.example.test",), id="cn-beside-a-san"),
         ],
     )
     def test_refuses_a_certificate_for_another_name(self, cert_file, common_name, sans):

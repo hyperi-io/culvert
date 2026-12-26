@@ -13,7 +13,6 @@ Validates TLS certificates against server CN, generates per-listener
 configs, and configures OpenVPN management interfaces.
 """
 
-import re
 import secrets
 import sys
 import time
@@ -46,60 +45,22 @@ def validate_oauth2_tls_cert(cert_path: str, server_cn: str) -> None:
         logger.error(f"OAuth2 TLS certificate not found: {cert_path}")
         sys.exit(1)
 
-    # Extract CN from certificate (argv form: cert_path is
-    # operator-supplied and must not pass through a shell)
+    # openssl applies the client's rule, where a SAN replaces the CN.
     result = run(
-        ["openssl", "x509", "-in", cert_path, "-noout", "-subject"],
+        ["openssl", "x509", "-in", cert_path, "-noout", "-checkhost", server_cn],
         capture=True,
         check=False,
     )
-    cert_cn = ""
-    if result.returncode == 0:
-        # Depending on its version, openssl prints "CN = name" or "CN=name".
-        match = re.search(r"CN\s*=\s*([^,/\n]+)", result.stdout)
-        if match:
-            cert_cn = match.group(1).strip()
-
-    # Extract SANs
-    result = run(
-        ["openssl", "x509", "-in", cert_path, "-noout", "-text"],
-        capture=True,
-        check=False,
-    )
-    cert_sans = []
-    if result.returncode == 0:
-        for line in result.stdout.split("\n"):
-            if "DNS:" in line:
-                for part in line.split(","):
-                    if "DNS:" in part:
-                        cert_sans.append(part.split("DNS:")[-1].strip())
-
-    matched = False
-
-    if cert_cn == server_cn:
-        matched = True
-
-    if cert_cn.startswith("*."):
-        wildcard_domain = cert_cn[2:]
-        server_domain = server_cn.split(".", 1)[-1] if "." in server_cn else ""
-        if server_domain == wildcard_domain:
-            matched = True
-
-    for san in cert_sans:
-        if san == server_cn:
-            matched = True
-            break
-        if san.startswith("*."):
-            wildcard_domain = san[2:]
-            server_domain = server_cn.split(".", 1)[-1] if "." in server_cn else ""
-            if server_domain == wildcard_domain:
-                matched = True
-                break
-
-    if not matched:
+    # Some openssl releases exit 0 on a mismatch and say so only in words.
+    if result.returncode != 0 or "does NOT match" in result.stdout:
+        names = run(
+            ["openssl", "x509", "-in", cert_path, "-noout", "-subject", "-ext"]
+            + ["subjectAltName"],
+            capture=True,
+            check=False,
+        )
         logger.error(f"OAuth2 TLS certificate does not cover server CN: {server_cn}")
-        logger.error(f"  Certificate CN: {cert_cn}")
-        logger.error(f"  Certificate SANs: {', '.join(cert_sans)}")
+        logger.error(f"  Certificate names: {' '.join(names.stdout.split())}")
         logger.error("TLS certificate/server CN mismatch")
         sys.exit(1)
 
