@@ -223,7 +223,13 @@ def test_stunnel_without_its_own_log_writes_to_stderr():
     }
     python("from lib.stunnel import configure_stunnel\nconfigure_stunnel(cfg)", https)
 
-    ran = shell(NET, "timeout 3 stunnel /etc/vpn/server/stunnel.conf", check=False)
+    # Level 5 has the line a clean start writes, which the shipped level leaves out.
+    ran = shell(
+        NET,
+        "sed -i 's/^debug = .*/debug = 5/' /etc/vpn/server/stunnel.conf &&"
+        " timeout 3 stunnel /etc/vpn/server/stunnel.conf",
+        check=False,
+    )
 
     assert "Configuration successful" in ran.stderr, ran.stdout + ran.stderr
 

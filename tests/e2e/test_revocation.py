@@ -406,21 +406,7 @@ def _healthy() -> bool:
 @pytest.mark.e2e
 @pytest.mark.usefixtures("tcp_only_stack")
 class TestRevocationOnATcpOnlyServer:
-    """With UDP off, the entrypoint waits for signals and not for a listener."""
-
-    def test_a_killed_listener_comes_back(self):
-        """With no other listener, a restart is all that brings clients back."""
-        joined = _client_log(BOB).count(UP)
-
-        docker_exec(SERVER, f"pkill -KILL -f '{TCP_SERVER}'")
-
-        _until(
-            lambda: _client_log(BOB).count(UP) > joined, "bob reconnects", seconds=90
-        )
-        _until(lambda: _ping(BOB, TCP_PEER), "bob passes traffic", seconds=15)
-        # In both mode the listener's lines reach the container log and its file.
-        assert UP in container_logs(SERVER)
-        assert UP in _openvpn_log(TCP_LOG)
+    """With UDP off, the TCP listener is the only child to keep running."""
 
     def test_a_sighup_to_the_container_leaves_the_session_up(self):
         since = _connected_since("bob", TCP_STATUS)
@@ -449,6 +435,21 @@ class TestRevocationOnATcpOnlyServer:
         assert "alice" not in sessions
         assert sessions["bob"][8] == since
         assert _client_log(BOB).count(UP) == 1
+
+    # Last: the restart reconnects every client, which the tests above count.
+    def test_a_killed_listener_comes_back(self):
+        """With no other listener, a restart is all that brings clients back."""
+        joined = _client_log(BOB).count(UP)
+
+        docker_exec(SERVER, f"pkill -KILL -f '{TCP_SERVER}'")
+
+        _until(
+            lambda: _client_log(BOB).count(UP) > joined, "bob reconnects", seconds=90
+        )
+        _until(lambda: _ping(BOB, TCP_PEER), "bob passes traffic", seconds=15)
+        # In both mode the listener's lines reach the container log and its file.
+        assert UP in container_logs(SERVER)
+        assert UP in _openvpn_log(TCP_LOG)
 
 
 def _openvpn_log(path: str = UDP_LOG) -> str:
