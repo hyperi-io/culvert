@@ -13,10 +13,12 @@ and handles auto-generation of client configs.
 """
 
 import ipaddress
+import json
 import re
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 from scalo.logger import logger
@@ -251,6 +253,7 @@ def start_server(cfg, proc_manager) -> None:
                 # In file mode the UDP listener keeps this process's stdout.
                 daemon=each is not udp,
                 log_file="openvpn.log" if each is udp else "",
+                on_kill=partial(remove_dco_leftover, each.device),
             )
 
     # Listeners are all launched: flip started/ready only now, so the
@@ -264,6 +267,27 @@ def start_server(cfg, proc_manager) -> None:
 
 
 CLIENTS_DIR = Path("/etc/vpn/clients")
+
+
+def remove_dco_leftover(device: str) -> None:
+    """Delete the data channel offload device a killed listener left behind.
+
+    The kernel keeps it, and the next listener takes it over and exits on its
+    first client.
+    """
+    shown = run(
+        ["ip", "-j", "-d", "link", "show", "dev", device], check=False, capture=True
+    )
+    if shown.returncode != 0:
+        return
+    kind = json.loads(shown.stdout)[0].get("linkinfo", {}).get("info_kind")
+    if kind not in ("ovpn", "ovpn-dco"):
+        return
+    removed = run(["ip", "link", "del", "dev", device], check=False, capture=True)
+    if removed.returncode != 0:
+        logger.error(f"Could not remove {device}: {removed.stderr.strip()}")
+    else:
+        logger.info(f"Removed {device}, left by the killed listener")
 
 
 def _generate_client(args: list[str]) -> subprocess.CompletedProcess:

@@ -6,6 +6,7 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
+import json
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from pathlib import Path
 import lib.openvpn as openvpn_mod
 import lib.process
 import pytest
-from lib.config import Config
+from lib.config import Config, openvpn_listeners
 from lib.openvpn import (
     _apply_common_options,
     _strip_timestamps,
@@ -364,6 +365,33 @@ class TestShippedListenerRender:
         rendered = self._render(listener, self._cfg(server_dir))
         assert "${" not in rendered
 
+    def test_each_template_opens_the_device_its_listener_names(self, server_dir):
+        """A restart clears that device, so the two have to agree."""
+        cfg = self._cfg(server_dir)
+        configure_servers(cfg)
+
+        for listener in openvpn_listeners(cfg):
+            assert f"\ndev {listener.device}\n" in listener.conf.read_text("utf-8")
+
+    @pytest.mark.parametrize(
+        ("kind", "deleted"),
+        [("ovpn", True), ("tun", False), (None, False)],
+        ids=["dco", "another-kind", "absent"],
+    )
+    def test_only_a_dco_device_is_removed(self, monkeypatch, kind, deleted):
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            shown = json.dumps([{"linkinfo": {"info_kind": kind}}])
+            return subprocess.CompletedProcess(cmd, 1 if kind is None else 0, shown, "")
+
+        monkeypatch.setattr(openvpn_mod, "run", fake_run)
+
+        openvpn_mod.remove_dco_leftover("tun0")
+
+        assert (["ip", "link", "del", "dev", "tun0"] in calls) is deleted
+
     @pytest.mark.parametrize("listener", sorted(LISTENERS))
     @pytest.mark.parametrize(
         ("mode", "configured", "on_disk", "checked"),
@@ -468,7 +496,7 @@ class TestStartServerReadiness:
         monkeypatch.setattr(
             manager,
             "start",
-            lambda name, cmd, daemon=False, log_file="": real_start(
+            lambda name, cmd, daemon=False, **_kwargs: real_start(
                 name, ["sleep", "30"], daemon
             ),
         )

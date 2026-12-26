@@ -381,6 +381,23 @@ class TestRestart:
         assert manager.processes["openvpn-udp"] is steady
         assert manager.restarts == {"openvpn-tcp": 1}
 
+    @pytest.mark.parametrize(
+        ("script", "cleared"),
+        [("kill -KILL $$", ["tun0"]), ("exit 3", [])],
+        ids=["killed", "exits"],
+    )
+    def test_what_a_killed_child_left_behind_is_cleared(self, manager, script, cleared):
+        """A child that exits by itself has tidied up after itself."""
+        calls: list[str] = []
+        child = manager.start(
+            "openvpn-udp", ["sh", "-c", script], on_kill=lambda: calls.append("tun0")
+        )
+        child.wait(timeout=10)
+
+        manager.check_children()
+
+        assert calls == cleared
+
     @pytest.mark.parametrize("gone", [False, True], ids=["exits", "cannot-start"])
     def test_a_child_that_keeps_dying_ends_the_server(
         self, manager, monkeypatch, tmp_path, gone

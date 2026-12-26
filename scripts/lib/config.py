@@ -241,6 +241,8 @@ class Listener:
     template: str
     port_variable: str
     oauth2_port: int
+    # The template's `dev`.
+    device: str
 
     @property
     def label(self) -> str:
@@ -263,6 +265,7 @@ def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
             template="server.conf.template",
             port_variable="OPENVPN_UDP_PORT",
             oauth2_port=cfg.oauth2_udp_port,
+            device="tun0",
         ),
         Listener(
             name="https",
@@ -276,6 +279,7 @@ def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
             template="server-https.conf.template",
             port_variable="OPENVPN_HTTPS_INTERNAL_PORT",
             oauth2_port=cfg.oauth2_https_port,
+            device="tun1",
         ),
         Listener(
             name="tcp",
@@ -289,6 +293,7 @@ def openvpn_listeners(cfg) -> tuple[Listener, Listener, Listener]:
             template="server-tcp.conf.template",
             port_variable="OPENVPN_TCP_PORT",
             oauth2_port=cfg.oauth2_tcp_port,
+            device="tun2",
         ),
     )
 

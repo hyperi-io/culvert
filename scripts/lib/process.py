@@ -347,7 +347,9 @@ class ProcessManager:
         self._tees: dict[str, threading.Thread] = {}
         # What each child was started with, when it last died, and when it is
         # due to be started again.
-        self._commands: dict[str, tuple[list[str], bool, str]] = {}
+        self._commands: dict[
+            str, tuple[list[str], bool, str, Callable[[], None] | None]
+        ] = {}
         self._deaths: dict[str, list[float]] = {}
         self._restart_at: dict[str, float] = {}
         self._setup_signal_handlers()
@@ -446,17 +448,20 @@ class ProcessManager:
         if self.shutdown_requested:
             return
         now = time.monotonic()
-        for name, (cmd, daemon, log_file) in list(self._commands.items()):
+        for name, (cmd, daemon, log_file, on_kill) in list(self._commands.items()):
             proc = self.processes.get(name)
             if name not in self.failed_starts and proc and proc.poll() is None:
                 continue
             due = self._restart_at.get(name)
             if due is None:
+                # A negative code is a signal, so the child tidied nothing up.
+                if on_kill and proc and (proc.poll() or 0) < 0:
+                    on_kill()
                 self._schedule_restart(name, now)
             elif now >= due:
                 del self._restart_at[name]
                 self.restarts[name] = self.restarts.get(name, 0) + 1
-                self.start(name, cmd, daemon, log_file)
+                self.start(name, cmd, daemon, log_file, on_kill)
 
     def _schedule_restart(self, name: str, now: float) -> None:
         """Count one death of a child, and set when it is started again."""
@@ -485,6 +490,7 @@ class ProcessManager:
         cmd: list[str],
         daemon: bool = False,
         log_file: str = "",
+        on_kill: Callable[[], None] | None = None,
     ) -> subprocess.Popen | None:
         """Start a process, track it, and send its output where log_mode says.
 
@@ -497,10 +503,11 @@ class ProcessManager:
             cmd: Its argv.
             daemon: Whether file mode gives it a log.
             log_file: The log's name in log_dir, {name}.log when empty.
+            on_kill: Clears what the child left when a signal killed it.
 
         """
         logger.info(f"Starting {name}...", command=" ".join(cmd))
-        self._commands[name] = (cmd, daemon, log_file)
+        self._commands[name] = (cmd, daemon, log_file, on_kill)
         mode = getattr(self.config, "log_mode", "file")
         log_f = None
         if mode == "both" or (mode == "file" and daemon):
