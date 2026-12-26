@@ -113,7 +113,6 @@ def run_server(cfg: Config) -> None:
             otel_enabled=cfg.otel_enabled,
             otel_endpoint=cfg.otel_endpoint,
             otel_protocol=cfg.otel_protocol,
-            otel_insecure=cfg.otel_insecure,
             pki_dir=str(cfg.pki_dir),
             crl_source=crl_source(cfg),
             child_restarts=proc_manager.restarts,

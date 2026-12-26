@@ -269,7 +269,7 @@ class TestDrainSeconds:
 
 
 class TestConfigNetworkProfiles:
-    """network_profile is a descriptive label. Tuning is data in the YAML."""
+    """Tuning is data, carried by a profile YAML -- see TestShippedProfiles."""
 
     def test_default_profile_buffers(self, clean_env):
         """Default profile uses 0 buffers (OS auto-tuning)."""
@@ -282,19 +282,6 @@ class TestConfigNetworkProfiles:
         cfg = Config.from_settings()
         assert cfg.tun_mtu == 1500
         assert cfg.mssfix == 1450
-
-    def test_network_profile_label_does_not_tune(self, clean_env, monkeypatch):
-        """network_profile is a label: setting it alone changes no tuning value.
-
-        Tuning is data, carried by a profile YAML -- see TestShippedProfiles.
-        """
-        monkeypatch.setenv("CULVERT_NETWORK_PROFILE", "wireless")
-        cfg = Config.from_settings()
-        assert cfg.network_profile == "wireless"
-        assert cfg.sndbuf == 0
-        assert cfg.tun_mtu == 1500
-        assert cfg.mssfix == 1450
-        assert cfg.wg_mtu == 1420
 
     def test_explicit_tuning_is_read_through(self, clean_env, monkeypatch):
         """Explicit CULVERT_* tuning vars are honoured directly."""
@@ -490,7 +477,6 @@ class TestShippedProfiles:
 
     def test_default(self, clean_env, monkeypatch):
         cfg = self._load(monkeypatch, "default")
-        assert cfg.network_profile == "default"
         assert cfg.mssfix == 1420
         assert cfg.wg_mtu == 1420
         # CNSA-compliant: AES-256-GCM leads.
@@ -498,7 +484,6 @@ class TestShippedProfiles:
 
     def test_mobile(self, clean_env, monkeypatch):
         cfg = self._load(monkeypatch, "mobile")
-        assert cfg.network_profile == "mobile"
         assert cfg.tun_mtu == 1400
         assert cfg.wg_mtu == 1280
         # Informed opt-in: ChaCha20 leads (leaves CNSA), AES-256-GCM still offered.
@@ -589,7 +574,6 @@ class TestShippedProfiles:
         assert cfg.protocol == "both"
         assert cfg.https_enabled is True
         assert cfg.wg_https_tunnel_enabled is True
-        assert cfg.network_profile == "mobile"
         assert cfg.wg_mtu == 1280
         assert cfg.tun_mtu == 1400
 

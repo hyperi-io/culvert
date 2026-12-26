@@ -108,9 +108,6 @@ services:
       # - CULVERT_WG_HTTPS_TUNNEL_PORT
       # - CULVERT_WG_HTTPS_TUNNEL_PATH_PREFIX
 
-      # A label only: docs/performance.md.
-      - CULVERT_NETWORK_PROFILE
-
       - CULVERT_SNDBUF
       - CULVERT_RCVBUF
       - CULVERT_TUN_MTU

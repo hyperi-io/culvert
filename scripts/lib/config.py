@@ -399,10 +399,6 @@ class Config:
     # external PKI on AWS authenticates with those same instance credentials.
     block_link_local: bool = True
 
-    # Network Profile -- a descriptive label only. Tuning is carried by the
-    # profile YAML, not derived from this string.
-    network_profile: str = "default"
-
     # Performance -- plain baseline defaults, which a profile YAML overrides
     sndbuf: int = 0
     rcvbuf: int = 0
@@ -475,8 +471,6 @@ class Config:
     otel_enabled: bool = False
     otel_endpoint: str = ""
     otel_protocol: str = "grpc"
-    # Kept for existing configs. TLS follows the endpoint scheme, http:// is plaintext.
-    otel_insecure: bool = False
 
     crl_refresh_hours: int = 24
 
@@ -536,11 +530,6 @@ class Config:
                 self.ca_cn = f"{self.org_name} VPN CA"
             else:
                 self.ca_cn = "VPN CA"
-
-        # No hard-coded performance presets here: tuning is data, carried by the
-        # profile YAML (profiles/*.yaml or a user-supplied file). network_profile
-        # is only a label. Values arrive already set via the settings cascade.
-        logger.debug(f"Network profile: {self.network_profile}")
 
         # Calculate max_clients if not explicitly set
         if self.max_clients is None:
@@ -732,7 +721,6 @@ class Config:
             metrics_enabled=_settings_bool(s, "metrics_enabled", False),
             # OTel
             otel_enabled=_settings_bool(s, "otel_enabled", False),
-            otel_insecure=_settings_bool(s, "otel_insecure", False),
             crl_refresh_hours=_settings_int(s, "crl_refresh_hours", 24),
             crl_poll_seconds=_settings_int(s, "crl_poll_seconds", 60),
             drain_seconds=_settings_int(s, "drain_seconds", 10),

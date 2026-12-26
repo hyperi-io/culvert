@@ -831,7 +831,6 @@ class TestOtelEndpointSetting:
                 otel_enabled=True,
                 otel_endpoint=endpoint,
                 otel_protocol="http",
-                otel_insecure=False,
             )
             # _mgr is optional and its _backend is typed as the base class, so
             # narrow both. Either assert failing leaves no provider to shut down.

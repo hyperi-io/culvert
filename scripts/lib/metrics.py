@@ -503,7 +503,6 @@ def _init_metrics(
     otel_enabled: bool,
     otel_endpoint: str,
     otel_protocol: str,
-    otel_insecure: bool,
 ) -> None:
     """Initialise MetricsManager with Prometheus or OTel backend."""
     global _mgr, _runtime_provider
@@ -529,12 +528,6 @@ def _init_metrics(
                 "service_version": version,
             },
         }
-        if otel_insecure and otel_endpoint.startswith("https://"):
-            logger.warning(
-                "otel_insecure does not turn TLS off: the exporter takes TLS from "
-                "the endpoint, so name an http:// endpoint for plaintext",
-                endpoint=otel_endpoint,
-            )
         logger.info(
             "Metrics: OpenTelemetry + Prometheus",
             endpoint=otel_endpoint,
@@ -794,7 +787,6 @@ def init_metrics(
     otel_enabled: bool = False,
     otel_endpoint: str = "",
     otel_protocol: str = "grpc",
-    otel_insecure: bool = False,
     pki_dir: str = "",
     crl_source: str = "",
     child_restarts: dict[str, int] | None = None,
@@ -821,7 +813,6 @@ def init_metrics(
         otel_enabled=otel_enabled,
         otel_endpoint=otel_endpoint,
         otel_protocol=otel_protocol,
-        otel_insecure=otel_insecure,
     )
 
     update_thread = threading.Thread(target=_metrics_update_loop, daemon=True)
