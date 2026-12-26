@@ -306,15 +306,8 @@ def auto_generate_clients(cfg) -> None:
         result = _generate_client(generate_args)
 
         if result.returncode != 0:
-            if cert_exists:
-                logger.info("Config-only generation failed, trying full generation...")
-                result = _generate_client(generate_args[:-1])
-                if result.returncode != 0:
-                    logger.warning("Failed to generate client configs")
-                    return
-            else:
-                logger.warning("Failed to generate client configs")
-                return
+            logger.warning("Failed to generate client configs")
+            return
 
         # A zip is rebuilt on every run, so it follows a change and never causes one.
         regenerated = sorted(p for p in temp_path.rglob("*") if p.is_file())

@@ -973,69 +973,6 @@ Examples:
         cfg.output_dir, client_name, client_files(cfg.output_dir, client_name)
     )
 
-    # Detail is debug output: the stdout line below reports the result.
-
-    if generate_openvpn:
-        if not args.config_only:
-            logger.debug("OpenVPN certificate files:")
-            logger.debug(f"  Certificate:  {cfg.pki_dir}/issued/{client_name}.crt")
-            logger.debug(f"  Private key:  {cfg.pki_dir}/private/{client_name}.key")
-            logger.debug(
-                f"  TLS key:      {client_tc_key_path(cfg.pki_dir, client_name)}"
-            )
-
-        logger.debug("OpenVPN configuration files (6 total):")
-        logger.debug(f"  UDP {cfg.udp_port} (fastest, use first):")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-udp-split.ovpn")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-udp-full.ovpn")
-        logger.debug(f"  TCP {cfg.tcp_port} (fallback when UDP blocked):")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-tcp-split.ovpn")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-tcp-full.ovpn")
-        logger.debug(
-            f"  TCP {cfg.https_port} over TLS (networks that only pass HTTPS):"
-        )
-        logger.debug(f"    {cfg.output_dir}/{client_name}-https-split.ovpn")
-        logger.debug(f"    {cfg.output_dir}/{client_name}-https-full.ovpn")
-
-        if args.proxy:
-            logger.debug(f"  Proxy configs (via {args.proxy}):")
-            logger.debug(f"    {cfg.output_dir}/{client_name}-proxy-split.ovpn")
-            logger.debug(f"    {cfg.output_dir}/{client_name}-proxy-full.ovpn")
-
-    if generate_wg:
-        from lib import wireguard
-
-        slots = len(args.pubkey) if args.pubkey else cfg.shared_client_slots
-        wg_dir = cfg.pki_dir / "wireguard"
-
-        logger.debug(f"WireGuard configuration files ({slots} device slot(s)):")
-        for slot in range(1, slots + 1):
-            for name in wireguard.client_config_names(
-                client_name, slot, cfg.wg_https_tunnel_enabled
-            ):
-                logger.debug(f"    {cfg.output_dir}/{name}")
-        logger.debug("WireGuard peer keys:")
-        for peer in wireguard.peer_ids(client_name, slots):
-            logger.debug(f"    {wg_dir}/peers/{peer}.pub")
-        if slots > 1:
-            logger.debug(
-                "Each slot is a separate device: give one config per device, and"
-                " never the same slot to two, or they cannot connect at once."
-            )
-
-    logger.debug("Usage:")
-    if generate_openvpn:
-        logger.debug("  1. Try UDP first (fastest, lowest latency)")
-        logger.debug(f"  2. If UDP blocked, try TCP on port {cfg.tcp_port}")
-        logger.debug(f"  3. If still blocked, try over TLS (TCP {cfg.https_port})")
-        logger.debug("  4. Split = VPN routes only, Full = all traffic through VPN")
-    if generate_wg:
-        logger.debug("  WireGuard: Import .conf into WireGuard client app")
-        if cfg.wg_https_tunnel_enabled:
-            logger.debug(
-                "  Over HTTPS: run wstunnel first, then activate a wg-https config"
-            )
-
     parts = []
     if generate_openvpn:
         parts.append(f"{ovpn_written} OpenVPN configs")
