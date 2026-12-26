@@ -13,7 +13,6 @@ Merges key management, IP allocation, config generation, and
 interface lifecycle into a single module.
 """
 
-import fcntl
 import ipaddress
 import json
 import re
@@ -21,28 +20,21 @@ import subprocess
 import sys
 from collections import deque
 from collections.abc import Iterable
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scalo.logger import logger
 
-from lib.process import run, wg_show, write_file_atomic, write_secret
+from lib.process import (
+    exclusive_lock,
+    run,
+    wg_show,
+    write_file_atomic,
+    write_secret,
+)
 
 if TYPE_CHECKING:
     from lib.wg_shared import LiveIdentity
-
-
-@contextmanager
-def _exclusive(lock_path: Path):
-    """Hold an exclusive flock on lock_path, across processes."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "w", encoding="utf-8") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lf, fcntl.LOCK_UN)
 
 
 def _alloc_lock(wg_dir: Path):
@@ -51,7 +43,7 @@ def _alloc_lock(wg_dir: Path):
     Concurrent generate-client / revoke-client runs would otherwise race and
     double-allocate an IP or clobber the peer list.
     """
-    return _exclusive(wg_dir / "allocations.lock")
+    return exclusive_lock(wg_dir / "allocations.lock")
 
 
 def peer_lifecycle_lock(pki_dir: Path):
@@ -61,7 +53,7 @@ def peer_lifecycle_lock(pki_dir: Path):
     issuer that read a peer just before a revoke would otherwise write the
     revoked key back into wg0.conf and the running interface.
     """
-    return _exclusive(pki_dir / "wireguard" / "lifecycle.lock")
+    return exclusive_lock(pki_dir / "wireguard" / "lifecycle.lock")
 
 
 # ---------------------------------------------------------------------------

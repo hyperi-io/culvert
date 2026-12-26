@@ -13,6 +13,7 @@ shutdown, plus the run() command helper and directory/
 log rotation setup functions.
 """
 
+import fcntl
 import os
 import signal
 import stat
@@ -21,7 +22,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
@@ -123,6 +125,18 @@ def write_secret(path: Path | str, content: str) -> None:
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(content)
+
+
+@contextmanager
+def exclusive_lock(lock_path: Path) -> Generator[None]:
+    """Hold an exclusive flock on lock_path, across processes and threads."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def write_file_atomic(path: Path, data: bytes, mode: int) -> None:
