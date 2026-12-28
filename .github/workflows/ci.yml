@@ -53,7 +53,7 @@ jobs:
   # `ci` needs these jobs, so they must pass rather than skip on a non-release push.
   e2e:
     name: e2e (${{ matrix.leg }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
