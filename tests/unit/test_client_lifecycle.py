@@ -13,6 +13,7 @@ under tmp_path. Certificates are pre-issued and Easy-RSA is the conftest
 stand-in, because neither Easy-RSA nor a WireGuard interface is on a CI runner.
 """
 
+import base64
 import importlib.util
 import sys
 import zipfile
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 from lib.pki import client_tc_key_path
+from lib.wireguard import derive_public_key
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 SERVER_CN = "vpn.example.test"
@@ -44,7 +46,7 @@ def _load(filename: str, module_name: str):
 
 
 @pytest.fixture
-def stack(tmp_path, issue_cert, easyrsa, clean_env, monkeypatch):
+def stack(tmp_path, issue_cert, easyrsa, wg, clean_env, monkeypatch):
     """Both scripts, sharing one PKI, one clients directory and one wg0.conf."""
     import lib.config
 
@@ -53,9 +55,10 @@ def stack(tmp_path, issue_cert, easyrsa, clean_env, monkeypatch):
         (pki / sub).mkdir(parents=True)
     ca = issue_cert("culvert-test-ca", is_ca=True)
     (pki / "ca.crt").write_bytes(ca.cert_pem)
-    (pki / "wireguard" / "server_private.key").write_text("ServerPrivate=\n")
+    server_private = base64.b64encode(b"s" * 32).decode()
+    (pki / "wireguard" / "server_private.key").write_text(f"{server_private}\n")
     (pki / "wireguard" / "server_public.key").write_text(
-        "ServerPublicKey0000000000000000000000000000=\n"
+        f"{derive_public_key(server_private)}\n"
     )
     clients = tmp_path / "clients"
     wg_conf = tmp_path / "server" / "wg0.conf"

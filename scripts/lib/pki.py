@@ -32,6 +32,7 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
+from scalo.backoff import Backoff
 from scalo.logger import logger
 
 from lib.config import NO_CRL
@@ -229,14 +230,14 @@ class CrlFetch:
 # One record a process: the start's fetch and the refresh loop both write it.
 crl_fetch = CrlFetch()
 
-# A failed fetch is tried again after a minute, doubling to a quarter hour.
+# A failed fetch is tried again after about a minute, doubling to a quarter hour.
 CRL_RETRY_FIRST_SECONDS = 60
 CRL_RETRY_MAX_SECONDS = 900
 
 
 def crl_retry_seconds(failures: int) -> float:
-    """Seconds to wait after this many failed fetches in a row."""
-    return min(CRL_RETRY_FIRST_SECONDS * 2 ** (failures - 1), CRL_RETRY_MAX_SECONDS)
+    """Seconds to wait after this many failed fetches in a row, jittered."""
+    return Backoff(CRL_RETRY_FIRST_SECONDS, CRL_RETRY_MAX_SECONDS).delay(failures)
 
 
 def crl_source(cfg) -> str:
@@ -853,11 +854,20 @@ def init_pki(cfg) -> None:
     init_pki_local(cfg)
 
 
+def write_openvpn_key(path: Path, *options: str, capture: bool = False) -> None:
+    """Have openvpn make a key, and put it at path whole or not at all.
+
+    The options end where openvpn takes the file to write.
+    """
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".genkey-") as scratch:
+        made = Path(scratch) / path.name
+        run(["openvpn", *options, str(made)], capture=capture)
+        write_file_atomic(path, made.read_bytes(), 0o600)
+
+
 def generate_tc_key(pki_dir: Path) -> None:
     """Generate tls-crypt-v2 server key."""
-    tc_key = pki_dir / "tc.key"
-    run(["openvpn", "--genkey", "tls-crypt-v2-server", str(tc_key)])
-    tc_key.chmod(0o600)
+    write_openvpn_key(pki_dir / "tc.key", "--genkey", "tls-crypt-v2-server")
     logger.info("tls-crypt-v2 key generated")
 
 
@@ -867,6 +877,19 @@ def init_pki_local(cfg) -> None:
 
     if not EASYRSA_DIR.exists():
         logger.error(f"Easy-RSA not found at {EASYRSA_DIR}")
+        sys.exit(1)
+
+    # build-ca replaces a ca.crt that has no ca.key beside it, and gen-req in batch
+    # mode overwrites a server key.
+    names = ("ca.crt", "private/ca.key", "private/server.key")
+    held = [str(cfg.pki_dir / n) for n in names if (cfg.pki_dir / n).exists()]
+    if held:
+        logger.error(
+            f"The local PKI is incomplete and still holds {', '.join(held)}, so no"
+            " new one is built over it. Restore the missing files from a backup,"
+            " or move those away to start a new CA that every client needs a new"
+            " config for."
+        )
         sys.exit(1)
 
     env = {
@@ -882,17 +905,13 @@ def init_pki_local(cfg) -> None:
     # unconditionally on 3.2.x, with no opt-out. That is fatal twice over: the
     # directory is a volume mount, so the removal fails outright ("Device or
     # resource busy"), and where it could succeed it would take the CA and
-    # every certificate issued from it. This function is reached with a
-    # half-built PKI too, since the caller only skips when the CA, the server
-    # certificate and the tls-crypt key are ALL present.
+    # every certificate issued from it.
     #
     # 3.1.x's spelling for a non-destructive init, `init-pki soft`, is not a
     # portable answer either: 3.2.x reads that argument as a curve name and
     # rejects it, which stops the container starting.
     #
-    # Creating the directories ourselves works on both, and build-ca still
-    # refuses to overwrite an existing CA - so a half-built PKI fails loudly
-    # rather than being silently replaced.
+    # Creating the directories ourselves works on both.
     cfg.pki_dir.mkdir(parents=True, exist_ok=True)
     (cfg.pki_dir / "issued").mkdir(exist_ok=True)
     (cfg.pki_dir / "private").mkdir(exist_ok=True)

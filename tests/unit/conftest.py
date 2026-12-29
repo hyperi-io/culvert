@@ -8,6 +8,7 @@
 
 """Unit-tier fixtures shared across test modules."""
 
+import os
 import signal
 import sys
 from pathlib import Path
@@ -45,6 +46,42 @@ record = {
 }
 Path(os.environ["EASYRSA_PKI"], "crl.pem").write_text(json.dumps(record))
 """
+
+
+# Keys are 32 bytes in base64, and every command but genkey and pubkey fails.
+FAKE_WG = """
+import base64
+import hashlib
+import os
+import sys
+
+if sys.argv[1] == "genkey":
+    print(base64.b64encode(os.urandom(32)).decode())
+    sys.exit(0)
+if sys.argv[1] != "pubkey":
+    sys.exit(1)
+try:
+    key = base64.b64decode(sys.stdin.read().strip(), validate=True)
+except ValueError:
+    key = b""
+if len(key) != 32:
+    sys.exit("wg: Key is not the correct length or format")
+print(base64.b64encode(hashlib.sha256(key).digest()).decode())
+"""
+
+
+@pytest.fixture
+def wg(tmp_path, monkeypatch):
+    """A stand-in `wg` first on PATH.
+
+    wireguard-tools is not on a CI runner. The e2e tier covers the real one.
+    """
+    install = tmp_path / "wg-bin"
+    install.mkdir()
+    script = install / "wg"
+    script.write_text(f"#!{sys.executable}\n{FAKE_WG}", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{install}{os.pathsep}{os.environ['PATH']}")
 
 
 @pytest.fixture(autouse=True)

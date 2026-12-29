@@ -27,6 +27,7 @@ from scalo.logger import logger
 
 from lib.process import (
     exclusive_lock,
+    read_or_none,
     run,
     wg_show,
     write_file_atomic,
@@ -152,29 +153,58 @@ def derive_public_key(private_key: str) -> str:
     )
 
 
+def _read_key_file(path: Path) -> bytes | None:
+    """Return a key file's content, or None only when there is no file."""
+    try:
+        return path.read_bytes().strip()
+    except FileNotFoundError:
+        return None
+
+
+def _stored_keys(path: Path, held: bytes) -> tuple[str, str]:
+    """Return the keypair for the private key read from path.
+
+    Anything but a key stops the run, as a new one would break issued configs.
+    """
+    try:
+        private = held.decode("ascii")
+        return private, derive_public_key(private)
+    except UnicodeDecodeError, subprocess.CalledProcessError:
+        logger.error(
+            f"{path} holds no WireGuard private key. Restore it from a backup,"
+            " or remove it and reissue the configs that used it."
+        )
+        sys.exit(1)
+
+
+def write_public_key(path: Path, public: str) -> None:
+    """Put a public key at path whole, as the peer list is built from these files."""
+    data = f"{public}\n".encode()
+    if read_or_none(path) != data:
+        write_file_atomic(path, data, 0o644)
+
+
 def generate_server_keys(pki_dir: Path) -> tuple[str, str]:
-    """Generate server keypair if not exists. Returns (private_key, public_key)."""
+    """Return the server keypair, making one only when there is no private key."""
     wg_dir = pki_dir / "wireguard"
     priv_path = wg_dir / "server_private.key"
     pub_path = wg_dir / "server_public.key"
 
-    if priv_path.exists() and pub_path.exists():
+    held = _read_key_file(priv_path)
+    if held is None:
+        wg_dir.mkdir(parents=True, exist_ok=True)
+        (wg_dir / "peers").mkdir(exist_ok=True)
+
+        private = subprocess.check_output(["wg", "genkey"]).decode().strip()
+        public = derive_public_key(private)
+
+        write_file_atomic(priv_path, f"{private}\n".encode(), 0o600)
+        logger.info("Generated WireGuard server keypair")
+    else:
+        private, public = _stored_keys(priv_path, held)
         logger.debug("WireGuard server keys exist, reusing")
-        return (
-            priv_path.read_text().strip(),
-            pub_path.read_text().strip(),
-        )
 
-    wg_dir.mkdir(parents=True, exist_ok=True)
-    (wg_dir / "peers").mkdir(exist_ok=True)
-
-    private = subprocess.check_output(["wg", "genkey"]).decode().strip()
-    public = derive_public_key(private)
-
-    write_secret(priv_path, private + "\n")
-    pub_path.write_text(public + "\n")
-
-    logger.info("Generated WireGuard server keypair")
+    write_public_key(pub_path, public)
     return private, public
 
 
@@ -192,7 +222,8 @@ def load_or_generate_client_keys(
     WireGuard keys have no expiry, so a client's identity is retained across
     config regenerations and container restarts: the private key is persisted
     at pki/wireguard/peers/<name>.key (0600, like the OpenVPN client keys) and
-    reused. It is minted only when absent, or when rotate forces a fresh one.
+    reused. It is minted only when the file is absent or empty, or when rotate
+    forces a fresh one.
 
     Retaining it is the whole point -- generating a new keypair changes the
     server's accepted peer, which silently breaks every config already handed
@@ -202,22 +233,24 @@ def load_or_generate_client_keys(
     key_path = peers_dir / f"{client_name}.key"
     pub_path = peers_dir / f"{client_name}.pub"
 
-    if not rotate and key_path.exists():
-        private = key_path.read_text().strip()
-        public = derive_public_key(private)
-        # Rewrite the .pub from the private key so a missing or stale public
-        # half self-heals rather than desyncing from the peer.
-        pub_path.write_text(public + "\n")
+    held = None if rotate else _read_key_file(key_path)
+    if held:
+        private, public = _stored_keys(key_path, held)
         logger.debug("WireGuard client key exists, reusing", client=client_name)
-        return private, public
+    else:
+        if held is not None:
+            logger.warning(
+                "Replacing an empty WireGuard client key file", path=str(key_path)
+            )
+        peers_dir.mkdir(parents=True, exist_ok=True)
+        private, public = generate_client_keys()
+        write_file_atomic(key_path, f"{private}\n".encode(), 0o600)
+        logger.info(
+            "Generated WireGuard client keypair", client=client_name, rotated=rotate
+        )
 
-    peers_dir.mkdir(parents=True, exist_ok=True)
-    private, public = generate_client_keys()
-    write_secret(key_path, private + "\n")
-    pub_path.write_text(public + "\n")
-    logger.info(
-        "Generated WireGuard client keypair", client=client_name, rotated=rotate
-    )
+    # Written from the private key, so a missing or stale .pub can't desync the peer.
+    write_public_key(pub_path, public)
     return private, public
 
 
