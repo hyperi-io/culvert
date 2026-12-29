@@ -6,9 +6,9 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-"""The parts of the WireGuard modules that need no `wg`.
+"""The parts of the WireGuard modules that need no wg0.
 
-Keys, config sync and wg0 itself: tests/e2e/test_kernel_wireguard.py.
+Real `wg`, config sync and wg0 itself: tests/e2e/test_kernel_wireguard.py.
 """
 
 import base64
@@ -32,13 +32,65 @@ from lib.wg_shared import (
 from lib.wireguard import (
     allocate_peer_ip,
     deallocate_peer_ip,
+    derive_public_key,
     generate_server_config,
+    generate_server_keys,
+    load_or_generate_client_keys,
     sync_running_interface,
     validate_subnets_no_overlap,
 )
 from scalo.logger import logger
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+KEPT_KEY = base64.b64encode(b"k" * 32).decode()
+
+
+def _load_alice(pki_dir: Path) -> tuple[str, str]:
+    return load_or_generate_client_keys(pki_dir, "alice")
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    """Every file under root but the locks."""
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file() and path.suffix != ".lock"
+    }
+
+
+def _plant(wg_dir: Path, name: str, content: bytes) -> Path:
+    path = wg_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def _stopped_writing(pki_dir: Path, change: str) -> None:
+    """Run change in a child the kernel stops from writing past 8 bytes."""
+    # The limit is per process, so a child takes it.
+    script = f"""
+import resource, sys
+from pathlib import Path
+from lib.wireguard import *
+
+pki = Path(sys.argv[1])
+hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+resource.setrlimit(resource.RLIMIT_FSIZE, (8, hard))
+{change}
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(pki_dir)],
+        cwd=SCRIPTS,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+
+    assert done.returncode != 0
+    assert "File too large" in done.stderr, done.stderr
 
 
 @pytest.fixture()
@@ -126,31 +178,9 @@ class TestAllocatePeerIp:
         allocate_peer_ip(pki_dir, "10.8.0.0/24", "bob")
         alloc_file = wg_dir / "allocations.json"
         before = alloc_file.read_text()
-        # The kernel stops the write at 8 bytes. The limit is per process, so a
-        # child takes it.
-        script = f"""
-import resource, sys
-from pathlib import Path
-from lib.wireguard import allocate_peer_ip, deallocate_peer_ip
 
-pki = Path(sys.argv[1])
-hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
-resource.setrlimit(resource.RLIMIT_FSIZE, (8, hard))
-{change}
-"""
-        done = subprocess.run(
-            [sys.executable, "-c", script, str(pki_dir)],
-            cwd=SCRIPTS,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=60,
-        )
+        _stopped_writing(pki_dir, change)
 
-        assert done.returncode != 0
-        assert "File too large" in done.stderr, done.stderr
         assert alloc_file.read_text() == before
         assert sorted(p.name for p in wg_dir.iterdir()) == [
             "allocations.json",
@@ -194,6 +224,130 @@ resource.setrlimit(resource.RLIMIT_FSIZE, (8, hard))
         first = allocate_peer_ip(pki_dir, "10.8.0.0/24", "alice")
         again = allocate_peer_ip(pki_dir, "10.8.0.0/24", "alice")
         assert first == again
+
+
+@pytest.mark.usefixtures("wg")
+class TestStoredKeys:
+    """A key on disk is kept, and written whole or not at all."""
+
+    @pytest.mark.parametrize(
+        "public",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param(b"", id="empty"),
+            pytest.param(b"AnotherKeysPublicHalf=\n", id="stale"),
+        ],
+    )
+    def test_the_server_public_key_comes_from_the_private_one(
+        self, pki_dir: Path, public: bytes | None
+    ) -> None:
+        wg_dir = pki_dir / "wireguard"
+        private_path = _plant(wg_dir, "server_private.key", f"{KEPT_KEY}\n".encode())
+        if public is not None:
+            _plant(wg_dir, "server_public.key", public)
+
+        derived = derive_public_key(KEPT_KEY)
+
+        assert generate_server_keys(pki_dir) == (KEPT_KEY, derived)
+        assert private_path.read_text() == f"{KEPT_KEY}\n"
+        assert (wg_dir / "server_public.key").read_text() == f"{derived}\n"
+
+    @pytest.mark.parametrize("public", [False, True], ids=["alone", "with-public"])
+    @pytest.mark.parametrize(
+        ("name", "load", "held"),
+        [
+            pytest.param(
+                "server_private.key", generate_server_keys, b"", id="server-empty"
+            ),
+            pytest.param(
+                "server_private.key",
+                generate_server_keys,
+                b"not-a-key\n",
+                id="server-junk",
+            ),
+            pytest.param(
+                "server_private.key",
+                generate_server_keys,
+                b"\xff\xfe",
+                id="server-binary",
+            ),
+            pytest.param(
+                "peers/alice.key", _load_alice, b"not-a-key\n", id="client-junk"
+            ),
+            pytest.param(
+                "peers/alice.key", _load_alice, b"\xff\xfe", id="client-binary"
+            ),
+        ],
+    )
+    def test_a_file_holding_no_key_stops_the_run_and_is_kept(
+        self, pki_dir: Path, name: str, load, held: bytes, public: bool
+    ) -> None:
+        wg_dir = pki_dir / "wireguard"
+        path = _plant(wg_dir, name, held)
+        if public:
+            other = name.replace("private.key", "public.key")
+            _plant(wg_dir, other.replace("alice.key", "alice.pub"), b"Public=\n")
+        before = _files(wg_dir)
+        said: list[str] = []
+        sink = logger.add(lambda message: said.append(message.record["message"]))
+
+        try:
+            with pytest.raises(SystemExit):
+                load(pki_dir)
+        finally:
+            logger.remove(sink)
+
+        assert _files(wg_dir) == before
+        assert any(str(path) in line for line in said), said
+
+    @pytest.mark.parametrize("held", [b"", b"\n"], ids=["empty", "blank"])
+    def test_an_empty_client_key_file_is_not_reused(
+        self, pki_dir: Path, held: bytes
+    ) -> None:
+        wg_dir = pki_dir / "wireguard"
+        key_path = _plant(wg_dir, "peers/alice.key", held)
+
+        private, public = _load_alice(pki_dir)
+
+        assert private
+        assert key_path.read_text() == f"{private}\n"
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+        assert (wg_dir / "peers" / "alice.pub").read_text() == f"{public}\n"
+
+    @pytest.mark.parametrize(
+        ("held", "change"),
+        [
+            pytest.param(None, "generate_server_keys(pki)", id="new-server-key"),
+            pytest.param(
+                None, "load_or_generate_client_keys(pki, 'alice')", id="new-client-key"
+            ),
+            pytest.param(
+                "peers/alice.key",
+                "load_or_generate_client_keys(pki, 'alice', rotate=True)",
+                id="rotated-client-key",
+            ),
+            pytest.param(
+                "server_private.key", "generate_server_keys(pki)", id="server-public"
+            ),
+            pytest.param(
+                "peers/alice.key",
+                "load_or_generate_client_keys(pki, 'alice')",
+                id="client-public",
+            ),
+        ],
+    )
+    def test_a_write_that_dies_leaves_no_part_of_a_key_file(
+        self, pki_dir: Path, held: str | None, change: str
+    ) -> None:
+        wg_dir = pki_dir / "wireguard"
+        (wg_dir / "peers").mkdir(parents=True)
+        if held:
+            _plant(wg_dir, held, f"{KEPT_KEY}\n".encode())
+        before = _files(wg_dir)
+
+        _stopped_writing(pki_dir, change)
+
+        assert _files(wg_dir) == before
 
 
 class TestDeallocatePeerIp:

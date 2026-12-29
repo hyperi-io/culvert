@@ -57,6 +57,7 @@ from lib.pki import (  # noqa: E402
     easyrsa,
     easyrsa_algorithm_env,
     validate_client_name,
+    write_openvpn_key,
 )
 from lib.process import (  # noqa: E402
     restore_files,
@@ -137,18 +138,14 @@ def generate_tc_client_key(client_name: str, pki_dir: Path) -> None:
     logger.debug("Generating tls-crypt-v2 client key...")
     key_path = client_tc_key_path(pki_dir, client_name)
     key_path.parent.mkdir(mode=0o700, exist_ok=True)
-    run(
-        [
-            "openvpn",
-            "--tls-crypt-v2",
-            str(pki_dir / "tc.key"),
-            "--genkey",
-            "tls-crypt-v2-client",
-            str(key_path),
-        ],
+    write_openvpn_key(
+        key_path,
+        "--tls-crypt-v2",
+        str(pki_dir / "tc.key"),
+        "--genkey",
+        "tls-crypt-v2-client",
         capture=True,
     )
-    key_path.chmod(0o600)
 
 
 # ===============================================================================
@@ -507,7 +504,7 @@ def generate_wireguard_configs(
                 if pubkeys:
                     client_private = None
                     client_public = pubkeys[slot - 1]
-                    (peers_dir / f"{peer}.pub").write_text(client_public + "\n")
+                    wireguard.write_public_key(peers_dir / f"{peer}.pub", client_public)
                     logger.debug(
                         "Using provided client public key (client-side key generation)",
                         peer=peer,

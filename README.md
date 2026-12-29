@@ -100,7 +100,7 @@ Alert on three metrics:
 | `vpn_crl_fetch_failures_total` | it increases | A new revocation may not apply |
 | `vpn_wireguard_endpoint_flaps_total{peer}` | it increases | Two devices may share a key |
 
-At a negative expiry OpenVPN rejects every client with `certificate expired`. With the CRL in OpenBao or AWS and `CULVERT_CRL_REFRESH_HOURS` above 0, a failed fetch is retried after 1 minute, doubling to 15. A flap is a peer's endpoint returning to an address seen in the last 10 minutes, and the log warning names the peer and both addresses. A phone that leaves a network and rejoins it in that time counts too.
+At a negative expiry OpenVPN rejects every client with `certificate expired`. With the CRL in OpenBao or AWS and `CULVERT_CRL_REFRESH_HOURS` above 0, a failed fetch is retried after about 1 minute, doubling to about 15. A flap is a peer's endpoint returning to an address seen in the last 10 minutes, and the log warning names the peer and both addresses. A phone that leaves a network and rejoins it in that time counts too.
 
 ## Documentation, help and licence
 

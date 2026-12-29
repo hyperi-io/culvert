@@ -886,13 +886,25 @@ class TestCrlRefresh:
         assert len(said) >= 2
 
     @pytest.mark.parametrize(
-        ("failures", "seconds"),
-        [(1, 60), (2, 120), (3, 240), (4, 480), (5, 900), (40, 900)],
+        ("failures", "least", "most"),
+        [
+            (1, 48, 72),
+            (2, 96, 144),
+            (3, 192, 288),
+            (4, 384, 576),
+            (5, 720, 900),
+            (40, 720, 900),
+        ],
     )
-    def test_the_wait_doubles_up_to_a_quarter_hour(self, failures, seconds):
+    def test_the_wait_doubles_to_a_quarter_hour_and_is_spread(
+        self, failures, least, most
+    ):
         from lib.pki import crl_retry_seconds
 
-        assert crl_retry_seconds(failures) == seconds
+        waits = [crl_retry_seconds(failures) for _ in range(50)]
+
+        assert all(least <= wait <= most for wait in waits), waits
+        assert len(set(waits)) > 1, "every server would retry at the same moment"
 
     def test_an_openssl_that_cannot_run_does_not_end_the_checks(
         self, crl_env, material, manager, monkeypatch, tmp_path
@@ -1553,7 +1565,7 @@ class TestLocalPkiNeverDestroysKeyMaterial:
         return cfg
 
     @staticmethod
-    def _run_init(monkeypatch, cfg) -> list[str]:
+    def _run_init(monkeypatch, cfg, commands: list | None = None) -> list[str]:
         """Run init_pki_local with easy-rsa stubbed out. Return its commands."""
         import lib.pki as pki_mod
 
@@ -1572,7 +1584,7 @@ class TestLocalPkiNeverDestroysKeyMaterial:
         # permission pass has no files to chmod. Not what is under test.
         monkeypatch.setattr(Path, "chmod", lambda self, mode: None)
 
-        commands: list[str] = []
+        commands = [] if commands is None else commands
         monkeypatch.setattr(pki_mod, "run", lambda cmd, **kw: commands.append(cmd))
         monkeypatch.setattr(pki_mod, "generate_tc_key", lambda *a, **kw: None)
         # init_pki_local exports Easy-RSA's settings into os.environ, where they
@@ -1596,16 +1608,19 @@ class TestLocalPkiNeverDestroysKeyMaterial:
             f" container starting: {commands}"
         )
 
-    def test_init_pki_is_never_issued_over_an_existing_ca(self, local_cfg, monkeypatch):
-        """A CA present means there is something to lose."""
-        local_cfg.pki_dir.mkdir(parents=True)
-        (local_cfg.pki_dir / "ca.crt").write_text("CA")
+    @pytest.mark.parametrize("held", ["ca.crt", "private/ca.key", "private/server.key"])
+    def test_a_held_ca_or_server_key_stops_a_rebuild(
+        self, local_cfg, monkeypatch, held
+    ):
+        """build-ca replaces a ca.crt with no ca.key, and gen-req replaces server.key."""
+        self._local_pki(local_cfg, held)
+        commands: list = []
 
-        commands = self._run_init(monkeypatch, local_cfg)
-        assert not any("init-pki" in c for c in commands), (
-            "init-pki ran over an existing CA. Where the removal succeeds that"
-            f" revokes every client the CA ever signed: {commands}"
-        )
+        with pytest.raises(SystemExit):
+            self._run_init(monkeypatch, local_cfg, commands)
+
+        assert commands == []
+        assert (local_cfg.pki_dir / held).read_text(encoding="utf-8") == held
 
     def test_the_ca_is_still_built(self, local_cfg, monkeypatch):
         """Dropping init-pki must not stop the PKI being created.

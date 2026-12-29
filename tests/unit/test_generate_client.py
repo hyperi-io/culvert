@@ -13,6 +13,7 @@ on a CI runner, and the part that differs between clients is the config text.
 `openssl x509` is called for real to extract the certificate the configs embed.
 """
 
+import base64
 import importlib.util
 import re
 import stat
@@ -22,10 +23,12 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import lib.pki
 import pytest
 from lib import openvpn
 from lib.config import Config
 from lib.pki import client_tc_key_path
+from lib.wireguard import derive_public_key
 from scalo.logger import logger
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "generate-client.py"
@@ -42,7 +45,13 @@ TC_KEY = (
 CERT_TEXT_DUMP = "Certificate:\n    Data:\n        Version: 3 (0x2)\n"
 PUBKEY_1 = "AliceSlot1PublicKey000000000000000000000000="
 PUBKEY_2 = "AliceSlot2PublicKey000000000000000000000000="
-SERVER_PUBLIC = "ServerPublicKey0000000000000000000000000000="
+SERVER_PRIVATE = base64.b64encode(b"s" * 32).decode()
+# An openvpn that writes the key at its last argument, then exits as told.
+FAKE_OPENVPN = """#!/bin/sh
+for made; do :; done
+printf 'half a key' > "$made"
+exit {status}
+"""
 TWO_SLOTS = (
     "--protocol",
     "wireguard",
@@ -65,7 +74,7 @@ def _module():
 
 
 @pytest.fixture
-def pki(tmp_path, issue_cert):
+def pki(tmp_path, issue_cert, wg):
     """A PKI holding a CA, one issued client and a WireGuard server keypair."""
     pki_dir = tmp_path / "pki"
     for sub in ("issued", "private", "wireguard"):
@@ -82,10 +91,12 @@ def pki(tmp_path, issue_cert):
     (pki_dir / "tls-crypt-v2" / f"{CLIENT}.key").write_text(TC_KEY, encoding="utf-8")
 
     wg_dir = pki_dir / "wireguard"
-    (wg_dir / "server_private.key").write_text("ServerPrivate=\n", encoding="utf-8")
-    (wg_dir / "server_public.key").write_text(SERVER_PUBLIC + "\n", encoding="utf-8")
+    server_public = derive_public_key(SERVER_PRIVATE)
+    (wg_dir / "server_private.key").write_text(SERVER_PRIVATE + "\n", encoding="utf-8")
+    (wg_dir / "server_public.key").write_text(server_public + "\n", encoding="utf-8")
     return SimpleNamespace(
         dir=pki_dir,
+        server_public=server_public,
         ca=ca,
         ca_cert_pem=ca.cert_pem.decode(),
         client_cert_pem=client.cert_pem.decode(),
@@ -573,13 +584,13 @@ class TestWireGuardClientSideKeys:
             "wg2-split.conf",
         ]
 
-    def test_configs_carry_no_private_key_and_distinct_addresses(self, run):
+    def test_configs_carry_no_private_key_and_distinct_addresses(self, run, pki):
         out = run(*TWO_SLOTS)
         first = (out / CLIENT / "wg-split.conf").read_text(encoding="utf-8")
         second = (out / CLIENT / "wg2-split.conf").read_text(encoding="utf-8")
 
         assert "PrivateKey = YOUR_PRIVATE_KEY_HERE" in first
-        assert f"PublicKey = {SERVER_PUBLIC}" in first
+        assert f"PublicKey = {pki.server_public}" in first
         assert f"Endpoint = {SERVER_CN}:51820" in first
         assert "Address = 10.8.3.2/32" in first
         assert "Address = 10.8.3.3/32" in second
@@ -590,6 +601,19 @@ class TestWireGuardClientSideKeys:
         full = (out / CLIENT / "wg-full.conf").read_text(encoding="utf-8")
         assert "AllowedIPs = 10.8.3.0/24" in split
         assert "AllowedIPs = 0.0.0.0/0, ::/0" in full
+
+    def test_the_peer_key_file_is_replaced_and_never_rewritten(self, run, pki):
+        """A reader of the old file never sees part of the new key."""
+        peer = pki.dir / "wireguard" / "peers" / f"{CLIENT}.pub"
+        peer.parent.mkdir()
+        peer.write_text("OldPublic=\n", encoding="utf-8")
+        held = pki.dir / "held"
+        held.hardlink_to(peer)
+
+        run("--protocol", "wireguard", "--name", CLIENT, "--pubkey", PUBKEY_1)
+
+        assert peer.read_text(encoding="utf-8") == f"{PUBKEY_1}\n"
+        assert held.read_text(encoding="utf-8") == "OldPublic=\n"
 
     def test_server_config_gains_a_peer_per_slot(self, run):
         """Issuing rewrites the config the running server reads."""
@@ -822,3 +846,41 @@ def test_a_failed_signing_leaves_no_key_to_block_the_retry(
     assert "sign-req failed: Easy-RSA error" in "".join(lines)
     assert not (pki.dir / "private" / "carol.key").exists()
     assert not (pki.dir / "reqs" / "carol.req").exists()
+
+
+@pytest.mark.parametrize("status", [1, 0], ids=["dies", "succeeds"])
+@pytest.mark.parametrize("kind", ["server", "client"])
+def test_a_tls_crypt_key_is_written_whole_or_not_at_all(
+    run, pki, tmp_path, monkeypatch, kind, status
+):
+    bin_dir = tmp_path / "openvpn-bin"
+    bin_dir.mkdir()
+    stand_in = bin_dir / "openvpn"
+    stand_in.write_text(FAKE_OPENVPN.format(status=status), encoding="utf-8")
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    if kind == "server":
+        key = pki.dir / "tc.key"
+
+        def make():
+            lib.pki.generate_tc_key(pki.dir)
+
+    else:
+        # A client with no key yet.
+        key = client_tc_key_path(pki.dir, "carol")
+
+        def make():
+            run.module.generate_tc_client_key("carol", pki.dir)
+
+    before = sorted(p.name for p in key.parent.iterdir())
+
+    if status:
+        with pytest.raises(subprocess.CalledProcessError):
+            make()
+        assert sorted(p.name for p in key.parent.iterdir()) == before
+    else:
+        make()
+        assert key.read_text(encoding="utf-8") == "half a key"
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+        after = sorted(p.name for p in key.parent.iterdir())
+        assert after == sorted([*before, key.name])
