@@ -427,7 +427,7 @@ class Config:
     shared_client_slots: int = 2
 
     # Logging
-    log_mode: str = "file"
+    log_mode: str = "both"
     verb: int = 3
     mute: int = 20
 
