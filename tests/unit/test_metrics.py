@@ -30,21 +30,27 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
 BUILD_VERSION = "2.1.20"
 BUILD_COMMIT = "abc1234"
 
-# The families the collector stopped receiving when it stopped scraping culvert.
-RUNTIME_FAMILIES = {
+# scalo's ResourceMetrics group: on the push and the scrape in OTel mode.
+PROCESS_FAMILIES = {
     "process_cpu_seconds_total",
-    "process_max_fds",
     "process_open_fds",
     "process_resident_memory_bytes",
     "process_start_time_seconds",
     "process_virtual_memory_bytes",
+}
+# The same group's cgroup gauges. Which of them read depends on the host's limits.
+CONTAINER_FAMILIES = {
+    "container_cpu_limit_cores",
+    "container_memory_limit_bytes",
+    "container_memory_usage_bytes",
+}
+# prometheus_client's own, which only the scrape has.
+PYTHON_FAMILIES = {
     "python_gc_collections_total",
     "python_gc_objects_collected_total",
     "python_gc_objects_uncollectable_total",
     "python_info",
 }
-
-RUNTIME_COUNTERS = {name for name in RUNTIME_FAMILIES if name.endswith("_total")}
 
 # The names and label keys consumers query. Changing either breaks them.
 VPN_FAMILIES = {
@@ -72,7 +78,11 @@ APP_FAMILIES = {
 
 # Every family the OTel-mode /metrics endpoint serves, by its TYPE-line name.
 OTEL_SCRAPE_FAMILIES = (
-    RUNTIME_FAMILIES | set(VPN_FAMILIES) | set(APP_FAMILIES) | {"target_info"}
+    PROCESS_FAMILIES
+    | PYTHON_FAMILIES
+    | set(VPN_FAMILIES)
+    | set(APP_FAMILIES)
+    | {"target_info"}
 )
 
 
@@ -104,31 +114,6 @@ def _otlp_sink():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
-
-
-def _metrics_by_name(metrics_data) -> dict:
-    """Index an OTel MetricsData by metric name."""
-    found = {}
-    for resource_metrics in metrics_data.resource_metrics:
-        for scope_metrics in resource_metrics.scope_metrics:
-            for metric in scope_metrics.metrics:
-                found[metric.name] = metric
-    return found
-
-
-def _scrape_runtime_samples() -> dict[str, list]:
-    """Parse the runtime families out of the default registry's exposition text."""
-    from prometheus_client import REGISTRY, generate_latest
-    from prometheus_client.parser import text_string_to_metric_families
-
-    samples: dict[str, list] = {}
-    text = generate_latest(REGISTRY).decode()
-    for family in text_string_to_metric_families(text):
-        if not family.name.startswith(("process_", "python_")):
-            continue
-        for sample in family.samples:
-            samples.setdefault(sample.name, []).append(sample)
-    return samples
 
 
 class TestParseOpenVPNStatusV3:
@@ -615,79 +600,6 @@ class TestInfoGauge:
         ]
 
 
-class TestRuntimeMetricsOverOtlp:
-    """The scrape's process and runtime families reach an OTLP reader.
-
-    Where no collector scrapes the pod, the push is the only path these families
-    have off it.
-    """
-
-    @pytest.fixture
-    def pushed(self):
-        """Collect the runtime instruments once through an in-memory reader."""
-        from lib import metrics as m
-        from opentelemetry.sdk.metrics import MeterProvider
-        from opentelemetry.sdk.metrics.export import InMemoryMetricReader
-
-        reader = InMemoryMetricReader()
-        provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
-        m.register_runtime_metrics(provider.get_meter("culvert"))
-        data = reader.get_metrics_data()
-        provider.shutdown()
-        return _metrics_by_name(data)
-
-    def test_every_lost_family_is_pushed(self, pushed):
-        assert RUNTIME_FAMILIES <= set(pushed)
-
-    def test_pushed_names_are_the_names_the_scrape_serves(self, pushed):
-        assert set(pushed) == set(_scrape_runtime_samples())
-
-    def test_counters_push_as_monotonic_sums_and_the_rest_as_gauges(self, pushed):
-        """The collector files a monotonic sum and a gauge in different tables."""
-        from opentelemetry.sdk.metrics.export import Gauge, Sum
-
-        for name, metric in pushed.items():
-            if name in RUNTIME_COUNTERS:
-                assert isinstance(metric.data, Sum), name
-                assert metric.data.is_monotonic, name
-            else:
-                assert isinstance(metric.data, Gauge), name
-
-    def test_labels_match_the_scrape(self, pushed):
-        scraped = _scrape_runtime_samples()
-        for name in ("python_info", "python_gc_collections_total"):
-            pushed_labels = [
-                dict(point.attributes or {}) for point in pushed[name].data.data_points
-            ]
-            scraped_labels = [sample.labels for sample in scraped[name]]
-            assert sorted(pushed_labels, key=str) == sorted(scraped_labels, key=str)
-
-    def test_values_are_read_from_the_same_collectors_as_the_scrape(self, pushed):
-        scraped = _scrape_runtime_samples()
-        for name in ("python_info", "process_max_fds"):
-            pushed_value = pushed[name].data.data_points[0].value
-            assert pushed_value == scraped[name][0].value, name
-
-    def test_the_scrape_is_unchanged_by_the_push(self):
-        """Registering the push adds nothing to the /metrics registry."""
-        from lib import metrics as m
-        from opentelemetry.sdk.metrics import MeterProvider
-        from opentelemetry.sdk.metrics.export import InMemoryMetricReader
-        from prometheus_client import REGISTRY, generate_latest
-
-        def headers() -> list[str]:
-            text = generate_latest(REGISTRY).decode()
-            return [line for line in text.splitlines() if line.startswith("#")]
-
-        before = headers()
-        reader = InMemoryMetricReader()
-        provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
-        m.register_runtime_metrics(provider.get_meter("culvert"))
-        reader.get_metrics_data()
-        provider.shutdown()
-        assert headers() == before
-
-
 # A child process, because the OTel API allows one global MeterProvider per
 # process. The hour-long interval and os._exit mean no exporter is ever dialled.
 OTEL_MODE_PROBE = """
@@ -728,8 +640,8 @@ adapter = m.init_metrics(
     otel_enabled=True,
     otel_endpoint="http://127.0.0.1:9",
 )
-vpn_reader = InMemoryMetricReader()
-otel_metrics.get_meter_provider().add_metric_reader(vpn_reader)
+push_reader = InMemoryMetricReader()
+otel_metrics.get_meter_provider().add_metric_reader(push_reader)
 m.update_metrics()
 m._c_bytes_rx.inc(1)
 m._c_bytes_tx.inc(1)
@@ -738,12 +650,7 @@ m._gauge_set(m._g_crl_next_update, 1, source="local")
 m._c_crl_fetch_failures.labels(source="local").inc(1)
 m._c_child_restarts.labels(child="stunnel").inc(1)
 
-result = {"vpn": collect(vpn_reader), "runtime": None}
-runtime_provider = getattr(m, "_runtime_provider", None)
-if runtime_provider is not None:
-    runtime_reader = InMemoryMetricReader()
-    runtime_provider.add_metric_reader(runtime_reader)
-    result["runtime"] = collect(runtime_reader)
+result = {"push": collect(push_reader)}
 
 scrape = adapter.get_metrics().decode()
 result["scrape"] = sorted(
@@ -793,27 +700,27 @@ class TestOtelModeContract:
     def test_vpn_names_and_label_keys_are_unchanged_over_otlp(self, otel_mode):
         pushed = {
             name: set(keys)
-            for name, keys in otel_mode["vpn"]["metrics"].items()
+            for name, keys in otel_mode["push"]["metrics"].items()
             if name.startswith("vpn_")
         }
         assert pushed == VPN_FAMILIES
 
-    def test_the_app_identity_families_are_pushed_beside_the_vpn_ones(self, otel_mode):
+    def test_scalos_groups_are_pushed_beside_the_vpn_ones(self, otel_mode):
         pushed = {
             name: set(keys)
-            for name, keys in otel_mode["vpn"]["metrics"].items()
-            if not name.startswith("vpn_")
+            for name, keys in otel_mode["push"]["metrics"].items()
+            if not name.startswith("vpn_") and name not in CONTAINER_FAMILIES
         }
-        assert pushed == APP_FAMILIES
+        assert pushed == APP_FAMILIES | dict.fromkeys(PROCESS_FAMILIES, set())
 
     def test_info_is_a_gauge_carrying_the_build_identity(self, otel_mode):
         """A collector files a gauge apart from a sum, and a liveness check reads gauges.
 
         The reader's resource names the service the collector files `info` under.
         """
-        vpn = otel_mode["vpn"]
-        assert vpn["types"]["info"] == "Gauge"
-        assert vpn["points"]["info"] == [
+        push = otel_mode["push"]
+        assert push["types"]["info"] == "Gauge"
+        assert push["points"]["info"] == [
             {
                 "attributes": {
                     "commit": BUILD_COMMIT,
@@ -822,36 +729,23 @@ class TestOtelModeContract:
                 "value": 1.0,
             }
         ]
-        assert vpn["resource"]["service.name"] == "culvert-under-test"
+        assert push["resource"]["service.name"] == "culvert-under-test"
 
     def test_scrape_serves_exactly_the_expected_families(self, otel_mode):
-        assert set(otel_mode["scrape"]) == OTEL_SCRAPE_FAMILIES
+        assert set(otel_mode["scrape"]) - CONTAINER_FAMILIES == OTEL_SCRAPE_FAMILIES
 
-    def test_runtime_families_are_pushed(self, otel_mode):
-        assert otel_mode["runtime"] is not None, "no runtime push was started"
-        assert RUNTIME_FAMILIES <= set(otel_mode["runtime"]["metrics"])
+    def test_no_family_is_on_the_scrape_twice(self, otel_mode):
+        """A repeated family makes Prometheus reject the whole scrape."""
+        assert len(otel_mode["scrape"]) == len(set(otel_mode["scrape"]))
 
-    def test_runtime_push_is_the_same_source_as_the_vpn_push(self, otel_mode):
-        """Same resource and scope, so the collector files both under one pod."""
-        assert otel_mode["runtime"] is not None, "no runtime push was started"
-        assert otel_mode["runtime"]["resource"] == otel_mode["vpn"]["resource"]
-        assert otel_mode["runtime"]["scopes"] == ["culvert"]
-        assert set(otel_mode["vpn"]["scopes"]) == {"culvert"}
-
-    def test_service_name_comes_from_the_otel_env(self, otel_mode):
-        assert otel_mode["vpn"]["resource"]["service.name"] == "culvert-under-test"
-
-    def test_both_resources_carry_the_build_version(self, otel_mode):
-        """scalo's own default is 1.0.0, which every release would otherwise report."""
-        assert otel_mode["runtime"] is not None, "no runtime push was started"
-        assert otel_mode["vpn"]["resource"]["service.version"] == BUILD_VERSION
-        assert otel_mode["runtime"]["resource"]["service.version"] == BUILD_VERSION
+    def test_the_resource_carries_the_build_version(self, otel_mode):
+        assert otel_mode["push"]["resource"]["service.version"] == BUILD_VERSION
 
 
 class TestOtelEndpointSetting:
-    """culvert's own endpoint setting reaches both OTLP pushes without the SDK's variable."""
+    """culvert's own endpoint setting reaches the OTLP push without the SDK's variable."""
 
-    def test_the_culvert_endpoint_alone_is_where_both_pushes_go(
+    def test_the_culvert_endpoint_alone_is_where_the_push_goes(
         self, monkeypatch, tmp_path
     ):
         from lib import metrics as m
@@ -860,10 +754,6 @@ class TestOtelEndpointSetting:
         (tmp_path / "VERSION").write_text(f"{BUILD_VERSION}\n", encoding="utf-8")
         monkeypatch.setattr(m, "BUILD_INFO_DIR", tmp_path)
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
-        sections = []
-        monkeypatch.setattr(
-            m, "_start_runtime_push", lambda _app, section: sections.append(section)
-        )
 
         with _otlp_sink() as endpoint:
             m._init_metrics(
@@ -882,13 +772,6 @@ class TestOtelEndpointSetting:
                 assert mgr.backend_name == "opentelemetry"
                 assert backend.resolved.endpoint == endpoint
                 assert backend.resolved.protocol == "http"
-                assert sections == [
-                    {
-                        "endpoint": endpoint,
-                        "protocol": "http",
-                        "service_version": BUILD_VERSION,
-                    }
-                ]
             finally:
                 # Not _provider.shutdown(): scalo's atexit hook would repeat it
                 # and print a warning.

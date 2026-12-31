@@ -66,7 +66,7 @@ native log formats.
 ## Metrics (Prometheus + OpenTelemetry)
 
 culvert calls `create_metrics` directly, registers its metric handles,
-and registers scalo's `AppMetrics` group beside them.
+and registers scalo's `AppMetrics` and `ResourceMetrics` groups beside them.
 
 ```python
 from scalo.metrics import create_metrics
@@ -97,14 +97,10 @@ OTLP and serve on the Prometheus `/metrics` endpoint as well. Otherwise the
 Prometheus scrape is all there is. OTLP needs `CULVERT_METRICS_ENABLED=true` as well,
 because nothing initialises metrics without it.
 
-In OTel mode the `process_*`, `python_gc_*` and `python_info` families that
-`/metrics` serves push over OTLP as well, under the same names and labels, so a
-collector that doesn't scrape the pod still receives them. They go through a
-second MeterProvider that holds an OTLP reader and nothing else, built from scalo's
-resolved OTLP settings (`resolve_otel_config`), exporter factory and backoff
-gate, with the same resource and scope as the `vpn_*` push. On scalo's
-provider they would render on `/metrics` a second time, beside
-prometheus_client's copy.
+In OTel mode scalo's `ResourceMetrics` group puts `process_*` and `container_*`
+gauges on both the push and `/metrics`. `process_max_fds` is on neither, and
+`python_gc_*` and `python_info` are on `/metrics` alone. In Prometheus mode the
+`process_*` and `python_*` families come from prometheus_client.
 
 **Naming:** the app name is `culvert`, and registered metric names use the
 `vpn_*` namespace (e.g. `vpn_connected_clients`, `vpn_bytes_received_total`).
@@ -114,7 +110,7 @@ them the `info` gauge (labels `version`, `commit` and `app`, value 1) that a
 collector-side liveness check keys on, and `start_time_seconds`. `version` and
 `commit` come from the `VERSION` and `COMMIT` files the image build bakes under
 `/etc/vpn`, and read `dev` and `unknown` where a file is absent or empty. The
-same version is the OTLP resource's `service.version` on both pushes. The
+same version is the OTLP resource's `service.version`. The
 group's throughput and memory instruments are registered but never recorded, so
 the OTLP push doesn't include them.
 
@@ -152,9 +148,9 @@ Each need, the scalo module that meets it and where culvert calls it. Call sites
 | Config | `scalo.config.get_config` | `lib/config.py` |
 | Metrics | `scalo.metrics.create_metrics` | `lib/metrics.py` |
 | Service identity (`info`) | `scalo.metrics.groups.AppMetrics` | `lib/metrics.py` |
-| Runtime metrics over OTLP | `opentelemetry_backend`, `otel_backoff` | `lib/metrics.py` |
+| Process and container metrics | `scalo.metrics.groups.ResourceMetrics` | `lib/metrics.py` |
 | Health and observability port | `scalo.health` | `lib/health.py` |
 | Secrets | `scalo.secrets.SecretsManager` | `lib/pki.py` |
 | Deployment contract (dev and CI only) | `scalo.deployment` | `lib/deployment.py`, `generate-deploy-artefacts.py` |
 
-The runtime push takes `resolve_otel_config`, `_create_otlp_exporter` and `SHUTDOWN_FLUSH_MILLIS` from `scalo.metrics.opentelemetry_backend`, and `GatedMetricExporter` from `scalo.otel_backoff`. Health uses `HealthManager` and `serve_observability`.
+Health uses `HealthManager` and `serve_observability`.
