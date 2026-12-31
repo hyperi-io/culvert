@@ -487,17 +487,24 @@ class TestDownloadServerTlsFloor:
     serve .ovpn files, client private key included, over it.
     """
 
-    @pytest.fixture
-    def tls_server(self, temp_dir, restore_handler_config):
-        """Run the real download server on a self-signed cert for one test."""
-        cert, key = temp_dir / "server.pem", temp_dir / "server.key"
+    KEY_TYPES = {
+        "rsa-2048": ["rsa:2048"],
+        "p-256": ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"],
+        "p-384": ["ec", "-pkeyopt", "ec_paramgen_curve:P-384"],
+    }
+
+    @classmethod
+    def _issue(cls, directory, key_type: str) -> None:
+        """Write a self-signed pair of this key type over the server's files."""
+        cert, key = directory / "server.pem", directory / "server.key"
         subprocess.run(
             [
                 "openssl",
                 "req",
                 "-x509",
+                "-sha384" if key_type == "p-384" else "-sha256",
                 "-newkey",
-                "rsa:2048",
+                *cls.KEY_TYPES[key_type],
                 "-nodes",
                 "-keyout",
                 str(key),
@@ -515,6 +522,11 @@ class TestDownloadServerTlsFloor:
             errors="replace",
         )
 
+    @pytest.fixture
+    def tls_server(self, request, temp_dir, restore_handler_config):
+        """Run the real download server on a self-signed cert for one test."""
+        self._issue(temp_dir, getattr(request, "param", "rsa-2048"))
+
         # Claim an ephemeral port and hand the number over: the server takes a
         # fixed port and returns nothing, so there is no way to learn one it
         # chose itself.
@@ -529,8 +541,8 @@ class TestDownloadServerTlsFloor:
             port=port,
             clients_dir=clients,
             auth_token="test-token",
-            tls_cert=str(cert),
-            tls_key=str(key),
+            tls_cert=str(temp_dir / "server.pem"),
+            tls_key=str(temp_dir / "server.key"),
         )
         yield port
         server.shutdown()
@@ -565,9 +577,32 @@ class TestDownloadServerTlsFloor:
             " README promises"
         )
 
+    @pytest.mark.parametrize("tls_server", KEY_TYPES, indirect=True)
     def test_tls13_client_connects(self, tls_server):
-        """The floor is a floor, not a wall - 1.3 still works."""
+        """The floor is a floor, not a wall - 1.3 works on each key an operator may hold."""
         assert self._handshake(tls_server, None) == "TLSv1.3"
+
+    def test_a_renewed_certificate_is_served_with_no_restart(
+        self, tls_server, temp_dir, monkeypatch
+    ):
+        """A connection after the renewal gets the new certificate."""
+
+        def served() -> str:
+            return ssl.get_server_certificate(("127.0.0.1", tls_server), timeout=10)
+
+        def on_disk() -> str:
+            pem = (temp_dir / "server.pem").read_text(encoding="utf-8")
+            return ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(pem))
+
+        first = on_disk()
+        assert served() == first
+
+        self._issue(temp_dir, "p-256")
+        assert on_disk() != first
+        # Past scalo's 30 seconds between looks at the files.
+        real = time.monotonic
+        monkeypatch.setattr(time, "monotonic", lambda: real() + 60)
+        assert served() == on_disk()
 
     def test_a_client_that_hangs_up_after_the_handshake_is_routine(
         self, tls_server, capfd

@@ -21,6 +21,7 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from scalo.crypto import TlsException, server_ssl_context
 from scalo.logger import logger
 
 from lib.health import BaseHandler
@@ -29,6 +30,13 @@ from lib.pki import validate_client_name
 # What generate-client writes for a client: OpenVPN (.ovpn), WireGuard and
 # stunnel (.conf) and the per-client bundle (.zip).
 SERVED_SUFFIXES = (".ovpn", ".conf", ".zip")
+
+# An operator's certificate is often RSA or P-256, which cnsa2 alone can't sign with.
+DOWNLOAD_TLS_EXCEPTION = TlsException(
+    "client-download-public-pki",
+    "an operator's certificate may be RSA or P-256",
+    signatures="public_pki",
+)
 
 
 class ClientDownloadHandler(BaseHandler):
@@ -279,10 +287,22 @@ class ClientDownloadServer(ThreadingHTTPServer):
 
     max_connections = 64
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, tls: ssl.SSLContext | None = None, **kwargs):
         """Build the server and the semaphore that caps its worker threads."""
         super().__init__(*args, **kwargs)
         self._slots = threading.BoundedSemaphore(self.max_connections)
+        self._tls = tls
+
+    def get_request(self):
+        """Accept a connection, wrapped here because scalo reloads a certificate per connection."""
+        request, client_address = super().get_request()
+        if self._tls is not None:
+            # Handshake on first read, in the connection's thread under the handler
+            # timeout, so a silent peer cannot stall the accept loop.
+            request = self._tls.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False
+            )
+        return request, client_address
 
     def process_request(self, request, client_address):
         """Hand the connection to a thread, or close it when none is free."""
@@ -310,9 +330,9 @@ def start_client_download_server(
     """Start client download server in a background thread.
 
     Fails closed: refuses to start without a bearer token, since the served
-    client configs embed client private keys. Binds to loopback by default. Wraps
-    the socket in TLS when a cert/key pair is supplied, and refuses a lone cert
-    or key rather than fall back to plain HTTP.
+    client configs embed client private keys. Binds to loopback by default. Serves
+    TLS when a cert/key pair is supplied, and refuses a lone cert or key rather
+    than fall back to plain HTTP. A renewed pair is served with no restart.
 
     Returns the running server, so a caller can shutdown() and server_close() it.
     """
@@ -331,33 +351,26 @@ def start_client_download_server(
     ClientDownloadHandler.clients_dir = clients_dir
     ClientDownloadHandler.auth_token = auth_token
 
+    tls = None
+    if tls_cert:
+        tls = server_ssl_context(
+            cert_file=tls_cert,
+            key_file=tls_key,
+            exception=DOWNLOAD_TLS_EXCEPTION,
+            connection="client-download",
+        )
+
     try:
-        server = ClientDownloadServer((bind, port), ClientDownloadHandler)
+        server = ClientDownloadServer((bind, port), ClientDownloadHandler, tls=tls)
     except OSError as e:
         logger.error(f"Failed to start client download server on port {port}: {e}")
         raise
-
-    scheme = "http"
-    if tls_cert and tls_key:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        # PROTOCOL_TLS_SERVER inherits its floor from the platform OpenSSL. This
-        # endpoint serves client configs with the private key in them and
-        # the rest of culvert is TLS 1.3 only, so state the floor here rather
-        # than inherit whatever the base image happens to default to.
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_3  # noqa: V101 - the ssl module reads it
-        ctx.load_cert_chain(certfile=tls_cert, keyfile=tls_key)
-        # Handshake on first read, in the connection's thread under the handler
-        # timeout, so a silent peer cannot stall the accept loop.
-        server.socket = ctx.wrap_socket(
-            server.socket, server_side=True, do_handshake_on_connect=False
-        )
-        scheme = "https"
 
     logger.info(
         "Client download server started",
         bind=bind,
         port=port,
-        scheme=scheme,
+        scheme="https" if tls else "http",
         clients_dir=str(clients_dir),
     )
 

@@ -118,8 +118,10 @@ The server binds to the container's loopback unless
 takes `CULVERT_CLIENT_DOWNLOAD_BIND=0.0.0.0` and `-p 127.0.0.1:8443:8443/tcp`.
 With no TLS pair the server speaks `http://`, which is for the host itself. With
 `CULVERT_CLIENT_DOWNLOAD_TLS_CERT` and `CULVERT_CLIENT_DOWNLOAD_TLS_KEY` set it
-speaks only `https://`, on the host too, by the name on that certificate. From
-anywhere else, use that pair or a TLS proxy in front. The repo's compose file passes the bind
+speaks only `https://` on TLS 1.3, on the host too, by the name on that
+certificate. The certificate can be RSA, P-256 or P-384, and a renewed one is
+served within 30 seconds, with no restart. From anywhere else, use that pair or a
+TLS proxy in front. The repo's compose file passes the bind
 address and the TLS pair through. Its commented `8443` port line publishes on
 every host interface, so prefix it with `127.0.0.1:` unless TLS is on.
 
