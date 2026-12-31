@@ -3,6 +3,18 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.1.38](https://github.com/hyperi-io/culvert/compare/v2.1.37...v2.1.38) (2026-12-31)
+
+### Bug Fixes
+
+* correct isolation, TLS, CRL and revocation issues ([0f93d0a](https://github.com/hyperi-io/culvert/commit/0f93d0a323c53d308e299823c5dbb204d336131a))
+* **deps:** update actions/create-github-app-token action to v3.5.0 ([#176](https://github.com/hyperi-io/culvert/issues/176)) ([9d31978](https://github.com/hyperi-io/culvert/commit/9d31978891777aeafeca7dec1d7e06ed4a4d82ba))
+* **deps:** update dependency ubuntu to v26 ([#177](https://github.com/hyperi-io/culvert/issues/177)) ([9383eaa](https://github.com/hyperi-io/culvert/commit/9383eaa6ed413090a8d6e5f0259b5618940a17a0))
+* keep the server's keys and write key files whole ([abfa4c9](https://github.com/hyperi-io/culvert/commit/abfa4c92f7816172d9ec5cadb1a9c37ac3656af0))
+* log to the container's output by default ([cad8147](https://github.com/hyperi-io/culvert/commit/cad814780e1e3554ccb32c25de2cfb4c8bf2dada))
+* mask secret arguments with the standard token ([e8d31e1](https://github.com/hyperi-io/culvert/commit/e8d31e133c7c568ddc5d9fab919089e0c850de9a))
+* move to scalo 2.32.64 and its public metrics API ([5465d9c](https://github.com/hyperi-io/culvert/commit/5465d9c0f2c1dc4045976526ce7ef591ba1c4222)), closes [#139](https://github.com/hyperi-io/culvert/issues/139)
+
 ## [2.1.37](https://github.com/hyperi-io/culvert/compare/v2.1.36...v2.1.37) (2026-12-24)
 
 ### Bug Fixes
