@@ -366,28 +366,27 @@ print(json.dumps({{"old": old, "after": held()}}))
         assert got == {"old": [KEY_A], "after": [KEY_B]}
 
     @pytest.mark.parametrize(
-        ("change", "rejected"),
+        ("change", "fails"),
         [
             pytest.param("", False, id="unchanged"),
-            pytest.param("(source / 'peers').unlink()", False, id="gone"),
+            pytest.param("(source / 'peers').unlink()", True, id="gone"),
             pytest.param("publish('PostUp = x')", True, id="bad"),
             pytest.param("publish('')", True, id="empty"),
             pytest.param("publish(' \\n\\n')", True, id="blank"),
         ],
     )
-    def test_the_interface_is_left_alone(self, change, rejected):
+    def test_the_interface_is_left_alone(self, change, fails):
         """A peer added by hand stays, so no sync ran."""
         got = _result(
             SHARED_START
             + f"""
 mark()
 {change}
-for _ in range(2):
-    wg_shared.refresh_peers(cfg, live)
+failures = [wg_shared.refresh_peers(cfg, live) for _ in range(2)]
 print(json.dumps({{
     "after": held(),
     "names": wg_shared.cached_peer_names(cfg),
-    "rejected": live.rejected is not None,
+    "failed": [failure is not None for failure in failures],
 }}))
 """,
             SHARED,
@@ -396,7 +395,7 @@ print(json.dumps({{
         assert got == {
             "after": sorted([KEY_A, KEY_C]),
             "names": {KEY_A: "alice"},
-            "rejected": rejected,
+            "failed": [fails, fails],
         }
 
     def test_a_refused_sync_is_tried_again(self):

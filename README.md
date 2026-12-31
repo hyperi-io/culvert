@@ -92,13 +92,14 @@ A chart deploy that sets `CULVERT_METRICS_ENABLED=false` also sets the scalo-ser
 
 A dead child is restarted alone, after 1 s doubling to 16 s. `/livez` and `/readyz` fail while it's down. Its sixth death within 5 minutes ends the container. The OIDC sign-in helper is exempt from both and its delay stops at 30 s. A rising `vpn_child_restarts_total{child=~"oauth2-.*"}` means that helper keeps dying.
 
-Alert on three metrics:
+Alert on four metrics:
 
 | Metric | Alert when | What it means |
 |---|---|---|
 | `vpn_crl_seconds_until_expiry` | below 604800 | Under 7 days of CRL left |
 | `vpn_crl_fetch_failures_total` | it increases | A new revocation may not apply |
 | `vpn_wireguard_endpoint_flaps_total{peer}` | it increases | Two devices may share a key |
+| `vpn_wireguard_peers_refresh_failures_total` | it increases | A new peers file isn't applied |
 
 At a negative expiry OpenVPN rejects every client with `certificate expired`. With the CRL in OpenBao or AWS and `CULVERT_CRL_REFRESH_HOURS` above 0, a failed fetch is retried after about 1 minute, doubling to about 15. A flap is a peer's endpoint returning to an address seen in the last 10 minutes, and the log warning names the peer and both addresses. A phone that leaves a network and rejoins it in that time counts too.
 

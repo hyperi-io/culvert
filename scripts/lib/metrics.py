@@ -32,7 +32,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scalo.logger import logger
 from scalo.metrics import create_metrics
@@ -40,6 +40,9 @@ from scalo.metrics.groups import AppMetrics, ResourceMetrics
 
 from lib.config import openvpn_listeners
 from lib.process import wg_show
+
+if TYPE_CHECKING:
+    from lib.wg_shared import LiveIdentity
 
 # Each listener's status file, as the shipped templates name it, with
 # `status-version 3` beside it. Outside the log directory, which several
@@ -303,6 +306,10 @@ _c_child_restarts = None
 # The supervisor's restarts by child, and how many of them are counted.
 _child_restarts: dict[str, int] = {}
 _child_restarts_seen: dict[str, int] = {}
+_c_peers_refresh_failures = None
+# None where no peers file is refreshed, which leaves the counter at 0.
+_wg_identity: LiveIdentity | None = None
+_peers_failures_seen = 0
 
 # Last-seen cumulative byte totals. The OpenVPN status files and
 # `wg show transfer` report per-session cumulative bytes that reset when a
@@ -403,7 +410,7 @@ def _init_metrics(
     global _c_bytes_rx, _c_bytes_tx
     global _g_utilisation, _g_max_clients, _g_crl_expiry, _c_wg_endpoint_flaps
     global _g_crl_next_update, _c_crl_fetch_failures, _crl_failures_seen
-    global _c_child_restarts
+    global _c_child_restarts, _c_peers_refresh_failures, _peers_failures_seen
 
     version, commit = _build_identity(BUILD_INFO_DIR)
     backend = "prometheus"
@@ -501,6 +508,11 @@ def _init_metrics(
         "Times a WireGuard peer's endpoint returned to an address it had left",
         labels=["peer"],
     )
+    _c_peers_refresh_failures = _mgr.counter(
+        "vpn_wireguard_peers_refresh_failures_total",
+        "Refreshes of the WireGuard peers file that failed or were rejected",
+    )
+    _peers_failures_seen = 0
     _reset_byte_tracking()
 
 
@@ -556,6 +568,19 @@ def _advance_child_restarts() -> None:
             logger.debug(f"Counter update failed: {e}")
 
 
+def _advance_peers_failures() -> None:
+    """Bring the peers refresh failure counter up to the identity's count."""
+    global _peers_failures_seen
+    if _c_peers_refresh_failures is None or _wg_identity is None:
+        return
+    total = _wg_identity.failures
+    try:
+        _c_peers_refresh_failures.inc(total - _peers_failures_seen)
+        _peers_failures_seen = total
+    except Exception as e:
+        logger.debug(f"Counter update failed: {e}")
+
+
 def _update_metrics_locked() -> None:
     total_clients = 0
     total_rx = 0
@@ -602,6 +627,7 @@ def _update_metrics_locked() -> None:
         from lib.health import _check_wireguard
 
         _gauge_set(_g_wireguard_up, 1 if _check_wireguard() else 0)
+        _advance_peers_failures()
 
         wg_peers = _collect_wg_peer_count()
         connected["wg0"] = wg_peers
@@ -684,6 +710,7 @@ def init_metrics(
     pki_dir: str = "",
     crl_source: str = "",
     child_restarts: dict[str, int] | None = None,
+    wg_identity: LiveIdentity | None = None,
 ) -> ScrapeAdapter:
     """Initialise metrics collection.
 
@@ -695,14 +722,17 @@ def init_metrics(
     crl_source labels where the CRL comes from, and enables the failed-fetch
     counter. child_restarts is the supervisor's live count by child. capacity
     is how many clients each running tunnel holds, by listener name.
+    wg_identity carries the live count of failed peers refreshes.
     """
     global _max_clients, _capacity, _protocol, _pki_dir, _crl_source, _child_restarts
+    global _wg_identity
     _max_clients = max_clients
     _capacity = capacity
     _protocol = protocol
     _pki_dir = pki_dir
     _crl_source = crl_source
     _child_restarts = {} if child_restarts is None else child_restarts
+    _wg_identity = wg_identity
 
     _init_metrics(
         "culvert",

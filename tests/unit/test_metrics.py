@@ -66,6 +66,7 @@ VPN_FAMILIES = {
     "vpn_crl_seconds_until_expiry": set(),
     "vpn_max_clients": set(),
     "vpn_openvpn_up": set(),
+    "vpn_wireguard_peers_refresh_failures_total": set(),
     "vpn_wireguard_up": set(),
 }
 
@@ -449,6 +450,19 @@ class TestCrlExpiryGauge:
 
         assert 'vpn_child_restarts_total{child="openvpn-tcp"} 3.0' in scrape
 
+    def test_failed_peers_refreshes_are_counted(self):
+        from lib import metrics as m
+        from lib.wg_shared import LiveIdentity
+
+        live = LiveIdentity("key", b"")
+        adapter = m.init_metrics(
+            max_clients=10, protocol="wireguard", capacity={}, wg_identity=live
+        )
+        for total in (0, 2, 3):
+            live.failures = total
+            scrape = adapter.get_metrics().decode()
+            assert f"\nvpn_wireguard_peers_refresh_failures_total {total}.0" in scrape
+
     @pytest.mark.parametrize(
         ("protocol", "capacity", "expected"),
         [
@@ -661,6 +675,7 @@ m._gauge_set(m._g_crl_expiry, 1)
 m._gauge_set(m._g_crl_next_update, 1, source="local")
 m._c_crl_fetch_failures.labels(source="local").inc(1)
 m._c_child_restarts.labels(child="stunnel").inc(1)
+m._c_peers_refresh_failures.inc(1)
 
 result = {"push": collect(push_reader)}
 
