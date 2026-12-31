@@ -745,6 +745,33 @@ class TestClientDownloadValidation:
         assert "must be set together" in errors
 
 
+class TestOtelTlsProfile:
+    """A profile the push can't use stops the start, because scalo only drops the push."""
+
+    @pytest.mark.parametrize(
+        ("profile", "protocol", "endpoint", "error"),
+        [
+            ("public-web", "http", "https://collector.example.com", ""),
+            ("", "grpc", "http://collector:4317", ""),
+            ("public-web", "grpc", "https://collector.example.com", "protocol: http"),
+            ("public-web", "http", "http://collector:4318", "https://"),
+            ("no-such", "http", "https://collector.example.com", "no-such"),
+        ],
+    )
+    def test_the_profile_is_checked_at_start(
+        self, clean_env, monkeypatch, profile, protocol, endpoint, error
+    ):
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_OTEL_ENABLED", "true")
+        monkeypatch.setenv("CULVERT_OTEL_ENDPOINT", endpoint)
+        monkeypatch.setenv("CULVERT_OTEL_PROTOCOL", protocol)
+        monkeypatch.setenv("CULVERT_OTEL_TLS_PROFILE", profile)
+        _, errors = _validate_capturing(Config.from_settings())
+        found = [e for e in errors.splitlines() if "CULVERT_OTEL_TLS_PROFILE" in e]
+        assert bool(found) is bool(error), errors
+        assert error in errors
+
+
 class TestMistypedSettingsStopStartup:
     """A typo must not turn into a quiet default, least of all a security one."""
 

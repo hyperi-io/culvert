@@ -9,6 +9,7 @@
 import contextlib
 import http.server
 import json
+import ssl
 import subprocess
 import sys
 import threading
@@ -87,8 +88,11 @@ OTEL_SCRAPE_FAMILIES = (
 
 
 @contextlib.contextmanager
-def _otlp_sink():
+def _otlp_sink(cert_file: Path | None = None, pushes: list[str] | None = None):
     """Accept every OTLP/HTTP push on an ephemeral 127.0.0.1 port.
+
+    Over TLS when cert_file, a certificate and key in one PEM, is given. The path
+    of each push goes on pushes.
 
     A provider's shutdown flushes what it holds, and a push to a closed port
     retries until the shutdown deadline, so a test that shuts a provider down
@@ -98,6 +102,8 @@ def _otlp_sink():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if pushes is not None:
+                pushes.append(self.path)
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -106,10 +112,16 @@ def _otlp_sink():
             pass  # silence request logging during tests
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    origin = f"http://127.0.0.1:{server.server_address[1]}"
+    if cert_file is not None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert_file)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        origin = f"https://localhost:{server.server_address[1]}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
+        yield origin
     finally:
         server.shutdown()
         server.server_close()
@@ -776,3 +788,38 @@ class TestOtelEndpointSetting:
                 # Not _provider.shutdown(): scalo's atexit hook would repeat it
                 # and print a warning.
                 mgr.stop_auto_update()
+
+    @pytest.mark.parametrize(
+        ("profile", "arrives"),
+        [
+            pytest.param("public-web", True, id="public-web"),
+            pytest.param("", False, id="scalos-default"),
+        ],
+    )
+    def test_the_tls_profile_decides_which_collector_certificate_is_taken(
+        self, monkeypatch, tmp_path, issue_cert, profile, arrives
+    ):
+        """A P-256 certificate, as public CAs issue, needs public-web over http."""
+        from lib import metrics as m
+
+        issued = issue_cert("localhost", sans=("localhost",), is_ca=True)
+        pem = tmp_path / "collector.pem"
+        pem.write_bytes(issued.cert_pem + issued.key_pem)
+        (tmp_path / "VERSION").write_text(f"{BUILD_VERSION}\n", encoding="utf-8")
+        monkeypatch.setattr(m, "BUILD_INFO_DIR", tmp_path)
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(pem))
+
+        pushes: list[str] = []
+        with _otlp_sink(pem, pushes) as endpoint:
+            m._init_metrics(
+                "culvert",
+                otel_enabled=True,
+                otel_endpoint=endpoint,
+                otel_protocol="http",
+                otel_tls_profile=profile,
+            )
+            mgr = m._mgr
+            assert mgr is not None
+            # Stopping flushes what the provider holds.
+            mgr.stop_auto_update()
+        assert bool(pushes) is arrives

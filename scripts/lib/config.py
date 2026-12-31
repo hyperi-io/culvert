@@ -28,6 +28,7 @@ from typing import Any, NoReturn
 
 from scalo.config import get_config
 from scalo.logger import logger
+from scalo.otel_tls import check_section
 
 # RFC 3986 unreserved characters: a prefix is one path segment, sent unencoded.
 _PATH_PREFIX_RE = re.compile(r"[A-Za-z0-9._~-]+")
@@ -477,6 +478,8 @@ class Config:
     otel_enabled: bool = False
     otel_endpoint: str = ""
     otel_protocol: str = "grpc"
+    # The TLS profile of an http push to an https:// collector. Empty is scalo's cnsa2.
+    otel_tls_profile: str = ""
 
     crl_refresh_hours: int = 24
 
@@ -962,6 +965,19 @@ class Config:
                 "CULVERT_CLIENT_DOWNLOAD_TLS_CERT and"
                 " CULVERT_CLIENT_DOWNLOAD_TLS_KEY must be set together"
             )
+
+        # scalo only warns and drops the push when it can't apply the profile.
+        if self.otel_enabled and self.otel_tls_profile:
+            try:
+                check_section(
+                    self.otel_endpoint,
+                    self.otel_protocol,
+                    {"profile": self.otel_tls_profile},
+                    "METRICS",
+                    "CULVERT_OTEL_TLS_PROFILE",
+                )
+            except ValueError as e:
+                errors.append(str(e))
 
         # wstunnel serves WSS with the same cert pair. Without it the
         # wstunnel server exits at startup and the HTTPS-tunnel port is dead

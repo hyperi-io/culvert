@@ -505,6 +505,7 @@ class TestComposeEnvironment:
             ("CULVERT_OTEL_ENABLED", "otel_enabled"),
             ("CULVERT_OTEL_ENDPOINT", "otel_endpoint"),
             ("CULVERT_OTEL_PROTOCOL", "otel_protocol"),
+            ("CULVERT_OTEL_TLS_PROFILE", "otel_tls_profile"),
             ("CULVERT_CLIENT_DOWNLOAD_BIND", "client_download_bind"),
             ("CULVERT_CLIENT_DOWNLOAD_TLS_CERT", "client_download_tls_cert"),
             ("CULVERT_CLIENT_DOWNLOAD_TLS_KEY", "client_download_tls_key"),

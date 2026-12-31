@@ -394,6 +394,7 @@ def _init_metrics(
     otel_enabled: bool,
     otel_endpoint: str,
     otel_protocol: str,
+    otel_tls_profile: str = "",
 ) -> None:
     """Initialise MetricsManager with Prometheus or OTel backend."""
     global _mgr
@@ -412,13 +413,14 @@ def _init_metrics(
         backend = "opentelemetry"
         # scalo reads its OTLP settings from this section and nowhere else.
         # service_version is the resource's service.version.
-        backend_config = {
-            "otel": {
-                "endpoint": otel_endpoint,
-                "protocol": otel_protocol or "grpc",
-                "service_version": version,
-            },
+        otel: dict[str, Any] = {
+            "endpoint": otel_endpoint,
+            "protocol": otel_protocol or "grpc",
+            "service_version": version,
         }
+        if otel_tls_profile:
+            otel["tls"] = {"profile": otel_tls_profile}
+        backend_config = {"otel": otel}
         logger.info(
             "Metrics: OpenTelemetry + Prometheus",
             endpoint=otel_endpoint,
@@ -678,6 +680,7 @@ def init_metrics(
     otel_enabled: bool = False,
     otel_endpoint: str = "",
     otel_protocol: str = "grpc",
+    otel_tls_profile: str = "",
     pki_dir: str = "",
     crl_source: str = "",
     child_restarts: dict[str, int] | None = None,
@@ -706,6 +709,7 @@ def init_metrics(
         otel_enabled=otel_enabled,
         otel_endpoint=otel_endpoint,
         otel_protocol=otel_protocol,
+        otel_tls_profile=otel_tls_profile,
     )
 
     update_thread = threading.Thread(target=_metrics_update_loop, daemon=True)
