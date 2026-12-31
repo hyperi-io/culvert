@@ -20,8 +20,7 @@ Two consumers read it:
   including the port gate, the PKI claim, the root identity and the
   capabilities;
 - scalo-py's ``generate_compose_fragment``, behind ``deploy/compose/culvert.yaml``.
-  It carries every port it is given, so ``scripts/generate-deploy-artefacts.py``
-  hands it the always-on ports only.
+  It writes a port with a ``when`` as a comment.
 
 This module imports ``scalo.deployment``, which is gated behind the
 ``[deployment]`` extra (pydantic). It is a dev/CI-time import only. The culvert

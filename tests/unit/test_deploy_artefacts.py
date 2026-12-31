@@ -390,11 +390,14 @@ class TestExternalPki:
 class TestComposeFragment:
     """The generated fragment must describe a port something actually binds."""
 
-    def test_vpn_port_is_published_as_udp(self):
-        text = (REPO_ROOT / "deploy" / "compose" / "culvert.yaml").read_text(
-            encoding="utf-8"
+    def test_only_the_openvpn_udp_port_is_published(self):
+        """A default server opens no WireGuard port."""
+        fragment = yaml.safe_load(
+            (REPO_ROOT / "deploy" / "compose" / "culvert.yaml").read_text(
+                encoding="utf-8"
+            )
         )
-        assert "1194:1194/udp" in text
+        assert fragment["services"]["culvert"]["ports"] == ["1194:1194/udp"]
 
     def test_the_image_tag_is_required_not_latest(self):
         """A `:-latest` fallback runs whatever latest is on the day of the pull."""
@@ -403,13 +406,6 @@ class TestComposeFragment:
         )
         assert "latest" not in text
         assert "${CULVERT_VERSION:?" in text
-
-    def test_gated_wireguard_port_is_not_published(self):
-        """A default server opens no WireGuard port, so the fragment has none."""
-        text = (REPO_ROOT / "deploy" / "compose" / "culvert.yaml").read_text(
-            encoding="utf-8"
-        )
-        assert "51820" not in text
 
 
 def _generator_module():

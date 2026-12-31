@@ -16,7 +16,7 @@ license = "Apache-2.0"
 # Granular secrets extras: the blanket [secrets] extra pulls GCP, Azure and
 # ansible-vault, which no culvert backend uses.
 dependencies = [
-    "scalo[metrics,secrets-vault,secrets-aws]>=2.32.49,<3",
+    "scalo[metrics,secrets-vault,secrets-aws]>=2.32.64,<3",
     # Imported directly by lib/oauth2.py, so declared rather than left to dynaconf.
     "pyyaml>=6,<7",
     # lib/pki.py reads the CRL with it, and checks who signed each list.
@@ -37,7 +37,7 @@ dev = [
     "pytest-cov>=7.1,<8",
     "pytest-xdist>=3.8,<4",
     # The deploy-artefact generators. Dev and CI only: the runtime never imports it.
-    "scalo[deployment]>=2.32.49,<3",
+    "scalo[deployment]>=2.32.64,<3",
 ]
 
 # A container image, not a Python package: no packages, so setuptools does not

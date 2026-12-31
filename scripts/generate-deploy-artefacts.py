@@ -38,31 +38,13 @@ CONTRACT_FILE = _REPO_ROOT / "deploy" / "deployment-contract.json"
 COMPOSE_FILE = _REPO_ROOT / "deploy" / "compose" / "culvert.yaml"
 
 
-def _compose_contract(contract):
-    """Return the contract as scalo-py's Compose generator can take it.
-
-    The generator reads no port ``when`` and publishes every port it is given,
-    so a gated port is dropped: a default server opens no WireGuard port, and
-    the fragment must not publish one.
-
-    Args:
-        contract: The deployment contract.
-
-    Returns:
-        A copy without gated ports.
-
-    """
-    ungated = [port for port in contract.extra_ports if port.when is None]
-    return contract.model_copy(update={"extra_ports": ungated})
-
-
 def _write_compose(contract, path: Path) -> None:
     """Write the scalo-generated Compose fragment with a provenance header.
 
     The fragment is a contract-shape reference: it shows how the observability
     port and health probe map into Compose. It is NOT the authoritative runtime
     definition -- ``docker-compose.yaml`` at the repo root is, and it carries the
-    VPN specifics (NET_ADMIN, /dev/net/tun, sysctls, the UDP listener).
+    VPN specifics (NET_ADMIN, /dev/net/tun, sysctls).
 
     Args:
         contract: The deployment contract.
@@ -76,23 +58,13 @@ def _write_compose(contract, path: Path) -> None:
         "# Contract-shape reference only (identity, image, observability port,\n"
         "# health probe). The AUTHORITATIVE single-host runtime is\n"
         "# docker-compose.yaml at the repo root, which carries the VPN specifics\n"
-        "# the generic generator does not model: NET_ADMIN, /dev/net/tun,\n"
-        "# net.ipv4.ip_forward sysctls, and the UDP listener publish.\n"
+        "# the generic generator does not model: NET_ADMIN, /dev/net/tun and the\n"
+        "# net.ipv4.ip_forward sysctls.\n"
         "\n"
     )
     fragment = generate_compose_fragment(contract)
     if fragment is None:
         raise SystemExit("scalo generate_compose_fragment produced no output")
-
-    # The generator emits bare "1194:1194", which Compose reads as TCP. The
-    # contract declares this listener UDP and the default server listens on UDP
-    # only, so publish it as UDP or the fragment describes a port nothing binds.
-    udp_port = (
-        f'      - "{contract.extra_ports[0].port}:{contract.extra_ports[0].port}"\n'
-    )
-    if udp_port not in fragment:
-        raise SystemExit(f"compose fragment has no {udp_port.strip()} line to fix up")
-    fragment = fragment.replace(udp_port, udp_port.rstrip("\n")[:-1] + '/udp"\n')
 
     # The generator falls back to `latest`, which runs whatever the registry
     # holds on the day. Compose refuses to start until the release is named.
@@ -118,7 +90,7 @@ def main() -> None:
     CONTRACT_FILE.parent.mkdir(parents=True, exist_ok=True)
     CONTRACT_FILE.write_text(contract.to_json() + "\n", encoding="utf-8", newline="\n")
 
-    _write_compose(_compose_contract(contract), COMPOSE_FILE)
+    _write_compose(contract, COMPOSE_FILE)
 
     print(f"Wrote contract:         {CONTRACT_FILE}")
     print(f"Wrote Compose fragment: {COMPOSE_FILE}")

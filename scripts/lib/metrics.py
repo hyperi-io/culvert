@@ -510,7 +510,7 @@ def _start_runtime_push(app_name: str, otel_config: dict | None):
 
     Args:
         app_name: Names the meter and, absent OTEL_SERVICE_NAME, the service.
-        otel_config: The ``opentelemetry`` section handed to scalo, or None.
+        otel_config: The ``otel`` section handed to scalo, or None.
 
     Returns:
         The MeterProvider, or None when OTLP push is off.
@@ -565,7 +565,7 @@ def _init_metrics(
         # scalo reads its OTLP settings from this section and nowhere else.
         # service_version is the resource's service.version on both pushes.
         backend_config = {
-            "opentelemetry": {
+            "otel": {
                 "endpoint": otel_endpoint,
                 "protocol": otel_protocol or "grpc",
                 "service_version": version,
@@ -589,7 +589,7 @@ def _init_metrics(
     _runtime_provider = None
     if _mgr.backend_name == "opentelemetry":
         # The same section scalo resolved, so both pushes go to one collector.
-        otel_section = (backend_config or {}).get("opentelemetry")
+        otel_section = (backend_config or {}).get("otel")
         try:
             _runtime_provider = _start_runtime_push(app_name, otel_section)
         except Exception as e:
