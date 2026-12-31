@@ -398,7 +398,16 @@ print(json.dumps({{
             "failed": [fails, fails],
         }
 
-    def test_a_refused_sync_is_tried_again(self):
+    @pytest.mark.parametrize(
+        "then",
+        [
+            pytest.param("", id="same-file"),
+            pytest.param("publish('PostUp = x')", id="bad-file"),
+            pytest.param("(source / 'peers').unlink()", id="no-file"),
+        ],
+    )
+    def test_a_refused_sync_is_tried_again(self, then):
+        """A removed peer goes at the next read, whatever that read finds."""
         got = _result(
             SHARED_START
             + f"""
@@ -412,6 +421,7 @@ except wireguard.WireGuardSyncError as exc:
     refused = str(exc)
 kept = held()
 subprocess.run(["ip", "link", "del", "wg9"], check=True)
+{then}
 wg_shared.refresh_peers(cfg, live)
 print(json.dumps({{"refused": refused, "kept": kept, "after": held()}}))
 """,

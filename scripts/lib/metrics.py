@@ -19,7 +19,7 @@ In OTel mode scalo's ResourceMetrics group adds the process_* and
 container_* gauges to both. The python_* families are on the scrape alone.
 
 scalo's AppMetrics group registers beside the vpn_* families. Its info gauge
-(labels version, commit, app) is the identity metric every scalo service
+(labels version and commit) is the identity metric every scalo service
 exports, and the one a collector-side liveness check keys on.
 
 Parses OpenVPN status files and WireGuard show output to collect

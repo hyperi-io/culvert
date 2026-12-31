@@ -648,6 +648,7 @@ class TestSharedIdentity:
             SERVER_KEY,
             [Peer("alice", KEY_A, "10.8.3.2")],
         )
+        assert live.failures == 0
         cache = cfg.pki_dir / "wireguard" / "shared"
         for name in ("server.key", "peers.conf"):
             assert stat.S_IMODE((cache / name).stat().st_mode) == 0o600
@@ -666,6 +667,7 @@ class TestSharedIdentity:
         live, peers = load_shared_identity(cfg)
         assert (live.private_key, live.applied) == (SERVER_KEY, _peer().encode())
         assert [p.public_key for p in peers] == [KEY_A]
+        assert live.failures == 1
 
     def test_a_removal_is_kept_before_wg0_takes_it(
         self, shared, tmp_path, monkeypatch

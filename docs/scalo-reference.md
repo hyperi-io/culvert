@@ -106,7 +106,7 @@ gauges on both the push and `/metrics`. `process_max_fds` is on neither, and
 `vpn_*` namespace (e.g. `vpn_connected_clients`, `vpn_bytes_received_total`).
 
 **Identity:** `AppMetrics` registers scalo's standard service metrics, among
-them the `info` gauge (labels `version`, `commit` and `app`, value 1) that a
+them the `info` gauge (labels `version` and `commit`, value 1) that a
 collector-side liveness check keys on, and `start_time_seconds`. `version` and
 `commit` come from the `VERSION` and `COMMIT` files the image build bakes under
 `/etc/vpn`, and read `dev` and `unknown` where a file is absent or empty. The
@@ -149,6 +149,8 @@ Each need, the scalo module that meets it and where culvert calls it. Call sites
 | Metrics | `scalo.metrics.create_metrics` | `lib/metrics.py` |
 | Service identity (`info`) | `scalo.metrics.groups.AppMetrics` | `lib/metrics.py` |
 | Process and container metrics | `scalo.metrics.groups.ResourceMetrics` | `lib/metrics.py` |
+| OTLP TLS profile check | `scalo.otel_tls.check_section` | `lib/config.py` |
+| TLS on the client download server | `scalo.crypto.server_ssl_context` | `lib/download.py` |
 | Health and observability port | `scalo.health` | `lib/health.py` |
 | Secrets | `scalo.secrets.SecretsManager` | `lib/pki.py` |
 | Deployment contract (dev and CI only) | `scalo.deployment` | `lib/deployment.py`, `generate-deploy-artefacts.py` |

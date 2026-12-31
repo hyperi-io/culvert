@@ -602,7 +602,15 @@ class TestDownloadServerTlsFloor:
         # Past scalo's 30 seconds between looks at the files.
         real = time.monotonic
         monkeypatch.setattr(time, "monotonic", lambda: real() + 60)
-        assert served() == on_disk()
+        renewed = on_disk()
+        assert served() == renewed
+
+        key = (temp_dir / "server.key").read_bytes()
+        self._issue(temp_dir, "p-256")
+        for ahead, broken in ((120, key), (180, b"-----BEGIN"), (240, b"")):
+            (temp_dir / "server.key").write_bytes(broken)
+            monkeypatch.setattr(time, "monotonic", lambda ahead=ahead: real() + ahead)
+            assert served() == renewed, "a pair that does not load is never served"
 
     def test_a_client_that_hangs_up_after_the_handshake_is_routine(
         self, tls_server, capfd
