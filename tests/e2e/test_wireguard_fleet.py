@@ -74,6 +74,15 @@ def _logs(server: str) -> str:
     return container_logs(SERVERS[server])
 
 
+def _refresh_failures(container: str) -> float:
+    """Return the peers refresh failures the server's scrape carries."""
+    scrape = docker_exec(container, "curl -sf http://localhost:9090/metrics").stdout
+    for line in scrape.splitlines():
+        if line.startswith("vpn_wireguard_peers_refresh_failures_total "):
+            return float(line.split()[1])
+    raise AssertionError("the peers refresh counter is missing from the scrape")
+
+
 def _served_by_b(fleet) -> None:
     """Point MOVER at server b and wait until b holds its session."""
     key = fleet["clients"][MOVER]
@@ -198,6 +207,10 @@ class TestWireGuardFleet:
             _until(
                 lambda n=name: "peers file rejected" in _logs(n),
                 f"server {name} refuses the file",
+            )
+            _until(
+                lambda c=container: _refresh_failures(c) > 1,
+                f"server {name} counts each refused read",
             )
             assert set(_wg(container, "allowed-ips")) == set(fleet["clients"].values())
         assert _ping(MOVER)

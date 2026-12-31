@@ -349,6 +349,38 @@ class TestConfigMaxClients:
         assert isinstance(cfg.max_clients, int)
         assert cfg.max_clients >= 10
 
+    @pytest.mark.parametrize(
+        ("files", "cores"),
+        [
+            pytest.param({}, 4, id="no-quota"),
+            pytest.param({"cpu.max": "max 100000"}, 4, id="v2-unlimited"),
+            pytest.param({"cpu.max": "50000 100000"}, 1, id="v2-half-a-core"),
+            pytest.param({"cpu.max": "250000 100000"}, 3, id="v2-rounds-up"),
+            pytest.param({"cpu.max": "1600000 100000"}, 4, id="v2-above-the-host"),
+            pytest.param(
+                {"cpu/cpu.cfs_quota_us": "-1", "cpu/cpu.cfs_period_us": "100000"},
+                4,
+                id="v1-unlimited",
+            ),
+            pytest.param(
+                {"cpu/cpu.cfs_quota_us": "1600000", "cpu/cpu.cfs_period_us": "100000"},
+                4,
+                id="v1-above-the-host",
+            ),
+        ],
+    )
+    def test_the_limit_counts_the_smaller_of_the_quota_and_the_cpus(
+        self, clean_env, monkeypatch, tmp_path, files, cores
+    ):
+        """On a 4-CPU host with RAM to spare, each core is 64 clients."""
+        for name, content in ({"memory.max": str(64 * 1024**3)} | files).items():
+            path = tmp_path / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"{content}\n", encoding="utf-8")
+        monkeypatch.setattr("lib.config.CGROUP_DIR", tmp_path)
+        monkeypatch.setattr("os.cpu_count", lambda: 4)
+        assert Config.from_settings().max_clients == cores * 64
+
     def test_max_clients_explicit(self, clean_env, monkeypatch):
         monkeypatch.setenv("CULVERT_MAX_CLIENTS", "50")
         cfg = Config.from_settings()
@@ -743,6 +775,33 @@ class TestClientDownloadValidation:
         exited, errors = _validate_capturing(Config.from_settings())
         assert exited
         assert "must be set together" in errors
+
+
+class TestOtelTlsProfile:
+    """A profile the push can't use stops the start, because scalo only drops the push."""
+
+    @pytest.mark.parametrize(
+        ("profile", "protocol", "endpoint", "error"),
+        [
+            ("public-web", "http", "https://collector.example.com", ""),
+            ("", "grpc", "http://collector:4317", ""),
+            ("public-web", "grpc", "https://collector.example.com", "protocol: http"),
+            ("public-web", "http", "http://collector:4318", "https://"),
+            ("no-such", "http", "https://collector.example.com", "no-such"),
+        ],
+    )
+    def test_the_profile_is_checked_at_start(
+        self, clean_env, monkeypatch, profile, protocol, endpoint, error
+    ):
+        monkeypatch.setenv("CULVERT_SERVER_CN", "vpn.example.com")
+        monkeypatch.setenv("CULVERT_OTEL_ENABLED", "true")
+        monkeypatch.setenv("CULVERT_OTEL_ENDPOINT", endpoint)
+        monkeypatch.setenv("CULVERT_OTEL_PROTOCOL", protocol)
+        monkeypatch.setenv("CULVERT_OTEL_TLS_PROFILE", profile)
+        _, errors = _validate_capturing(Config.from_settings())
+        found = [e for e in errors.splitlines() if "CULVERT_OTEL_TLS_PROFILE" in e]
+        assert bool(found) is bool(error), errors
+        assert error in errors
 
 
 class TestMistypedSettingsStopStartup:

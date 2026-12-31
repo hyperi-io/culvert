@@ -64,7 +64,7 @@
   "native_deps": {
     "apt_repos": [],
     "apt_packages": [],
-    "distro_codename": "trixie"
+    "distro_codename": "resolute"
   },
   "image_profile": "production",
   "emit_healthcheck": true,

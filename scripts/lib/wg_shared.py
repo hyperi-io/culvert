@@ -54,14 +54,14 @@ class LiveIdentity:
 
     Attributes:
         private_key: The server private key.
-        applied: The peers file wg0 was last given.
-        rejected: The last refused peers file, so it is reported once.
+        applied: The peers file wg0 holds, or None once it has not taken one.
+        failures: How many peers refreshes have failed.
 
     """
 
     private_key: str
-    applied: bytes
-    rejected: bytes | None = None
+    applied: bytes | None
+    failures: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +258,9 @@ def load_shared_identity(cfg) -> tuple[LiveIdentity, list[Peer]]:
         _cache_dir(cfg) / "peers.conf",
         "peers file",
     )
-    return LiveIdentity(private_key, applied), peers
+    # A start on the cached list is this server's first failed read of the file.
+    failures = int(applied != peers_data)
+    return LiveIdentity(private_key, applied, failures), peers
 
 
 def _write_server_config(cfg, private_key: str, peers: list[Peer]) -> None:
@@ -290,6 +292,13 @@ def setup_shared_wireguard(cfg) -> LiveIdentity:
     return live
 
 
+def _sync_kept_list(cfg, live: LiveIdentity) -> None:
+    """Give wg0 the kept list if it has not taken it, so a removed peer goes."""
+    if live.applied is None:
+        with peer_lifecycle_lock(cfg.pki_dir):
+            sync_running_interface(cfg.wg_conf)
+
+
 def refresh_peers(cfg, live: LiveIdentity) -> str | None:
     """Apply a changed peers file to the running interface.
 
@@ -301,7 +310,7 @@ def refresh_peers(cfg, live: LiveIdentity) -> str | None:
         live: What this process's wg0 holds, updated as files are read.
 
     Returns:
-        Why the list is not applied, where the next call should try again.
+        Why the file is not applied, or None when wg0 holds it.
 
     Raises:
         WireGuardSyncError: wg0 did not take the list, so the next call retries.
@@ -312,16 +321,18 @@ def refresh_peers(cfg, live: LiveIdentity) -> str | None:
         try:
             data = read_secret(manager, cfg.secrets_provider, ref)
         except Exception as e:
+            _sync_kept_list(cfg, live)
             return f"Failed to fetch WireGuard peers file from '{ref}': {e}"
-    if data in (live.applied, live.rejected):
+    if data == live.applied:
         return None
     try:
         peers = parse_peers(data, cfg.wg_network)
     except PeersFileError as exc:
-        logger.error(f"WireGuard peers file rejected, keeping the last list: {exc}")
-        live.rejected = data
-        return None
+        _sync_kept_list(cfg, live)
+        return f"WireGuard peers file rejected, keeping the last list: {exc}"
     synced = False
+    # wg0.conf and the cache change before wg0 does, so a failure needs a full retry.
+    live.applied = None
     try:
         with peer_lifecycle_lock(cfg.pki_dir):
             _write_server_config(cfg, live.private_key, peers)
@@ -331,20 +342,22 @@ def refresh_peers(cfg, live: LiveIdentity) -> str | None:
         _keep(_cache_dir(cfg) / "peers.conf", data)
     if not synced:
         return "wg0 is not up, so the new peers file is not applied"
-    live.applied, live.rejected = data, None
+    live.applied = data
     logger.info(f"WireGuard peers updated: {len(peers)}")
     return None
 
 
 def poll_peers(cfg, live: LiveIdentity, last: str | None) -> str | None:
-    """Refresh once, logging a failure only when it differs from the last poll's."""
+    """Refresh once, counting each failure and logging it when it differs from last."""
     try:
         failure = refresh_peers(cfg, live)
     except Exception as e:
         failure = f"WireGuard peers refresh error: {e}"
+    if failure:
+        live.failures += 1
     if failure != last:
         if failure:
-            logger.warning(failure)
+            logger.error(failure)
         else:
             logger.info("WireGuard peers refresh works again")
     return failure

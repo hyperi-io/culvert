@@ -19,6 +19,7 @@ Example:
 """
 
 import ipaddress
+import math
 import os
 import re
 import sys
@@ -28,6 +29,9 @@ from typing import Any, NoReturn
 
 from scalo.config import get_config
 from scalo.logger import logger
+from scalo.otel_tls import check_section
+
+CGROUP_DIR = Path("/sys/fs/cgroup")
 
 # RFC 3986 unreserved characters: a prefix is one path segment, sent unencoded.
 _PATH_PREFIX_RE = re.compile(r"[A-Za-z0-9._~-]+")
@@ -477,6 +481,8 @@ class Config:
     otel_enabled: bool = False
     otel_endpoint: str = ""
     otel_protocol: str = "grpc"
+    # The TLS profile of an http push to an https:// collector. Empty is scalo's cnsa2.
+    otel_tls_profile: str = ""
 
     crl_refresh_hours: int = 24
 
@@ -562,44 +568,39 @@ class Config:
         return calculated
 
     def _get_cpu_cores(self) -> int:
-        """Get CPU core count (cgroup-aware).
+        """Return the CPUs this container can use: its quota, or the CPUs present if fewer."""
+        present = os.cpu_count() or 1
+        quota = self._get_cpu_quota()
+        return present if quota is None else min(quota, present)
 
-        Handles fractional CPU limits correctly (e.g. 500m = 0.5 cores
-        rounds up to 1).
+    def _get_cpu_quota(self) -> int | None:
+        """Return the cgroup CPU quota in whole cores, or None when there is none.
+
+        A fractional quota rounds up, so 500m (0.5 cores) is 1.
         """
-        import math
-
-        # Try cgroup v2
-        cpu_max = Path("/sys/fs/cgroup/cpu.max")
+        # cgroup v2
+        cpu_max = CGROUP_DIR / "cpu.max"
         if cpu_max.exists():
             try:
-                content = cpu_max.read_text().strip()
-                quota, period = content.split()
+                quota, period = cpu_max.read_text().split()
                 if quota != "max":
-                    return max(
-                        1,
-                        math.ceil(int(quota) / int(period)),
-                    )
+                    return max(1, math.ceil(int(quota) / int(period)))
             except OSError, ValueError:
                 pass
 
-        # Try cgroup v1
-        quota_path = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
-        period_path = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+        # cgroup v1
+        quota_path = CGROUP_DIR / "cpu/cpu.cfs_quota_us"
+        period_path = CGROUP_DIR / "cpu/cpu.cfs_period_us"
         if quota_path.exists() and period_path.exists():
             try:
-                quota = int(quota_path.read_text().strip())
-                period = int(period_path.read_text().strip())
+                quota = int(quota_path.read_text())
+                period = int(period_path.read_text())
                 if quota > 0:
-                    return max(
-                        1,
-                        math.ceil(quota / period),
-                    )
+                    return max(1, math.ceil(quota / period))
             except OSError, ValueError:
                 pass
 
-        # Fall back to os.cpu_count()
-        return os.cpu_count() or 1
+        return None
 
     def _get_ram_gb(self) -> float:
         """Get RAM in GB (cgroup-aware).
@@ -607,7 +608,7 @@ class Config:
         Returns float to handle sub-GB limits (e.g. 512Mi = 0.5).
         """
         # Try cgroup v2
-        mem_max = Path("/sys/fs/cgroup/memory.max")
+        mem_max = CGROUP_DIR / "memory.max"
         if mem_max.exists():
             try:
                 content = mem_max.read_text().strip()
@@ -617,7 +618,7 @@ class Config:
                 pass
 
         # Try cgroup v1
-        mem_limit = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        mem_limit = CGROUP_DIR / "memory/memory.limit_in_bytes"
         if mem_limit.exists():
             try:
                 limit = int(mem_limit.read_text().strip())
@@ -962,6 +963,19 @@ class Config:
                 "CULVERT_CLIENT_DOWNLOAD_TLS_CERT and"
                 " CULVERT_CLIENT_DOWNLOAD_TLS_KEY must be set together"
             )
+
+        # scalo only warns and drops the push when it can't apply the profile.
+        if self.otel_enabled and self.otel_tls_profile:
+            try:
+                check_section(
+                    self.otel_endpoint,
+                    self.otel_protocol,
+                    {"profile": self.otel_tls_profile},
+                    "METRICS",
+                    "CULVERT_OTEL_TLS_PROFILE",
+                )
+            except ValueError as e:
+                errors.append(str(e))
 
         # wstunnel serves WSS with the same cert pair. Without it the
         # wstunnel server exits at startup and the HTTPS-tunnel port is dead

@@ -192,16 +192,16 @@ class TestCreateManager:
         """With no region anywhere the client cannot be built, so a read fails."""
         import asyncio
 
-        from botocore.exceptions import NoRegionError
         from lib.config import Config
         from lib.pki import create_manager
+        from scalo.secrets.exceptions import ProviderError
 
         monkeypatch.setenv("CULVERT_SECRETS_PROVIDER", "aws")
         cfg = Config.from_settings()
         assert cfg.secrets_aws_region == ""
         manager = create_manager(cfg)
         try:
-            with pytest.raises(NoRegionError):
+            with pytest.raises(ProviderError, match="must specify a region"):
                 manager.get_sync("culvert/ca", provider="aws")
         finally:
             asyncio.run(manager.close())

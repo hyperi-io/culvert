@@ -328,7 +328,7 @@ PublicKey = <the client's public key>
 AllowedIPs = 10.8.3.2/32
 ```
 
-Only comments, blank lines, `[Peer]`, `PublicKey` and `AllowedIPs` are allowed. A comment on the line above a block names the client in logs and metrics, if it is at most 64 letters, digits, spaces or `_.@'-`. Culvert rejects the whole file for any other line, a bad key, a repeated key or address, or an empty file. A running pod then keeps the last good list and logs an error. A new pod with no earlier copy doesn't start. To revoke the last client, leave a comment in the file.
+Only comments, blank lines, `[Peer]`, `PublicKey` and `AllowedIPs` are allowed. A comment on the line above a block names the client in logs and metrics, if it is at most 64 letters, digits, spaces or `_.@'-`. Culvert rejects the whole file for any other line, a bad key, a repeated key or address, or an empty file. A running pod then keeps the last good list and logs an error, and `vpn_wireguard_peers_refresh_failures_total` rises at each read. A new pod with no earlier copy doesn't start. To revoke the last client, leave a comment in the file.
 
 To add a client, run `wg genkey` for it, add its block to the Secret and write its config. `generate-client` and `revoke-client` don't handle WireGuard here:
 

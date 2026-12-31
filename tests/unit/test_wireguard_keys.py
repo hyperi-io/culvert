@@ -648,6 +648,7 @@ class TestSharedIdentity:
             SERVER_KEY,
             [Peer("alice", KEY_A, "10.8.3.2")],
         )
+        assert live.failures == 0
         cache = cfg.pki_dir / "wireguard" / "shared"
         for name in ("server.key", "peers.conf"):
             assert stat.S_IMODE((cache / name).stat().st_mode) == 0o600
@@ -666,6 +667,7 @@ class TestSharedIdentity:
         live, peers = load_shared_identity(cfg)
         assert (live.private_key, live.applied) == (SERVER_KEY, _peer().encode())
         assert [p.public_key for p in peers] == [KEY_A]
+        assert live.failures == 1
 
     def test_a_removal_is_kept_before_wg0_takes_it(
         self, shared, tmp_path, monkeypatch
@@ -680,32 +682,44 @@ class TestSharedIdentity:
 
         kept = cfg.pki_dir / "wireguard" / "shared" / "peers.conf"
         assert kept.read_text(encoding="utf-8") == _peer(KEY_B, name="bob")
-        assert live.applied == _peer().encode(), "wg0 never took it, so try again"
+        assert live.applied is None, "wg0 never took it, so try again"
 
-    def test_a_failure_that_stands_is_logged_once(
+        (source / "peers").write_text(_peer(), encoding="utf-8")
+        assert "wg0 is not up" in (refresh_peers(cfg, live) or "")
+        assert kept.read_text(encoding="utf-8") == _peer(), "the file put back is kept"
+
+    def test_a_failure_that_stands_is_counted_each_time_and_logged_once(
         self, shared, tmp_path, monkeypatch
     ) -> None:
         cfg, source = shared
         live, _ = load_shared_identity(cfg)
         monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
         lines: list[str] = []
-        sink = logger.add(lines.append, level="INFO", format="{message}")
+        sink = logger.add(lines.append, level="INFO", format="{level} {message}")
         last = None
+        counts = []
         try:
             (source / "peers").unlink()
             for _ in range(2):
                 last = poll_peers(cfg, live, last)
-            (source / "peers").write_text(_peer(KEY_B), encoding="utf-8")
-            for _ in range(2):
-                last = poll_peers(cfg, live, last)
-            (source / "peers").write_text(_peer(), encoding="utf-8")
-            for _ in range(2):
-                last = poll_peers(cfg, live, last)
+                counts.append(live.failures)
+            for text in ("PostUp = x\n", _peer(), _peer(KEY_B), _peer()):
+                (source / "peers").write_text(text, encoding="utf-8")
+                for _ in range(2):
+                    last = poll_peers(cfg, live, last)
+                    counts.append(live.failures)
         finally:
             logger.remove(sink)
 
-        for said in ("Failed to fetch", "wg0 is not up", "refresh works again"):
-            assert sum(said in line for line in lines) == 1, said
+        assert counts == [1, 2, 3, 4, 4, 4, 5, 6, 7, 8]
+        expected = [
+            ("ERROR", "Failed to fetch"),
+            ("ERROR", "peers file rejected"),
+            ("INFO", "refresh works again"),
+            ("ERROR", "wg0 is not up"),
+        ]
+        for line, (level, said) in zip(lines, expected, strict=True):
+            assert line.startswith(level) and said in line, line
 
     @pytest.mark.parametrize("missing", ["key", "peers"])
     def test_a_start_with_nothing_usable_exits(self, shared, missing) -> None:

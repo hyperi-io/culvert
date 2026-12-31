@@ -23,6 +23,7 @@ x-server: &server
     CULVERT_SECRETS_WG_PEERS_PATH: /shared/peers.conf
     CULVERT_CRL_POLL_SECONDS: "2"
     CULVERT_DRAIN_SECONDS: "0"
+    CULVERT_METRICS_ENABLED: "true"
   healthcheck:
     test: ["CMD", "curl", "-sf", "http://localhost:9090/readyz"]
     interval: 5s

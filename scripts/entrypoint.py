@@ -95,6 +95,7 @@ def run_server(cfg: Config) -> None:
     clear_openvpn_status()
 
     # WireGuard setup
+    live = None
     if cfg.protocol in ("wireguard", "both"):
         live = setup_wireguard(cfg)
         # Before the interface is up, so no handshake start gets out first.
@@ -119,9 +120,11 @@ def run_server(cfg: Config) -> None:
             otel_enabled=cfg.otel_enabled,
             otel_endpoint=cfg.otel_endpoint,
             otel_protocol=cfg.otel_protocol,
+            otel_tls_profile=cfg.otel_tls_profile,
             pki_dir=str(cfg.pki_dir),
             crl_source=crl_source(cfg),
             child_restarts=proc_manager.restarts,
+            wg_identity=live,
             capacity=cfg.client_capacity,
         )
     start_observability(cfg.metrics_addr, metrics)

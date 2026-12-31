@@ -138,6 +138,7 @@ services:
       - CULVERT_OTEL_ENABLED
       - CULVERT_OTEL_ENDPOINT
       - CULVERT_OTEL_PROTOCOL
+      - CULVERT_OTEL_TLS_PROFILE
 
       # CULVERT_ORG_NAME names the CA "<org> VPN CA", and CULVERT_CA_CN overrides it.
       - CULVERT_ORG_NAME
