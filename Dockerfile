@@ -32,10 +32,10 @@ LABEL openvpn.features="DCO,TLS1.3,AEAD,4G-optimized,OIDC-SSO"
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG OPENVPN_MIN_VERSION="2.7.0"
-ARG OPENVPN_AUTH_OAUTH2_VERSION="2.4.0"
+ARG OPENVPN_AUTH_OAUTH2_VERSION="2.5.0"
 # Public release checksums, named without a bare AUTH so BuildKit's SecretsUsedInArgOrEnv check passes them.
-ARG OAUTH2_DEB_SHA256_AMD64="a487b7cc35eac3cfb43ebb8a3f56eee31b663c73652831d26e205fbe0b01f5f2"
-ARG OAUTH2_DEB_SHA256_ARM64="09c27961e9b27057e3994d0b2ed162868661912cd434c9d34a5522bb06987c55"
+ARG OAUTH2_DEB_SHA256_AMD64="cae27e9183c640108f1142efde8cdcc806fb3205a7e6f1a7d5af877f76e62bb6"
+ARG OAUTH2_DEB_SHA256_ARM64="065540b2cd928cb4cfafc9728391caf30bb5e7aee0925c11b35c027f521e3b33"
 
 # openvpn from its signed apt repo, one pinned key and a version floor: docs/supply-chain.md.
 # The pinned key expires in 2030, so re-pin it when it rotates.
