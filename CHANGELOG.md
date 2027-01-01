@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.1.39](https://github.com/hyperi-io/culvert/compare/v2.1.38...v2.1.39) (2027-01-01)
+
+### Bug Fixes
+
+* ship PyYAML 6.0.5 ([5fc3a22](https://github.com/hyperi-io/culvert/commit/5fc3a225baafa8fba28832bdb66d1de53cff80b4))
+
 ## [2.1.38](https://github.com/hyperi-io/culvert/compare/v2.1.37...v2.1.38) (2026-12-31)
 
 ### Bug Fixes
