@@ -18,7 +18,7 @@ license = "Apache-2.0"
 dependencies = [
     "scalo[metrics,secrets-vault,secrets-aws]>=2.32.64,<3",
     # Imported directly by lib/oauth2.py, so declared rather than left to dynaconf.
-    "pyyaml>=6,<7",
+    "pyyaml>=6.0.5,<7",
     # lib/pki.py reads the CRL with it, and checks who signed each list.
     "cryptography>=51,<52",
 ]
